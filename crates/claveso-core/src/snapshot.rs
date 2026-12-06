@@ -1,0 +1,178 @@
+//! Immutable reactive state snapshot exposed to frontends.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use claveso_sdk::protocol::{
+    ConnectDevice, CurrentUser, Id, Lyrics, Playback, ServerInfo, SessionState, Track,
+};
+
+use crate::config::{AudioQuality, ProfileId, ReplayGainMode, ServerProfile};
+
+/// Authentication lifecycle for the active profile.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum AuthState {
+    /// No active signed-in session.
+    #[default]
+    SignedOut,
+    /// Sign-in or session restoration is in progress.
+    SigningIn {
+        /// Target profile identifier.
+        profile_id: ProfileId,
+    },
+    /// Signed in as a registered device.
+    SignedIn {
+        /// Active profile identifier.
+        profile_id: ProfileId,
+        /// Signed-in user details.
+        user: CurrentUser,
+        /// Registered device identifier.
+        device_id: Id,
+        /// Advertised server metadata and capabilities.
+        server_info: Box<ServerInfo>,
+    },
+}
+
+/// Lifecycle state of the Connect WebSocket session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ConnectStatus {
+    /// Not connected.
+    #[default]
+    Disconnected,
+    /// Initial handshake in progress.
+    Connecting,
+    /// Connected with live session updates.
+    Connected,
+    /// Connection lost; retrying in background.
+    Reconnecting,
+    /// Closed permanently (e.g. device revoked).
+    Closed,
+}
+
+/// Authoritative Connect session mirror held by `claveso-core`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConnectSnapshot {
+    /// Current WebSocket connection state.
+    pub status: ConnectStatus,
+    /// This client's Connect device identifier once joined.
+    pub device_id: Option<Id>,
+    /// Current playback session state.
+    pub session: SessionState,
+    /// Devices in the session and shared devices elsewhere.
+    pub devices: Arc<Vec<ConnectDevice>>,
+    /// Estimated server clock minus local clock in milliseconds.
+    pub clock_offset_ms: i64,
+}
+
+/// Anchored playback position reported by the local [`crate::AudioBackend`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalPosition {
+    /// Track position in milliseconds at `anchored_at_ms`.
+    pub position_ms: u64,
+    /// Local wall-clock timestamp in Unix milliseconds.
+    pub anchored_at_ms: i64,
+}
+
+/// Local audio playback status and user preferences.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaybackLocalState {
+    /// Whether this client is currently rendering audio for the Connect session.
+    pub is_active_player: bool,
+    /// Whether the local audio pipeline is waiting for stream data.
+    pub buffering: bool,
+    /// Last anchored position reported by the local [`crate::AudioBackend`].
+    pub local_position: Option<LocalPosition>,
+    /// Preferred streaming quality / transcode profile.
+    pub audio_quality: AudioQuality,
+    /// Active `ReplayGain` 2.0 normalization mode.
+    pub replay_gain_mode: ReplayGainMode,
+    /// Active `ReplayGain` preamp offset in dB.
+    pub preamp_db: f64,
+    /// Most recent local playback error, if any.
+    pub last_error: Option<String>,
+}
+
+impl Default for PlaybackLocalState {
+    fn default() -> Self {
+        Self {
+            is_active_player: false,
+            buffering: false,
+            local_position: None,
+            audio_quality: AudioQuality::default(),
+            replay_gain_mode: ReplayGainMode::default(),
+            preamp_db: 0.0,
+            last_error: None,
+        }
+    }
+}
+
+/// Resolved metadata for the currently selected queue track.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NowPlaying {
+    /// Track metadata when resolved.
+    pub track: Option<Track>,
+    /// Synced or plain lyrics when loaded.
+    pub lyrics: Option<Lyrics>,
+}
+
+/// Point-in-time immutable snapshot of `claveso-core` state.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AppSnapshot {
+    /// Current authentication state.
+    pub auth: AuthState,
+    /// Configured server profiles.
+    pub profiles: Arc<Vec<ServerProfile>>,
+    /// Currently selected profile identifier.
+    pub active_profile_id: Option<ProfileId>,
+    /// Live Connect session state.
+    pub connect: ConnectSnapshot,
+    /// Resolved now-playing track and lyrics.
+    pub now_playing: NowPlaying,
+    /// Resolved metadata cache for tracks in the current queue.
+    pub queue_tracks: Arc<HashMap<Id, Track>>,
+    /// Local audio backend state and preferences.
+    pub playback: PlaybackLocalState,
+    /// Number of queued listening history entries waiting to flush.
+    pub pending_history_count: usize,
+}
+
+impl AppSnapshot {
+    /// Interpolates the current playback position at `local_now_ms` (Unix ms).
+    #[must_use]
+    pub fn playback_position_ms(&self, local_now_ms: i64) -> Option<u64> {
+        let playback = self.connect.session.playback;
+        if matches!(playback, Playback::Stopped) {
+            return None;
+        }
+        if self.playback.is_active_player
+            && let Some(local) = self.playback.local_position
+        {
+            return match playback {
+                Playback::Playing { .. } => {
+                    let elapsed = u64::try_from(local_now_ms.saturating_sub(local.anchored_at_ms))
+                        .unwrap_or(0);
+                    Some(local.position_ms.saturating_add(elapsed))
+                }
+                Playback::Paused { .. } | Playback::Buffering { .. } => Some(local.position_ms),
+                Playback::Stopped => None,
+            };
+        }
+        let server_now_ms = local_now_ms.saturating_add(self.connect.clock_offset_ms);
+        playback.position_at(server_now_ms)
+    }
+
+    /// Interpolates the current playback position using the system wall clock.
+    #[must_use]
+    pub fn current_position_ms(&self) -> Option<u64> {
+        self.playback_position_ms(local_now_ms())
+    }
+}
+
+fn local_now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        })
+}

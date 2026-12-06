@@ -6,6 +6,22 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 
+[workspace.dependencies]
+claveso-audio = { path = "crates/claveso-audio" }
+claveso-core = { path = "crates/claveso-core" }
+claveso-platform = { path = "crates/claveso-platform" }
+
+claveso-sdk = { git = "ssh://git@codeberg.org/viniciusdof/claveso-server.git", rev = "4d915ff094b6c0d9c1fafd764c70ba71c7b98357" }
+opentui = { git = "https://github.com/anomalyco/opentui", tag = "v0.9.13" }
+
+async-trait = "0.1.92"
+bytes = "1.12.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.155"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time"] }
+tracing = "0.1.44"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "deny"

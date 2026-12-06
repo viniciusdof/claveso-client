@@ -47,9 +47,9 @@ mutants *args:
 build:
     cargo build --all-targets --all-features
 
-# Run the app.
+# Run the TUI client.
 run *args:
-    cargo run -p claveso-core -- {{args}}
+    cargo run -p claveso-tui -- {{args}}
 
 # API docs, without dependencies. A warning is an error.
 [env("RUSTDOCFLAGS", "-D warnings")]

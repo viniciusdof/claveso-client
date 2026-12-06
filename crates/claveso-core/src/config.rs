@@ -1,0 +1,250 @@
+//! Configuration, server profile, and playback preference types.
+
+use std::fmt;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::CoreError;
+
+const MAX_PROFILE_ID_LEN: usize = 64;
+
+/// Stable identifier for a configured server profile.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct ProfileId(String);
+
+impl ProfileId {
+    /// Creates a validated identifier containing only `[A-Za-z0-9_-]` (1..=64 bytes).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::InvalidConfig`] when `value` is empty, too long, or has unsafe chars.
+    pub fn new(value: impl Into<String>) -> Result<Self, CoreError> {
+        let value = value.into();
+        if value.is_empty()
+            || value.len() > MAX_PROFILE_ID_LEN
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(CoreError::InvalidConfig(
+                "profile id must be 1..=64 ASCII [A-Za-z0-9_-] characters".to_owned(),
+            ));
+        }
+        Ok(Self(value))
+    }
+
+    /// Returns the raw identifier string.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for ProfileId {
+    type Error = CoreError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
+impl fmt::Display for ProfileId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Client flavor used to isolate per-client device tokens on the same machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientFlavor {
+    /// Terminal UI client (`claveso-tui`).
+    Tui,
+    /// Desktop GUI client (`claveso-app`).
+    Desktop,
+    /// Mobile client (`claveso-app`).
+    Mobile,
+    /// TV client (e.g. Android TV).
+    Tv,
+}
+
+impl ClientFlavor {
+    /// Returns the canonical lowercase key segment for this flavor.
+    #[must_use]
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            Self::Tui => "tui",
+            Self::Desktop => "desktop",
+            Self::Mobile => "mobile",
+            Self::Tv => "tv",
+        }
+    }
+
+    /// Returns a human-readable suffix for default device names.
+    #[must_use]
+    pub const fn display_label(self) -> &'static str {
+        match self {
+            Self::Tui => "TUI",
+            Self::Desktop => "Desktop",
+            Self::Mobile => "Mobile",
+            Self::Tv => "TV",
+        }
+    }
+}
+
+/// Configured Claveso server profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerProfile {
+    /// Stable local profile identifier.
+    pub id: ProfileId,
+    /// User-facing label for the profile.
+    pub label: String,
+    /// Normalized server base URL.
+    pub base_url: String,
+    /// Signed-in username for this profile.
+    pub username: String,
+}
+
+/// Preferred audio streaming quality.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum AudioQuality {
+    /// Stream the original file directly with HTTP Range support.
+    #[default]
+    Original,
+    /// Stream a server-advertised transcode profile (e.g. `opus-128`, `aac-256`).
+    Transcode {
+        /// Profile identifier matching `ServerInfo.transcode_profiles`.
+        profile: String,
+    },
+}
+
+/// `ReplayGain` 2.0 normalization mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplayGainMode {
+    /// Do not apply loudness normalization.
+    Off,
+    /// Normalize per track.
+    #[default]
+    Track,
+    /// Normalize per album, falling back to track gain when unavailable.
+    Album,
+}
+
+/// Runtime configuration passed to [`crate::Core::start`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct CoreConfig {
+    /// Client flavor isolating this client's device token.
+    pub client_flavor: ClientFlavor,
+    /// Device name reported during sign-in.
+    pub device_name: String,
+    /// Whether this client renders local audio (`player: true` in Connect).
+    pub player_mode: bool,
+    /// Directory for persistent local state (SQLite outbox and metadata).
+    pub data_dir: PathBuf,
+    /// Directory for disposable cache files (album covers).
+    pub cache_dir: PathBuf,
+    /// Initial audio streaming quality preference.
+    pub audio_quality: AudioQuality,
+    /// Initial `ReplayGain` mode.
+    pub replay_gain_mode: ReplayGainMode,
+    /// Initial `ReplayGain` preamp offset in dB.
+    pub preamp_db: f64,
+}
+
+impl CoreConfig {
+    /// Returns a builder with defaults for `client_flavor`, `data_dir`, and `cache_dir`.
+    #[must_use]
+    pub fn builder(
+        client_flavor: ClientFlavor,
+        data_dir: impl Into<PathBuf>,
+        cache_dir: impl Into<PathBuf>,
+    ) -> CoreConfigBuilder {
+        let device_name = format!("Claveso ({})", client_flavor.display_label());
+        CoreConfigBuilder {
+            client_flavor,
+            device_name,
+            player_mode: true,
+            data_dir: data_dir.into(),
+            cache_dir: cache_dir.into(),
+            audio_quality: AudioQuality::default(),
+            replay_gain_mode: ReplayGainMode::default(),
+            preamp_db: 0.0,
+        }
+    }
+}
+
+/// Builder for [`CoreConfig`].
+#[derive(Debug, Clone)]
+pub struct CoreConfigBuilder {
+    client_flavor: ClientFlavor,
+    device_name: String,
+    player_mode: bool,
+    data_dir: PathBuf,
+    cache_dir: PathBuf,
+    audio_quality: AudioQuality,
+    replay_gain_mode: ReplayGainMode,
+    preamp_db: f64,
+}
+
+impl CoreConfigBuilder {
+    /// Sets the device name reported when registering with the server.
+    #[must_use]
+    pub fn device_name(mut self, device_name: impl Into<String>) -> Self {
+        self.device_name = device_name.into();
+        self
+    }
+
+    /// Sets whether this client joins Connect as an audio player (`true`) or remote (`false`).
+    #[must_use]
+    pub const fn player_mode(mut self, player_mode: bool) -> Self {
+        self.player_mode = player_mode;
+        self
+    }
+
+    /// Sets the initial audio quality preference.
+    #[must_use]
+    pub fn audio_quality(mut self, audio_quality: AudioQuality) -> Self {
+        self.audio_quality = audio_quality;
+        self
+    }
+
+    /// Sets the initial `ReplayGain` mode and preamp in dB.
+    #[must_use]
+    pub const fn replay_gain(mut self, mode: ReplayGainMode, preamp_db: f64) -> Self {
+        self.replay_gain_mode = mode;
+        self.preamp_db = preamp_db;
+        self
+    }
+
+    /// Validates and builds [`CoreConfig`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::InvalidConfig`] when `device_name` is blank or `preamp_db` is non-finite.
+    pub fn build(self) -> Result<CoreConfig, CoreError> {
+        if self.device_name.trim().is_empty() {
+            return Err(CoreError::InvalidConfig(
+                "device_name must not be empty".to_owned(),
+            ));
+        }
+        if !self.preamp_db.is_finite() {
+            return Err(CoreError::InvalidConfig(
+                "preamp_db must be finite".to_owned(),
+            ));
+        }
+        Ok(CoreConfig {
+            client_flavor: self.client_flavor,
+            device_name: self.device_name,
+            player_mode: self.player_mode,
+            data_dir: self.data_dir,
+            cache_dir: self.cache_dir,
+            audio_quality: self.audio_quality,
+            replay_gain_mode: self.replay_gain_mode,
+            preamp_db: self.preamp_db,
+        })
+    }
+}

@@ -17,3 +17,17 @@ git-cliff = "2.14.2"
 typos = "1.52.2"
 taplo = "0.10.0"
 "github:terror/just-lsp" = "0.13.0"
+
+[tools."github:anomalyco/opentui"]
+version = "0.9.13"
+
+[tools."github:anomalyco/opentui".platforms]
+"macos-arm64" = { asset_pattern = "opentui-native-v{{ version }}-darwin-arm64.zip" }
+"macos-x64" = { asset_pattern = "opentui-native-v{{ version }}-darwin-x64.zip" }
+"linux-arm64" = { asset_pattern = "opentui-native-v{{ version }}-linux-arm64.zip" }
+"linux-x64" = { asset_pattern = "opentui-native-v{{ version }}-linux-x64.zip" }
+"windows-arm64" = { asset_pattern = "opentui-native-v{{ version }}-windows-arm64.zip" }
+"windows-x64" = { asset_pattern = "opentui-native-v{{ version }}-windows-x64.zip" }
+
+[env]
+OPENTUI_LIB_DIR = { value = "{{ tools['github:anomalyco/opentui'].path }}", tools = true }

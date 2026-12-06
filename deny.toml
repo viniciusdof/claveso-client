@@ -15,8 +15,9 @@ allow = [
     "BSD-2-Clause",
     "BSD-3-Clause",
     "CC0-1.0",
+    "CDLA-Permissive-2.0",
     "ISC",
-    "MPL-2.0",
+    "LGPL-2.1-or-later",
     "Unicode-3.0",
     "Zlib",
 ]
@@ -29,10 +30,18 @@ multiple-versions = "deny"
 wildcards = "deny"
 allow-wildcard-paths = true
 deny = []
+skip = [
+    { crate = "getrandom@0.3", reason = "rand_core 0.9 (via tungstenite) uses getrandom 0.3 while jobserver uses 0.4" },
+    { crate = "r-efi@5", reason = "pulled transitively by getrandom 0.3 alongside r-efi 6 from getrandom 0.4" },
+    { crate = "syn@2", reason = "async-trait and tracing-attributes use syn 2 while serde/tokio use syn 3" },
+]
 skip-tree = []
 
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+allow-git = [
+    "ssh://git@codeberg.org/viniciusdof/claveso-server.git",
+    "https://github.com/anomalyco/opentui",
+]

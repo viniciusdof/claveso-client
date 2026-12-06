@@ -1,0 +1,15 @@
+[package]
+name = "claveso-tui"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+claveso-audio.workspace = true
+claveso-core.workspace = true
+claveso-platform.workspace = true
+opentui.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

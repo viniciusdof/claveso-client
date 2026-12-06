@@ -1,0 +1,12 @@
+[package]
+name = "claveso-platform"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+claveso-core.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
