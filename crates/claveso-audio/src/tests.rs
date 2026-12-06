@@ -1,0 +1,625 @@
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use claveso_core::protocol::Id;
+use claveso_core::{AudioBackend, AudioEvent, AudioSource, AudioStreamReader, CoreError};
+
+use crate::AudioEngine;
+use crate::decode::TrackDecoder;
+use crate::output::OutputFactory;
+use crate::output::test_support::CaptureOutputFactory;
+
+struct ChunkedReader {
+    chunks: VecDeque<Bytes>,
+    dropped: Option<Arc<AtomicBool>>,
+}
+
+impl ChunkedReader {
+    fn from_bytes(bytes: &[u8], chunk_size: usize) -> Box<dyn AudioStreamReader> {
+        let chunks = bytes
+            .chunks(chunk_size.max(1))
+            .map(Bytes::copy_from_slice)
+            .collect();
+        Box::new(Self {
+            chunks,
+            dropped: None,
+        })
+    }
+}
+
+impl Drop for ChunkedReader {
+    fn drop(&mut self) {
+        if let Some(flag) = &self.dropped {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+impl AudioStreamReader for ChunkedReader {
+    fn next_chunk(&mut self) -> Result<Option<Bytes>, CoreError> {
+        Ok(self.chunks.pop_front())
+    }
+}
+
+fn build_wav_pcm16(sample_rate: u32, channels: u16, samples: &[i16]) -> Vec<u8> {
+    let data_bytes = u32::try_from(samples.len() * 2).unwrap_or(0);
+    let riff_size = 36_u32.saturating_add(data_bytes);
+    let byte_rate = sample_rate
+        .saturating_mul(u32::from(channels))
+        .saturating_mul(2);
+    let block_align = channels.saturating_mul(2);
+
+    let mut out = Vec::with_capacity(44 + samples.len() * 2);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16_u32.to_le_bytes());
+    out.extend_from_slice(&1_u16.to_le_bytes());
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&block_align.to_le_bytes());
+    out.extend_from_slice(&16_u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    for &s in samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out
+}
+
+fn build_flac_constant_mono_48k(sample: i16) -> Vec<u8> {
+    let mut out = Vec::with_capacity(64);
+    out.extend_from_slice(b"fLaC");
+    out.extend_from_slice(&[0x80, 0x00, 0x00, 0x22]);
+    out.extend_from_slice(&1024_u16.to_be_bytes());
+    out.extend_from_slice(&1024_u16.to_be_bytes());
+    out.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+    let packed: u64 = (48_000_u64 << 44) | (15_u64 << 36) | 1024_u64;
+    out.extend_from_slice(&packed.to_be_bytes());
+    out.extend_from_slice(&[0_u8; 16]);
+
+    let frame_start = out.len();
+    let frame_header = [0xFF_u8, 0xF8, 0xAA, 0x08, 0x00];
+    out.extend_from_slice(&frame_header);
+    out.push(flac_crc8(&frame_header));
+    out.push(0x00);
+    out.extend_from_slice(&sample.to_be_bytes());
+    let crc16 = flac_crc16(&out[frame_start..]);
+    out.extend_from_slice(&crc16.to_be_bytes());
+    out
+}
+
+fn flac_crc8(bytes: &[u8]) -> u8 {
+    let mut crc = 0_u8;
+    for &byte in bytes {
+        crc ^= byte;
+        for _ in 0..8 {
+            if (crc & 0x80) != 0 {
+                crc = (crc << 1) ^ 0x07;
+            } else {
+                crc <<= 1;
+            }
+        }
+    }
+    crc
+}
+
+fn flac_crc16(bytes: &[u8]) -> u16 {
+    let mut crc = 0_u16;
+    for &byte in bytes {
+        crc ^= u16::from(byte) << 8;
+        for _ in 0..8 {
+            if (crc & 0x8000) != 0 {
+                crc = (crc << 1) ^ 0x8005;
+            } else {
+                crc <<= 1;
+            }
+        }
+    }
+    crc
+}
+
+fn build_ogg_opus_fixture() -> Vec<u8> {
+    let opus_head: [u8; 19] = [
+        b'O', b'p', b'u', b's', b'H', b'e', b'a', b'd', 1, 2, 0x38, 0x01, 0x80, 0xBB, 0x00, 0x00,
+        0x00, 0x00, 0,
+    ];
+    let mut opus_tags = Vec::from(&b"OpusTags"[..]);
+    opus_tags.extend_from_slice(&0_u32.to_le_bytes());
+    opus_tags.extend_from_slice(&0_u32.to_le_bytes());
+
+    let packet = [0xFC_u8, 0xFF, 0xFE];
+    let mut ogg = Vec::new();
+    push_ogg_page(&mut ogg, 0x02, 0, 1, 0, &[&opus_head]);
+    push_ogg_page(&mut ogg, 0x00, 0, 1, 1, &[&opus_tags]);
+    push_ogg_page(&mut ogg, 0x04, 2_880, 1, 2, &[&packet, &packet, &packet]);
+    ogg
+}
+
+fn push_ogg_page(
+    out: &mut Vec<u8>,
+    header_type: u8,
+    granule_pos: u64,
+    serial: u32,
+    seq: u32,
+    packets: &[&[u8]],
+) {
+    let start = out.len();
+    out.extend_from_slice(b"OggS");
+    out.push(0);
+    out.push(header_type);
+    out.extend_from_slice(&granule_pos.to_le_bytes());
+    out.extend_from_slice(&serial.to_le_bytes());
+    out.extend_from_slice(&seq.to_le_bytes());
+    let crc_offset = out.len();
+    out.extend_from_slice(&0_u32.to_le_bytes());
+    out.push(u8::try_from(packets.len()).unwrap_or(0));
+    for pkt in packets {
+        out.push(u8::try_from(pkt.len()).unwrap_or(0));
+    }
+    for pkt in packets {
+        out.extend_from_slice(pkt);
+    }
+    let crc = ogg_crc32(&out[start..]);
+    out[crc_offset..crc_offset + 4].copy_from_slice(&crc.to_le_bytes());
+}
+
+fn ogg_crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0_u32;
+    for &byte in bytes {
+        crc ^= u32::from(byte) << 24;
+        for _ in 0..8 {
+            if (crc & 0x8000_0000) != 0 {
+                crc = (crc << 1) ^ 0x04C1_1DB7;
+            } else {
+                crc <<= 1;
+            }
+        }
+    }
+    crc
+}
+
+fn make_source(
+    track_id: i64,
+    content_type: &str,
+    bytes: &[u8],
+    seekable: bool,
+    start_ms: u64,
+) -> AudioSource {
+    AudioSource {
+        track_id: Id::from(track_id),
+        content_type: Some(content_type.to_owned()),
+        content_length: seekable.then_some(bytes.len() as u64),
+        start_ms,
+        replay_gain: None,
+        reader: ChunkedReader::from_bytes(bytes, 1_024),
+    }
+}
+
+fn pump_until(
+    factory: &CaptureOutputFactory,
+    events: &Arc<Mutex<Vec<AudioEvent>>>,
+    timeout: Duration,
+    mut predicate: impl FnMut(&[AudioEvent]) -> bool,
+) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        let _ = factory.pump_samples(1_024);
+        if events.lock().is_ok_and(|g| predicate(&g)) {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    false
+}
+
+#[test]
+fn audio_engine_constructs_and_stops_cleanly() -> Result<(), CoreError> {
+    let engine = AudioEngine::new();
+    engine.set_volume(80)?;
+    engine.set_gain_linear(1.0)?;
+    engine.stop()?;
+    Ok(())
+}
+
+fn build_adts_aac_fixture() -> Vec<u8> {
+    let frame: [u8; 13] = [
+        0xFF, 0xF1, 0x4C, 0x80, 0x01, 0xBF, 0xFC, 0x21, 0x10, 0x04, 0x60, 0x8C, 0x1C,
+    ];
+    let mut out = Vec::with_capacity(frame.len() * 3);
+    for _ in 0..3 {
+        out.extend_from_slice(&frame);
+    }
+    out
+}
+
+#[test]
+fn adts_aac_live_transcode_decodes_end_to_end() -> Result<(), CoreError> {
+    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
+    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
+    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    engine.set_event_sink(Arc::new(move |ev| {
+        if let Ok(mut guard) = sink_events.lock() {
+            guard.push(ev);
+        }
+    }));
+
+    let aac = build_adts_aac_fixture();
+    engine.load(make_source(3, "audio/aac", &aac, false, 15_000))?;
+
+    assert!(pump_until(
+        &factory,
+        &events,
+        Duration::from_secs(3),
+        |ev| {
+            ev.contains(&AudioEvent::TrackEnded {
+                track_id: Id::from(3),
+            })
+        }
+    ));
+
+    let recorded = events.lock().map_or_default(|g| g.clone());
+    assert!(
+        !recorded
+            .iter()
+            .any(|ev| matches!(ev, AudioEvent::Error { .. })),
+        "unexpected audio errors: {recorded:?}"
+    );
+    engine.stop()?;
+    Ok(())
+}
+
+#[test]
+fn flac_fixture_decodes_cleanly() -> Result<(), CoreError> {
+    let flac = build_flac_constant_mono_48k(16_384);
+    let source = make_source(10, "audio/flac", &flac, true, 0);
+    let mut decoder = TrackDecoder::open(source)?;
+    let mut decoded_samples = Vec::new();
+    while let Some(chunk) = decoder.next_packet()? {
+        assert_eq!(chunk.spec.sample_rate, 48_000);
+        assert_eq!(chunk.spec.channels, 1);
+        decoded_samples.extend_from_slice(chunk.samples);
+    }
+    assert_eq!(decoded_samples.len(), 1_024);
+    for sample in decoded_samples {
+        assert!((sample - 0.5).abs() < 1e-3, "unexpected sample: {sample}");
+    }
+    Ok(())
+}
+
+#[test]
+fn wav_fixture_decodes_resamples_and_applies_replay_gain() -> Result<(), CoreError> {
+    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
+    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
+    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    engine.set_event_sink(Arc::new(move |ev| {
+        if let Ok(mut guard) = sink_events.lock() {
+            guard.push(ev);
+        }
+    }));
+
+    engine.set_volume(100)?;
+    engine.set_gain_linear(0.5)?;
+
+    let wav = build_wav_pcm16(44_100, 2, &vec![16_384_i16; 4_410 * 2]);
+    engine.load(make_source(1, "audio/wav", &wav, true, 0))?;
+
+    assert!(pump_until(
+        &factory,
+        &events,
+        Duration::from_secs(3),
+        |ev| {
+            ev.contains(&AudioEvent::TrackEnded {
+                track_id: Id::from(1),
+            })
+        }
+    ));
+
+    let rendered = factory.total_rendered();
+    let non_zero: Vec<f32> = rendered.into_iter().filter(|s| s.abs() > 1e-4).collect();
+    assert!(
+        non_zero.len() >= 9_000,
+        "expected ~9600 resampled samples, got {}",
+        non_zero.len()
+    );
+    let steady = &non_zero[2_000..non_zero.len() - 500];
+    for &sample in steady {
+        assert!(
+            (sample - 0.25).abs() < 0.02,
+            "expected ReplayGain-scaled 0.25, got {sample}"
+        );
+    }
+    let recorded = events.lock().map_or_default(|g| g.clone());
+    assert!(
+        !recorded.iter().any(|ev| matches!(
+            ev,
+            AudioEvent::Buffering {
+                buffering: true,
+                ..
+            }
+        )),
+        "normal load should not emit spurious buffering: {recorded:?}"
+    );
+    engine.stop()?;
+    Ok(())
+}
+
+#[test]
+fn ogg_opus_live_transcode_decodes_end_to_end() -> Result<(), CoreError> {
+    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
+    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
+    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    engine.set_event_sink(Arc::new(move |ev| {
+        if let Ok(mut guard) = sink_events.lock() {
+            guard.push(ev);
+        }
+    }));
+
+    let ogg_opus = build_ogg_opus_fixture();
+    engine.load(make_source(
+        2,
+        "audio/ogg; codecs=opus",
+        &ogg_opus,
+        false,
+        30_000,
+    ))?;
+
+    assert!(pump_until(
+        &factory,
+        &events,
+        Duration::from_secs(3),
+        |ev| {
+            ev.contains(&AudioEvent::TrackEnded {
+                track_id: Id::from(2),
+            })
+        }
+    ));
+
+    let recorded = events.lock().map_or_default(|g| g.clone());
+    assert!(
+        recorded.iter().any(|ev| matches!(
+            ev,
+            AudioEvent::Position {
+                track_id,
+                position_ms
+            } if *track_id == Id::from(2) && *position_ms >= 30_000
+        )),
+        "expected position anchored at start_ms=30_000, events={recorded:?}"
+    );
+    assert!(
+        !recorded
+            .iter()
+            .any(|ev| matches!(ev, AudioEvent::Error { .. })),
+        "unexpected audio errors: {recorded:?}"
+    );
+    engine.stop()?;
+    Ok(())
+}
+
+#[test]
+fn gapless_prefetch_transitions_without_silence_and_adopts_load() -> Result<(), CoreError> {
+    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
+    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
+    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    engine.set_event_sink(Arc::new(move |ev| {
+        if let Ok(mut guard) = sink_events.lock() {
+            guard.push(ev);
+        }
+    }));
+
+    engine.set_volume(100)?;
+    engine.set_gain_linear(1.0)?;
+
+    let wav_a = build_wav_pcm16(48_000, 2, &vec![16_384_i16; 4_800 * 2]);
+    let wav_b = build_wav_pcm16(48_000, 2, &vec![-16_384_i16; 4_800 * 2]);
+
+    engine.load(make_source(11, "audio/wav", &wav_a, true, 0))?;
+    engine.prefetch(make_source(12, "audio/wav", &wav_b, true, 0))?;
+
+    assert!(pump_until(
+        &factory,
+        &events,
+        Duration::from_secs(3),
+        |ev| {
+            ev.contains(&AudioEvent::TrackEnded {
+                track_id: Id::from(11),
+            })
+        }
+    ));
+
+    engine.load(make_source(12, "audio/wav", &wav_b, true, 0))?;
+
+    assert!(pump_until(
+        &factory,
+        &events,
+        Duration::from_secs(3),
+        |ev| {
+            ev.contains(&AudioEvent::TrackEnded {
+                track_id: Id::from(12),
+            })
+        }
+    ));
+
+    let rendered = factory.total_rendered();
+    let last_pos = rendered.iter().rposition(|&s| s > 0.25).unwrap_or(0);
+    let first_neg = rendered
+        .iter()
+        .position(|&s| s < -0.25)
+        .unwrap_or(rendered.len());
+    assert!(last_pos > 0 && first_neg < rendered.len());
+    assert_eq!(
+        first_neg,
+        last_pos + 1,
+        "expected zero gap between track 11 and prefetched track 12 (last_pos={last_pos}, first_neg={first_neg})"
+    );
+    engine.stop()?;
+    Ok(())
+}
+
+#[test]
+fn seek_jumps_to_target_region_and_pause_outputs_silence() -> Result<(), CoreError> {
+    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
+    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
+    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    engine.set_event_sink(Arc::new(move |ev| {
+        if let Ok(mut guard) = sink_events.lock() {
+            guard.push(ev);
+        }
+    }));
+
+    let mut samples = vec![8_192_i16; 24_000 * 2];
+    samples.extend(vec![-24_576_i16; 24_000 * 2]);
+    let wav = build_wav_pcm16(48_000, 2, &samples);
+
+    engine.load(make_source(20, "audio/wav", &wav, true, 0))?;
+    engine.seek(600)?;
+
+    assert!(pump_until(
+        &factory,
+        &events,
+        Duration::from_secs(3),
+        |ev| {
+            ev.iter().any(|e| {
+                matches!(
+                    e,
+                    AudioEvent::Position { track_id, position_ms }
+                        if *track_id == Id::from(20) && *position_ms >= 590
+                )
+            })
+        }
+    ));
+
+    let mut negative_seen = false;
+    for _ in 0..40 {
+        let block = factory.pump_samples(512);
+        if block.iter().any(|&s| s < -0.5) {
+            negative_seen = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(negative_seen, "expected post-seek samples near -0.75");
+
+    engine.pause()?;
+    thread::sleep(Duration::from_millis(20));
+    let silent = factory.pump_samples(512);
+    assert!(
+        silent.iter().all(|&s| s.abs() < f32::EPSILON),
+        "paused output must emit silence"
+    );
+
+    engine.resume()?;
+    thread::sleep(Duration::from_millis(20));
+    let mut resumed_seen = false;
+    for _ in 0..40 {
+        let block = factory.pump_samples(512);
+        if block.iter().any(|&s| s < -0.5) {
+            resumed_seen = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(resumed_seen, "resumed output must continue decoding");
+
+    engine.stop()?;
+    Ok(())
+}
+
+#[test]
+fn stop_cancels_and_drops_active_stream_reader() -> Result<(), CoreError> {
+    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
+    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
+    let dropped = Arc::new(AtomicBool::new(false));
+    let wav = build_wav_pcm16(48_000, 2, &vec![4_096_i16; 96_000 * 2]);
+    let chunks: VecDeque<Bytes> = wav.chunks(512).map(Bytes::copy_from_slice).collect();
+    let reader = Box::new(ChunkedReader {
+        chunks,
+        dropped: Some(Arc::clone(&dropped)),
+    });
+    engine.load(AudioSource {
+        track_id: Id::from(30),
+        content_type: Some("audio/wav".to_owned()),
+        content_length: None,
+        start_ms: 0,
+        replay_gain: None,
+        reader,
+    })?;
+
+    thread::sleep(Duration::from_millis(25));
+    engine.stop()?;
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline && !dropped.load(Ordering::SeqCst) {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "stream reader should drop on stop"
+    );
+    Ok(())
+}
+
+struct StalledReader {
+    rx: std::sync::mpsc::Receiver<()>,
+}
+
+impl AudioStreamReader for StalledReader {
+    fn next_chunk(&mut self) -> Result<Option<Bytes>, CoreError> {
+        let _ = self.rx.recv_timeout(Duration::from_secs(10));
+        Ok(None)
+    }
+}
+
+#[test]
+fn stalled_probe_cancels_immediately_on_stop_and_drop() -> Result<(), CoreError> {
+    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
+    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
+    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    engine.set_event_sink(Arc::new(move |ev| {
+        if let Ok(mut guard) = sink_events.lock() {
+            guard.push(ev);
+        }
+    }));
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    engine.load(AudioSource {
+        track_id: Id::from(40),
+        content_type: Some("audio/flac".to_owned()),
+        content_length: None,
+        start_ms: 0,
+        replay_gain: None,
+        reader: Box::new(StalledReader { rx }),
+    })?;
+
+    thread::sleep(Duration::from_millis(25));
+    let started = Instant::now();
+    engine.stop()?;
+    drop(engine);
+    let elapsed = started.elapsed();
+    let _ = tx.send(());
+
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "stop+drop hung on stalled probe for {elapsed:?}"
+    );
+    let recorded = events.lock().map_or_default(|g| g.clone());
+    assert!(
+        !recorded
+            .iter()
+            .any(|ev| matches!(ev, AudioEvent::Error { .. })),
+        "intentional cancel must not emit AudioEvent::Error: {recorded:?}"
+    );
+    Ok(())
+}

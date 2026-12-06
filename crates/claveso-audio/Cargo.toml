@@ -5,7 +5,12 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+bytes.workspace = true
 claveso-core.workspace = true
+cpal.workspace = true
+rtrb.workspace = true
+symphonia.workspace = true
+symphonia-opus.workspace = true
 tracing.workspace = true
 
 [lints]

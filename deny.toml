@@ -38,8 +38,11 @@ skip = [
     { crate = "crypto-common@0.1", reason = "pulled by digest 0.10 (sha1 via tungstenite) alongside crypto-common 0.2 from keyring" },
     { crate = "digest@0.10", reason = "tungstenite 0.29 uses sha1 0.10 while secret-service (via keyring) uses digest 0.11" },
     { crate = "getrandom@0.3", reason = "rand_core 0.9 (via tungstenite) uses getrandom 0.3 while jobserver uses 0.4" },
+    { crate = "jni-sys@0.3", reason = "ndk 0.9 (via cpal) uses jni-sys 0.3 while jni 0.22 uses 0.4" },
     { crate = "r-efi@5", reason = "pulled transitively by getrandom 0.3 alongside r-efi 6 from getrandom 0.4" },
     { crate = "syn@2", reason = "async-trait and tracing-attributes use syn 2 while serde/tokio use syn 3" },
+    { crate = "thiserror@1.0", reason = "ndk 0.9 (via cpal) and symphonia-opus 0.1 use thiserror 1 while workspace uses 2" },
+    { crate = "thiserror-impl@1.0", reason = "pulled by thiserror 1.0 alongside thiserror-impl 2 from thiserror 2" },
     { crate = "windows-link@0.2", reason = "pulled by windows-sys 0.61 alongside windows-link 0.101 from windows-sys 0.101" },
     { crate = "windows-sys@0.61", reason = "tokio/dirs-sys/souvlaki use windows-sys 0.61 while polling/async-signal use 0.101" },
 ]

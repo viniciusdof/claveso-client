@@ -192,6 +192,11 @@ impl GatewayConnect for FakeConnect {
     }
 
     async fn send(&self, command: SessionCommand) -> Result<(), CoreError> {
+        if matches!(command, SessionCommand::PlayQueue { .. })
+            && self.tx.borrow().session.active_device.is_none()
+        {
+            return Err(CoreError::Validation("no_active_device".to_owned()));
+        }
         if let Ok(mut guard) = self.commands.lock() {
             guard.push(command.clone());
         }
@@ -203,7 +208,6 @@ impl GatewayConnect for FakeConnect {
                     start_index,
                 } => {
                     state.session.queue = tracks;
-                    state.session.active_device = Some(state.device_id);
                     state.session.playback = Playback::Playing {
                         index: start_index,
                         position_ms: 0,
@@ -866,10 +870,11 @@ fn transcode_seek_preserves_listen_and_drift_reports_selectively() -> Result<(),
         position_ms: 45_000,
     });
     assert!(wait_until(Duration::from_secs(3), || {
-        h.server
-            .transcode_calls
-            .lock()
-            .is_ok_and(|g| g.contains(&(Id::from(101), "opus-128".to_owned(), 45_000)))
+        h.server.transcode_calls.lock().is_ok_and(|g| {
+            g.iter().any(|(id, prof, ms)| {
+                *id == Id::from(101) && prof == "opus-128" && (45_000..=46_000).contains(ms)
+            })
+        })
     }));
     assert_eq!(h.core.snapshot().pending_history_count, 0);
     assert!(

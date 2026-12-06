@@ -1510,6 +1510,23 @@ impl CoreActor {
             );
             return;
         };
+        let needs_active_player = matches!(
+            command,
+            SessionCommand::PlayQueue { .. } | SessionCommand::Resume
+        );
+        if needs_active_player && self.config.player_mode {
+            let state = connect.state();
+            if state.session.active_device.is_none()
+                && let Err(err) = connect
+                    .send(SessionCommand::TransferTo {
+                        device_id: state.device_id,
+                    })
+                    .await
+            {
+                self.emit_error(request_id, err);
+                return;
+            }
+        }
         if let Err(err) = connect.send(command).await {
             self.emit_error(request_id, err);
         }
