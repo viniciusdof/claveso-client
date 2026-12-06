@@ -18,6 +18,7 @@ allow = [
     "CDLA-Permissive-2.0",
     "ISC",
     "LGPL-2.1-or-later",
+    "MPL-2.0",
     "Unicode-3.0",
     "Zlib",
 ]
@@ -31,9 +32,16 @@ wildcards = "deny"
 allow-wildcard-paths = true
 deny = []
 skip = [
+    { crate = "base64@0.22", reason = "souvlaki 0.9 uses base64 0.22 while reqwest/hyper-util use 0.23" },
+    { crate = "block-buffer@0.10", reason = "pulled by digest 0.10 (sha1 via tungstenite) alongside block-buffer 0.12 from keyring" },
+    { crate = "cpufeatures@0.2", reason = "sha1 0.10 (via tungstenite) uses cpufeatures 0.2 while secret-service uses 0.3" },
+    { crate = "crypto-common@0.1", reason = "pulled by digest 0.10 (sha1 via tungstenite) alongside crypto-common 0.2 from keyring" },
+    { crate = "digest@0.10", reason = "tungstenite 0.29 uses sha1 0.10 while secret-service (via keyring) uses digest 0.11" },
     { crate = "getrandom@0.3", reason = "rand_core 0.9 (via tungstenite) uses getrandom 0.3 while jobserver uses 0.4" },
     { crate = "r-efi@5", reason = "pulled transitively by getrandom 0.3 alongside r-efi 6 from getrandom 0.4" },
     { crate = "syn@2", reason = "async-trait and tracing-attributes use syn 2 while serde/tokio use syn 3" },
+    { crate = "windows-link@0.2", reason = "pulled by windows-sys 0.61 alongside windows-link 0.101 from windows-sys 0.101" },
+    { crate = "windows-sys@0.61", reason = "tokio/dirs-sys/souvlaki use windows-sys 0.61 while polling/async-signal use 0.101" },
 ]
 skip-tree = []
 

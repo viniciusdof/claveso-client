@@ -13,6 +13,9 @@ use tracing::info;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let remote_mode = std::env::args().any(|arg| arg == "--remote");
     let paths = PlatformPaths::resolve();
+    let secrets_path = paths
+        .data_dir
+        .join(format!("secrets-{}.json", ClientFlavor::Tui.as_key()));
     let config = CoreConfig::builder(ClientFlavor::Tui, paths.data_dir, paths.cache_dir)
         .player_mode(!remote_mode)
         .build()?;
@@ -24,7 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let adapters = PlatformAdapters::builder()
         .audio(audio)
-        .secrets(Arc::new(DesktopSecretStore::new()))
+        .secrets(Arc::new(DesktopSecretStore::new(secrets_path)))
         .media_controls(Arc::new(DesktopMediaControls::new()))
         .build();
 

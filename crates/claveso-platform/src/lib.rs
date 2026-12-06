@@ -1,118 +1,67 @@
 //! Desktop and TUI platform adapters for `claveso-core`.
 
-use std::path::PathBuf;
+pub mod media;
+pub mod paths;
+pub mod secrets;
 
-use claveso_core::{
-    CoreError, InMemorySecretStore, MediaCommandSink, MediaControls, MediaMetadata,
-    MediaPlaybackState, SecretKey, SecretStore,
-};
-use tracing::debug;
-
-/// Resolved local directories for configuration, persistent data, and disposable cache.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlatformPaths {
-    /// Directory storing configuration files.
-    pub config_dir: PathBuf,
-    /// Directory storing persistent SQLite data.
-    pub data_dir: PathBuf,
-    /// Directory storing disposable cover and metadata caches.
-    pub cache_dir: PathBuf,
-}
-
-impl PlatformPaths {
-    /// Resolves default application directories under XDG or home fallbacks.
-    #[must_use]
-    pub fn resolve() -> Self {
-        let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
-        let config_root =
-            std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
-        let data_root = std::env::var_os("XDG_DATA_HOME")
-            .map_or_else(|| home.join(".local/share"), PathBuf::from);
-        let cache_root =
-            std::env::var_os("XDG_CACHE_HOME").map_or_else(|| home.join(".cache"), PathBuf::from);
-
-        Self {
-            config_dir: config_root.join("claveso"),
-            data_dir: data_root.join("claveso"),
-            cache_dir: cache_root.join("claveso"),
-        }
-    }
-}
-
-/// Desktop [`SecretStore`] backed by OS keyring with `0600` file fallback (wired in Milestone 2).
-#[derive(Debug, Default)]
-pub struct DesktopSecretStore {
-    inner: InMemorySecretStore,
-}
-
-impl DesktopSecretStore {
-    /// Creates a new [`DesktopSecretStore`].
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl SecretStore for DesktopSecretStore {
-    fn get(&self, key: &SecretKey) -> Result<Option<String>, CoreError> {
-        self.inner.get(key)
-    }
-
-    fn set(&self, key: &SecretKey, token: &str) -> Result<(), CoreError> {
-        debug!(key = %key.as_storage_id(), "storing client token");
-        self.inner.set(key, token)
-    }
-
-    fn delete(&self, key: &SecretKey) -> Result<(), CoreError> {
-        debug!(key = %key.as_storage_id(), "deleting client token");
-        self.inner.delete(key)
-    }
-}
-
-/// Desktop OS [`MediaControls`] adapter (MPRIS / Now Playing / SMTC, wired in Milestone 2).
-#[derive(Debug, Default)]
-pub struct DesktopMediaControls;
-
-impl DesktopMediaControls {
-    /// Creates a new [`DesktopMediaControls`] adapter.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self
-    }
-}
-
-impl MediaControls for DesktopMediaControls {
-    fn set_command_sink(&self, _sink: MediaCommandSink) {}
-
-    fn set_metadata(&self, metadata: Option<&MediaMetadata>) -> Result<(), CoreError> {
-        debug!(
-            has_metadata = metadata.is_some(),
-            "OS media metadata updated"
-        );
-        Ok(())
-    }
-
-    fn set_playback(&self, state: MediaPlaybackState) -> Result<(), CoreError> {
-        debug!(?state, "OS media playback updated");
-        Ok(())
-    }
-}
+pub use media::DesktopMediaControls;
+pub use paths::PlatformPaths;
+pub use secrets::{DesktopSecretStore, FileSecretStore, SecretBackend};
 
 #[cfg(test)]
 mod tests {
-    use claveso_core::{ClientFlavor, ProfileId};
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use claveso_core::{ClientFlavor, CoreError, ProfileId, SecretKey, SecretStore};
 
     use super::*;
 
+    fn unique_secret_file() -> std::path::PathBuf {
+        static COUNTER: AtomicU64 = AtomicU64::new(1);
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir()
+            .join(format!("claveso-platform-test-{}-{id}", std::process::id()))
+            .join("secrets.json")
+    }
+
     #[test]
-    fn secret_store_roundtrips_and_deletes() -> Result<(), CoreError> {
-        let store = DesktopSecretStore::new();
-        let key = SecretKey::new(ProfileId::new("local")?, ClientFlavor::Tui);
-        assert_eq!(store.get(&key)?, None);
-        store.set(&key, "token-123")?;
-        assert_eq!(store.get(&key)?.as_deref(), Some("token-123"));
-        store.delete(&key)?;
-        assert_eq!(store.get(&key)?, None);
+    fn file_secret_store_roundtrips_and_enforces_0600_permissions() -> Result<(), CoreError> {
+        let path = unique_secret_file();
+        let store = FileSecretStore::new(&path);
+        let tui_key = SecretKey::new(ProfileId::new("local")?, ClientFlavor::Tui);
+        let desktop_key = SecretKey::new(ProfileId::new("local")?, ClientFlavor::Desktop);
+
+        assert_eq!(store.get(&tui_key)?, None);
+        store.set(&tui_key, "tui-token")?;
+        store.set(&desktop_key, "desktop-token")?;
+        assert_eq!(store.get(&tui_key)?.as_deref(), Some("tui-token"));
+        assert_eq!(store.get(&desktop_key)?.as_deref(), Some("desktop-token"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let meta =
+                fs::metadata(&path).map_err(|err| CoreError::SecretStore(err.to_string()))?;
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        }
+
+        store.delete(&tui_key)?;
+        assert_eq!(store.get(&tui_key)?, None);
+        assert_eq!(store.get(&desktop_key)?.as_deref(), Some("desktop-token"));
+
+        if let Some(parent) = path.parent() {
+            let _ = fs::remove_dir_all(parent);
+        }
         Ok(())
+    }
+
+    #[test]
+    fn platform_paths_resolve_non_empty_dirs() {
+        let paths = PlatformPaths::resolve();
+        assert!(!paths.config_dir.as_os_str().is_empty());
+        assert!(!paths.data_dir.as_os_str().is_empty());
+        assert!(!paths.cache_dir.as_os_str().is_empty());
+        assert!(!paths.state_dir.as_os_str().is_empty());
     }
 }

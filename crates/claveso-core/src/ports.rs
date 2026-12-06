@@ -17,6 +17,7 @@ use tokio::sync::watch;
 
 use crate::CoreError;
 use crate::config::{ClientFlavor, ProfileId};
+use crate::gateway::{GatewayFactory, SdkGatewayFactory};
 
 /// Callback invoked whenever `claveso-core` publishes a new snapshot or event.
 pub type WakeupCallback = Arc<dyn Fn() + Send + Sync>;
@@ -513,6 +514,8 @@ pub struct PlatformAdapters {
     pub secrets: Arc<dyn SecretStore>,
     /// OS media controls bridge.
     pub media_controls: Arc<dyn MediaControls>,
+    /// Factory creating [`ServerGateway`] connections per server profile.
+    pub gateway_factory: Arc<dyn GatewayFactory>,
     /// Optional UI wakeup hook invoked on state/event updates.
     pub on_wake: Option<WakeupCallback>,
 }
@@ -544,6 +547,7 @@ pub struct PlatformAdaptersBuilder {
     audio: Arc<dyn AudioBackend>,
     secrets: Arc<dyn SecretStore>,
     media_controls: Arc<dyn MediaControls>,
+    gateway_factory: Arc<dyn GatewayFactory>,
     on_wake: Option<WakeupCallback>,
 }
 
@@ -553,6 +557,7 @@ impl Default for PlatformAdaptersBuilder {
             audio: Arc::new(NoopAudioBackend),
             secrets: Arc::new(InMemorySecretStore::default()),
             media_controls: Arc::new(NoopMediaControls),
+            gateway_factory: Arc::new(SdkGatewayFactory),
             on_wake: None,
         }
     }
@@ -580,6 +585,13 @@ impl PlatformAdaptersBuilder {
         self
     }
 
+    /// Sets the [`GatewayFactory`] used to build server gateways (e.g. fakes in tests).
+    #[must_use]
+    pub fn gateway_factory(mut self, gateway_factory: Arc<dyn GatewayFactory>) -> Self {
+        self.gateway_factory = gateway_factory;
+        self
+    }
+
     /// Sets an optional UI wakeup callback invoked after snapshot or event updates.
     #[must_use]
     pub fn on_wake(mut self, callback: WakeupCallback) -> Self {
@@ -594,6 +606,7 @@ impl PlatformAdaptersBuilder {
             audio: self.audio,
             secrets: self.secrets,
             media_controls: self.media_controls,
+            gateway_factory: self.gateway_factory,
             on_wake: self.on_wake,
         }
     }

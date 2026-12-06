@@ -27,8 +27,8 @@ pub enum AuthState {
         profile_id: ProfileId,
         /// Signed-in user details.
         user: CurrentUser,
-        /// Registered device identifier.
-        device_id: Id,
+        /// Registered device identifier once issued or joined via Connect.
+        device_id: Option<Id>,
         /// Advertised server metadata and capabilities.
         server_info: Box<ServerInfo>,
     },

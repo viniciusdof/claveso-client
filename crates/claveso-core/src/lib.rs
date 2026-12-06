@@ -1,12 +1,17 @@
 //! UI-agnostic domain core for Claveso clients.
 
+mod actor;
 pub mod command;
 pub mod config;
 pub mod error;
 pub mod event;
+pub mod gateway;
 pub mod handle;
+pub mod history;
+pub mod playback;
 pub mod ports;
 pub mod snapshot;
+pub mod storage;
 
 pub use claveso_sdk::protocol;
 pub use command::{Command, RequestId, SecretString};
@@ -16,7 +21,13 @@ pub use config::{
 };
 pub use error::CoreError;
 pub use event::Event;
+pub use gateway::{GatewayFactory, SdkGateway, SdkGatewayFactory, map_sdk_error};
 pub use handle::{Core, CoreHandle, EventSubscription};
+pub use history::{DEFAULT_LISTEN_RULE, ListenTracker, is_listen, retry_backoff_ms};
+pub use playback::{
+    ActivePlayback, PlaybackAction, StreamPlan, compute_replay_gain_linear, next_prefetch_track,
+    reconcile_connect, resolve_stream_plan, should_report_drift,
+};
 pub use ports::{
     AudioBackend, AudioEvent, AudioEventSink, AudioSource, AudioStreamReader, CoverPayload,
     GatewayConnect, InMemorySecretStore, MediaCommand, MediaCommandSink, MediaControls,
@@ -27,6 +38,7 @@ pub use snapshot::{
     AppSnapshot, AuthState, ConnectSnapshot, ConnectStatus, LocalPosition, NowPlaying,
     PlaybackLocalState,
 };
+pub use storage::{LocalStore, PendingHistoryRow};
 
 #[cfg(test)]
 mod tests {
@@ -35,11 +47,13 @@ mod tests {
     use std::time::Duration;
 
     use claveso_sdk::protocol::Playback;
+    use uuid::Uuid;
 
     use super::*;
 
     fn test_config() -> Result<CoreConfig, CoreError> {
-        CoreConfig::builder(ClientFlavor::Tui, "/tmp/claveso-data", "/tmp/claveso-cache")
+        let root = std::env::temp_dir().join(format!("claveso-core-unit-{}", Uuid::new_v4()));
+        CoreConfig::builder(ClientFlavor::Tui, root.join("data"), root.join("cache"))
             .device_name("Test Device")
             .build()
     }
@@ -110,7 +124,7 @@ mod tests {
             }))
             .build();
 
-        let core = Core::start(test_config()?, adapters)?;
+        let core = Core::start_in_memory(test_config()?, adapters)?;
         let events = core.subscribe();
 
         let _ = core.dispatch(Command::SetAudioQuality {
@@ -135,7 +149,7 @@ mod tests {
 
     #[test]
     fn core_handle_reports_validation_auth_and_shutdown_errors() -> Result<(), CoreError> {
-        let core = Core::start(test_config()?, PlatformAdapters::default())?;
+        let core = Core::start_in_memory(test_config()?, PlatformAdapters::default())?;
         let events = core.subscribe();
 
         let invalid_req = core.dispatch(Command::SetReplayGain {
@@ -178,7 +192,7 @@ mod tests {
             .build()
             .map_err(|err| CoreError::RuntimeInit(err.to_string()))?;
         outer.block_on(async {
-            let core = Core::start(test_config()?, PlatformAdapters::default())?;
+            let core = Core::start_in_memory(test_config()?, PlatformAdapters::default())?;
             core.shutdown();
             drop(core);
             Ok::<(), CoreError>(())
@@ -188,7 +202,7 @@ mod tests {
 
     #[test]
     fn event_subscription_bounds_buffer_when_undrained() -> Result<(), CoreError> {
-        let core = Core::start(test_config()?, PlatformAdapters::default())?;
+        let core = Core::start_in_memory(test_config()?, PlatformAdapters::default())?;
         let events = core.subscribe();
 
         for _ in 0..300 {

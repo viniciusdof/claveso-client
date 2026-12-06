@@ -5,10 +5,11 @@ use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::time::Duration;
 
 use tokio::sync::{mpsc as tokio_mpsc, watch};
-use tracing::{debug, info};
 
+use crate::actor::CoreActor;
 use crate::config::CoreConfig;
 use crate::ports::{PlatformAdapters, WakeupCallback};
+use crate::storage::LocalStore;
 use crate::{AppSnapshot, Command, CoreError, Event, RequestId};
 
 const COMMAND_CHANNEL_CAPACITY: usize = 256;
@@ -23,8 +24,30 @@ impl Core {
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError::RuntimeInit`] if the internal runtime cannot be created.
+    /// Returns [`CoreError::Storage`] or [`CoreError::RuntimeInit`] if initialization fails.
     pub fn start(config: CoreConfig, adapters: PlatformAdapters) -> Result<CoreHandle, CoreError> {
+        let store = LocalStore::open(&config.data_dir, &config.cache_dir)?;
+        Self::start_with_store(config, adapters, store)
+    }
+
+    /// Starts an isolated instance backed by an in-memory SQLite store for tests.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Storage`] or [`CoreError::RuntimeInit`] if initialization fails.
+    pub fn start_in_memory(
+        config: CoreConfig,
+        adapters: PlatformAdapters,
+    ) -> Result<CoreHandle, CoreError> {
+        let store = LocalStore::open_in_memory(&config.cache_dir)?;
+        Self::start_with_store(config, adapters, store)
+    }
+
+    fn start_with_store(
+        config: CoreConfig,
+        adapters: PlatformAdapters,
+        store: LocalStore,
+    ) -> Result<CoreHandle, CoreError> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("claveso-core")
@@ -32,29 +55,37 @@ impl Core {
             .build()
             .map_err(|err| CoreError::RuntimeInit(err.to_string()))?;
 
-        let mut initial = AppSnapshot::default();
-        initial.playback.audio_quality = config.audio_quality;
+        let (profiles, active_profile_id) = store.list_profiles()?;
+        let pending_history_count = store.pending_history_count(active_profile_id.as_ref())?;
+
+        let mut initial = AppSnapshot {
+            profiles: Arc::new(profiles),
+            active_profile_id,
+            pending_history_count,
+            ..AppSnapshot::default()
+        };
+        initial.playback.audio_quality = config.audio_quality.clone();
         initial.playback.replay_gain_mode = config.replay_gain_mode;
         initial.playback.preamp_db = config.preamp_db;
 
         let shared = Arc::new(SharedState {
             snapshot: RwLock::new(Arc::new(initial)),
             subscribers: Mutex::new(Vec::new()),
-            on_wake: adapters.on_wake,
+            on_wake: adapters.on_wake.clone(),
         });
 
         let (cmd_tx, cmd_rx) = tokio_mpsc::channel(COMMAND_CHANNEL_CAPACITY);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let actor_state = Arc::clone(&shared);
-        let player_mode = config.player_mode;
-        let device_name = config.device_name;
-        let audio = adapters.audio;
 
-        runtime.spawn(async move {
-            info!(player_mode, device_name, "claveso-core actor started");
-            run_actor(cmd_rx, shutdown_rx, actor_state, audio).await;
-            info!("claveso-core actor stopped");
-        });
+        CoreActor::spawn(
+            &runtime,
+            config,
+            adapters,
+            store,
+            Arc::clone(&shared),
+            cmd_rx,
+            shutdown_rx,
+        );
 
         Ok(CoreHandle {
             inner: Arc::new(CoreInner {
@@ -109,10 +140,7 @@ impl CoreHandle {
     /// Returns the latest immutable [`AppSnapshot`].
     #[must_use]
     pub fn snapshot(&self) -> Arc<AppSnapshot> {
-        self.inner.shared.snapshot.read().map_or_else(
-            |poisoned| Arc::clone(&poisoned.into_inner()),
-            |guard| Arc::clone(&guard),
-        )
+        self.inner.shared.snapshot_arc()
     }
 
     /// Subscribes to asynchronous [`Event`] notifications.
@@ -181,14 +209,21 @@ impl Drop for CoreInner {
     }
 }
 
-struct SharedState {
+pub(crate) struct SharedState {
     snapshot: RwLock<Arc<AppSnapshot>>,
     subscribers: Mutex<Vec<mpsc::SyncSender<Event>>>,
     on_wake: Option<WakeupCallback>,
 }
 
 impl SharedState {
-    fn update_snapshot(&self, mutate: impl FnOnce(&mut AppSnapshot)) {
+    pub(crate) fn snapshot_arc(&self) -> Arc<AppSnapshot> {
+        self.snapshot.read().map_or_else(
+            |poisoned| Arc::clone(&poisoned.into_inner()),
+            |guard| Arc::clone(&guard),
+        )
+    }
+
+    pub(crate) fn update_snapshot(&self, mutate: impl FnOnce(&mut AppSnapshot)) {
         if let Ok(mut guard) = self.snapshot.write() {
             let mut next = (**guard).clone();
             mutate(&mut next);
@@ -197,7 +232,7 @@ impl SharedState {
         self.emit(&Event::StateChanged);
     }
 
-    fn emit(&self, event: &Event) {
+    pub(crate) fn emit(&self, event: &Event) {
         if let Ok(mut subscribers) = self.subscribers.lock() {
             subscribers.retain(|tx| match tx.try_send(event.clone()) {
                 Ok(()) | Err(mpsc::TrySendError::Full(_)) => true,
@@ -210,62 +245,7 @@ impl SharedState {
     }
 }
 
-struct Envelope {
-    request_id: RequestId,
-    command: Command,
-}
-
-async fn run_actor(
-    mut cmd_rx: tokio_mpsc::Receiver<Envelope>,
-    mut shutdown_rx: watch::Receiver<bool>,
-    shared: Arc<SharedState>,
-    audio: Arc<dyn crate::AudioBackend>,
-) {
-    loop {
-        tokio::select! {
-            biased;
-            changed = shutdown_rx.changed() => {
-                if changed.is_err() || *shutdown_rx.borrow() {
-                    break;
-                }
-            }
-            envelope = cmd_rx.recv() => {
-                let Some(Envelope { request_id, command }) = envelope else {
-                    break;
-                };
-                debug!(?request_id, ?command, "dispatching command");
-                handle_command(request_id, command, &shared);
-            }
-        }
-    }
-    let _ = audio.stop();
-}
-
-fn handle_command(request_id: RequestId, command: Command, shared: &SharedState) {
-    match command {
-        Command::SetAudioQuality { quality } => {
-            shared.update_snapshot(|snapshot| {
-                snapshot.playback.audio_quality = quality;
-            });
-        }
-        Command::SetReplayGain { mode, preamp_db } => {
-            if !preamp_db.is_finite() {
-                shared.emit(&Event::Error {
-                    request_id: Some(request_id),
-                    error: CoreError::InvalidConfig("preamp_db must be finite".to_owned()),
-                });
-                return;
-            }
-            shared.update_snapshot(|snapshot| {
-                snapshot.playback.replay_gain_mode = mode;
-                snapshot.playback.preamp_db = preamp_db;
-            });
-        }
-        _ => {
-            shared.emit(&Event::Error {
-                request_id: Some(request_id),
-                error: CoreError::AuthRequired,
-            });
-        }
-    }
+pub(crate) struct Envelope {
+    pub(crate) request_id: RequestId,
+    pub(crate) command: Command,
 }
