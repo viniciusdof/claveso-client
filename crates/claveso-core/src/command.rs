@@ -215,10 +215,12 @@ pub enum Command {
         /// Initial track identifiers.
         tracks: Vec<Id>,
     },
-    /// Renames an existing playlist.
+    /// Renames an existing playlist at `revision`.
     RenamePlaylist {
         /// Playlist identifier.
         id: Id,
+        /// Expected playlist revision for optimistic concurrency.
+        revision: i64,
         /// New playlist name.
         name: String,
     },
@@ -227,10 +229,12 @@ pub enum Command {
         /// Playlist identifier.
         id: Id,
     },
-    /// Appends tracks to a playlist.
+    /// Appends tracks to a playlist at `revision`.
     AddToPlaylist {
         /// Playlist identifier.
         id: Id,
+        /// Expected playlist revision for optimistic concurrency.
+        revision: i64,
         /// Track identifiers to append.
         tracks: Vec<Id>,
     },

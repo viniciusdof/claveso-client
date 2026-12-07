@@ -459,14 +459,24 @@ pub trait ServerGateway: Send + Sync {
     async fn create_playlist(&self, name: &str, tracks: &[Id])
     -> Result<PlaylistDetail, CoreError>;
 
-    /// Renames a playlist.
-    async fn rename_playlist(&self, id: Id, name: &str) -> Result<PlaylistDetail, CoreError>;
+    /// Renames a playlist still at `revision`.
+    async fn rename_playlist(
+        &self,
+        id: Id,
+        revision: i64,
+        name: &str,
+    ) -> Result<PlaylistDetail, CoreError>;
 
     /// Deletes a playlist.
     async fn delete_playlist(&self, id: Id) -> Result<(), CoreError>;
 
-    /// Appends tracks to a playlist.
-    async fn add_to_playlist(&self, id: Id, tracks: &[Id]) -> Result<PlaylistDetail, CoreError>;
+    /// Appends tracks to a playlist still at `revision`.
+    async fn add_to_playlist(
+        &self,
+        id: Id,
+        revision: i64,
+        tracks: &[Id],
+    ) -> Result<PlaylistDetail, CoreError>;
 
     /// Removes a track from a playlist if still at `revision`.
     async fn remove_from_playlist(

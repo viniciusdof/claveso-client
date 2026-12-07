@@ -502,7 +502,12 @@ impl ServerGateway for FakeGateway {
         Err(CoreError::NotFound("playlist".to_owned()))
     }
 
-    async fn rename_playlist(&self, _id: Id, _name: &str) -> Result<PlaylistDetail, CoreError> {
+    async fn rename_playlist(
+        &self,
+        _id: Id,
+        _revision: i64,
+        _name: &str,
+    ) -> Result<PlaylistDetail, CoreError> {
         Err(CoreError::NotFound("playlist".to_owned()))
     }
 
@@ -510,7 +515,12 @@ impl ServerGateway for FakeGateway {
         Ok(())
     }
 
-    async fn add_to_playlist(&self, _id: Id, _tracks: &[Id]) -> Result<PlaylistDetail, CoreError> {
+    async fn add_to_playlist(
+        &self,
+        _id: Id,
+        _revision: i64,
+        _tracks: &[Id],
+    ) -> Result<PlaylistDetail, CoreError> {
         Err(CoreError::NotFound("playlist".to_owned()))
     }
 

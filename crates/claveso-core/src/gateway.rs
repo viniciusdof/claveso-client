@@ -278,10 +278,15 @@ impl ServerGateway for SdkGateway {
     }
 
     #[instrument(skip(self), fields(playlist_id = %id))]
-    async fn rename_playlist(&self, id: Id, name: &str) -> Result<PlaylistDetail, CoreError> {
+    async fn rename_playlist(
+        &self,
+        id: Id,
+        revision: i64,
+        name: &str,
+    ) -> Result<PlaylistDetail, CoreError> {
         self.client()
             .await
-            .rename_playlist(id, name)
+            .rename_playlist(id, revision, name)
             .await
             .map_err(map_sdk_error)
     }
@@ -296,10 +301,15 @@ impl ServerGateway for SdkGateway {
     }
 
     #[instrument(skip(self, tracks), fields(playlist_id = %id, track_count = tracks.len()))]
-    async fn add_to_playlist(&self, id: Id, tracks: &[Id]) -> Result<PlaylistDetail, CoreError> {
+    async fn add_to_playlist(
+        &self,
+        id: Id,
+        revision: i64,
+        tracks: &[Id],
+    ) -> Result<PlaylistDetail, CoreError> {
         self.client()
             .await
-            .add_to_playlist(id, tracks)
+            .add_to_playlist(id, revision, tracks)
             .await
             .map_err(map_sdk_error)
     }

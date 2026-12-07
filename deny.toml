@@ -53,6 +53,6 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
-    "ssh://git@codeberg.org/viniciusdof/claveso-server.git",
+    "https://github.com/viniciusdof/claveso-server.git",
     "https://github.com/anomalyco/opentui",
 ]

@@ -3,15 +3,16 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.0.0"
 edition = "2024"
+license = "MIT"
 
 [workspace.dependencies]
 claveso-audio = { path = "crates/claveso-audio" }
 claveso-core = { path = "crates/claveso-core" }
 claveso-platform = { path = "crates/claveso-platform" }
 
-claveso-sdk = { git = "ssh://git@codeberg.org/viniciusdof/claveso-server.git", rev = "4d915ff094b6c0d9c1fafd764c70ba71c7b98357" }
+claveso-sdk = { git = "https://github.com/viniciusdof/claveso-server.git", tag = "v0.0.1" }
 opentui = { git = "https://github.com/anomalyco/opentui", tag = "v0.9.13" }
 
 async-trait = "0.1.92"

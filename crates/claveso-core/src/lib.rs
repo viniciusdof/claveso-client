@@ -14,6 +14,7 @@ pub mod snapshot;
 pub mod storage;
 
 pub use claveso_sdk::protocol;
+pub use claveso_sdk::{ConnectState, ConnectStatus as SdkConnectStatus};
 pub use command::{Command, RequestId, SecretString};
 pub use config::{
     AudioQuality, ClientFlavor, CoreConfig, CoreConfigBuilder, ProfileId, ReplayGainMode,

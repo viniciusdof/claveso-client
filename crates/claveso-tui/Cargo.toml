@@ -2,6 +2,7 @@
 name = "claveso-tui"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish = false
 
 [dependencies]
@@ -10,6 +11,11 @@ claveso-core.workspace = true
 claveso-platform.workspace = true
 opentui.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

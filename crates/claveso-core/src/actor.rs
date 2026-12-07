@@ -795,8 +795,8 @@ impl CoreActor {
                     Err(err) => self.emit_error(Some(request_id), err),
                 }
             }
-            Command::RenamePlaylist { id, name } => {
-                match gateway.rename_playlist(id, &name).await {
+            Command::RenamePlaylist { id, revision, name } => {
+                match gateway.rename_playlist(id, revision, &name).await {
                     Ok(detail) => self.shared.emit(&Event::PlaylistUpdated {
                         request_id,
                         detail: Box::new(detail),
@@ -808,15 +808,17 @@ impl CoreActor {
                 Ok(()) => self.shared.emit(&Event::PlaylistDeleted { request_id, id }),
                 Err(err) => self.emit_error(Some(request_id), err),
             },
-            Command::AddToPlaylist { id, tracks } => {
-                match gateway.add_to_playlist(id, &tracks).await {
-                    Ok(detail) => self.shared.emit(&Event::PlaylistUpdated {
-                        request_id,
-                        detail: Box::new(detail),
-                    }),
-                    Err(err) => self.emit_error(Some(request_id), err),
-                }
-            }
+            Command::AddToPlaylist {
+                id,
+                revision,
+                tracks,
+            } => match gateway.add_to_playlist(id, revision, &tracks).await {
+                Ok(detail) => self.shared.emit(&Event::PlaylistUpdated {
+                    request_id,
+                    detail: Box::new(detail),
+                }),
+                Err(err) => self.emit_error(Some(request_id), err),
+            },
             Command::RemoveFromPlaylist {
                 id,
                 revision,
