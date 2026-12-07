@@ -3,11 +3,12 @@ rust = { version = "1.100.1", profile = "default", components = [
     "rustfmt",
     "clippy",
     "llvm-tools-preview",
-] }
+], mr_boxington = true }
 just = "1.59.0"
 hk = "2.14.0"
 cargo-deny = "0.22.2"
 cargo-binstall = "1.29.0"
+"cargo:cargo-about" = "0.9.3"
 "cargo:cargo-audit" = "0.23.0"
 cargo-nextest = "0.9.152"
 "cargo:cargo-llvm-cov" = "0.9.2"
@@ -17,6 +18,11 @@ git-cliff = "2.14.2"
 typos = "1.52.2"
 taplo = "0.10.0"
 "github:terror/just-lsp" = "0.13.0"
+jactionlint = "2.7.1"
+shellcheck = "0.12.0"
+zizmor = "1.33.1"
+mr-boxington = "2.0.1"
+pitchfork = "2.37.0"
 
 [tools."github:anomalyco/opentui"]
 version = "0.9.13"
@@ -30,4 +36,4 @@ version = "0.9.13"
 "windows-x64" = { asset_pattern = "opentui-native-v{{ version }}-windows-x64.zip" }
 
 [env]
-OPENTUI_LIB_DIR = { value = "{{ tools['github:anomalyco/opentui'].path }}", tools = true }
+OPENTUI_LIB_DIR = { value = "{{ get_env(name='OPENTUI_LIB_DIR', default=tools['github:anomalyco/opentui'].path) }}", tools = true }

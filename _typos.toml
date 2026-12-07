@@ -1,2 +1,2 @@
 [files]
-extend-exclude = ["target/", "mutants.out*/"]
+extend-exclude = ["target/", "mutants.out*/", "THIRD_PARTY_LICENSES.html"]

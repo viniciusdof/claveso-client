@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libdbus-1-dev pkg-config
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - uses: jdx/mr-boxington-action@03efec5a4a796908e6d590288858f9781069173b # v1.8.1
+      - run: just ci
+
+  release-gate:
+    needs: [check]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      release: ${{ steps.gate.outputs.release }}
+      tag: ${{ steps.gate.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: gate
+        run: scripts/release-version.sh gate | tee -a "$GITHUB_OUTPUT"
+
+  package:
+    needs: [check, release-gate]
+    if: >-
+      !cancelled() && needs.check.result == 'success' && needs.release-gate.result != 'failure'
+      && (github.event_name == 'push' || startsWith(github.head_ref, 'release/v'))
+    uses: $/.github/workflows/package.yml
+
+  publish:
+    needs: [release-gate, package]
+    if: needs.release-gate.outputs.release == 'true'
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: $/.github/workflows/publish.yml
+    with:
+      tag: ${{ needs.release-gate.outputs.tag }}

@@ -18,9 +18,28 @@ fmt-check:
     cargo fmt --all -- --check
     taplo fmt --check
 
-# Clippy on every target and feature. A warning is an error.
+# Clippy, workflow and shell lint. A warning is an error.
 lint:
     cargo clippy --all-targets --all-features -- -D warnings
+    jactionlint
+    zizmor --offline .github
+    shellcheck scripts/*.sh
+
+# Regenerate the bundled third-party license listing.
+licenses:
+    cargo about generate about.hbs -o THIRD_PARTY_LICENSES.html
+    perl -pi -e 's/\r//g' THIRD_PARTY_LICENSES.html
+
+# Fail if the bundled third-party license listing is stale.
+licenses-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo about generate about.hbs -o target/THIRD_PARTY_LICENSES.html
+    perl -pi -e 's/\r//g' target/THIRD_PARTY_LICENSES.html
+    cmp -s target/THIRD_PARTY_LICENSES.html THIRD_PARTY_LICENSES.html || {
+        echo "THIRD_PARTY_LICENSES.html is stale: run just licenses" >&2
+        exit 1
+    }
 
 # Spell-check sources, comments, and identifiers.
 spell:
@@ -30,10 +49,11 @@ spell:
 unused-deps:
     cargo shear
 
-# Unit, integration (via nextest), and doc tests.
+# Unit, integration (via nextest), doc, and release script tests.
 test:
     cargo nextest run --all-targets --all-features
     cargo test --doc --all-features
+    scripts/release-version.test.sh
 
 # Coverage report via cargo-llvm-cov. Pass a minimum line percentage to enforce it.
 cov min="0":
@@ -51,6 +71,18 @@ build:
 run *args:
     cargo run -p claveso-tui -- {{args}}
 
+# Start ../claveso-server in the background for manual live checks, waiting until it is ready.
+server:
+    pitchfork start server
+
+# Stop every background service of this project.
+server-stop:
+    pitchfork stop --local
+
+# Follow the local server logs.
+server-logs:
+    pitchfork logs server --tail
+
 # API docs, without dependencies. A warning is an error.
 [env("RUSTDOCFLAGS", "-D warnings")]
 doc:
@@ -65,16 +97,17 @@ audit:
 pre-commit: fmt-check lint spell
 
 # Required gate. pre-push runs this recipe and nothing else.
-ci: fmt-check lint spell unused-deps test build doc audit
+ci: fmt-check lint spell unused-deps test build licenses-check doc audit
 
 # Preview the notes of the unreleased commits. Writes nothing.
 changelog:
     git cliff --unreleased --strip header
 
-# Bump the version (git-cliff picks it unless given), update CHANGELOG.md, commit, and tag. Does not push.
-release version="":
+# Push `release/vX.Y.Z` from origin/main (version from git-cliff unless given); CI opens the release PR.
+release-pr version="":
     #!/usr/bin/env bash
     set -euo pipefail
+    git fetch --quiet --tags --force origin main
     if [ "$(git branch --show-current)" != "main" ]; then
         echo "release from main" >&2
         exit 1
@@ -83,29 +116,53 @@ release version="":
         echo "the working tree is not clean" >&2
         exit 1
     fi
-    just ci
+    if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+        echo "main is not at origin/main" >&2
+        exit 1
+    fi
     version="{{version}}"
     if [ -z "$version" ]; then
         version="$(git cliff --bumped-version 2>/dev/null)"
     fi
-    version="${version#v}"
-    tag="v$version"
-    if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
-        echo "not a version: $version" >&2
+    tag="v${version#v}"
+    scripts/release-version.sh new "$tag"
+    git cliff --unreleased --tag "$tag" --strip header
+    read -r -p "Open the release PR for $tag? [y/N] " answer
+    [ "$answer" = "y" ] || exit 1
+    git push --force origin "origin/main:refs/heads/release/$tag"
+
+# Move pinned GitHub Actions to their latest release allowed by .github/jactionlint.yaml.
+actions-update:
+    GITHUB_TOKEN="${GITHUB_TOKEN:-$(gh auth token)}" jactionlint update --apply
+
+# Check that a tag matches the Cargo.toml and Cargo.lock versions.
+release-check tag:
+    scripts/release-version.sh check {{tag}}
+
+# Build a release binary and package it like CI does into dist/.
+package:
+    cargo build --release --locked -p claveso-tui
+    scripts/package.sh target/release/claveso-tui "$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')" dist
+
+# macOS: a universal, ad-hoc signed claveso-tui archive in dist/.
+package-macos:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "$(uname)" != "Darwin" ]; then
+        echo "just package-macos needs macOS (lipo, codesign)" >&2
         exit 1
     fi
-    if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-        echo "$tag already exists" >&2
-        exit 1
-    fi
-    perl -0pi -e 's/(\[workspace\.package\]\nversion = ")[^"]*"/${1}'"$version"'"/' Cargo.toml
-    if ! grep -q "^version = \"$version\"$" Cargo.toml; then
-        echo "could not write the version to Cargo.toml" >&2
-        exit 1
-    fi
-    cargo update --workspace
-    git cliff --tag "$tag" -o CHANGELOG.md
-    git add Cargo.toml Cargo.lock CHANGELOG.md
-    git commit -m "chore(release): $tag"
-    git tag -a "$tag" -m "$tag"
-    echo "Tagged $tag. Push it with: git push origin main $tag"
+    # OpenTUI's native archives target macOS 13.
+    export MACOSX_DEPLOYMENT_TARGET=13.0
+    rustup target add aarch64-apple-darwin x86_64-apple-darwin
+    x64="{{justfile_directory()}}/target/opentui-x64"
+    MISE_DATA_DIR="$x64" MISE_ARCH=x64 mise install github:anomalyco/opentui
+    OPENTUI_LIB_DIR="$(MISE_DATA_DIR="$x64" MISE_ARCH=x64 mise where github:anomalyco/opentui)" \
+        cargo build --release --locked -p claveso-tui --target x86_64-apple-darwin
+    cargo build --release --locked -p claveso-tui --target aarch64-apple-darwin
+    bin=target/universal-apple-darwin/release/claveso-tui
+    mkdir -p "$(dirname "$bin")"
+    lipo -create -output "$bin" \
+        target/aarch64-apple-darwin/release/claveso-tui target/x86_64-apple-darwin/release/claveso-tui
+    codesign --force --sign - "$bin"
+    scripts/package.sh "$bin" darwin-universal dist

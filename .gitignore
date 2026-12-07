@@ -4,3 +4,5 @@ target
 *.pdb
 **/mutants.out*/
 hk.local.pkl
+/dist/
+pitchfork.local.toml

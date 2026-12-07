@@ -1,0 +1,9 @@
+#:schema https://pitchfork.jdx.dev/schema.json
+namespace = "claveso-client"
+
+[daemons.server]
+run = "cargo run -p claveso-server"
+dir = "../claveso-server"
+mise = true
+env_file = ["../claveso-server/.env"]
+ready_http = { url = "http://127.0.0.1:3000/readyz", timeout = "600s" }
