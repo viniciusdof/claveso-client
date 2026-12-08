@@ -106,7 +106,7 @@ impl AppState {
                 }
                 self.set_banner(Banner::Error(error.to_string()));
             }
-            Event::StateChanged | Event::CoverReady { .. } => {}
+            Event::CoverReady { .. } => {}
         }
     }
 

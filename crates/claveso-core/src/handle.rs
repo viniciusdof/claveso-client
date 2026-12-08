@@ -13,7 +13,6 @@ use crate::storage::LocalStore;
 use crate::{AppSnapshot, Command, CoreError, Event, RequestId};
 
 const COMMAND_CHANNEL_CAPACITY: usize = 256;
-const EVENT_CHANNEL_CAPACITY: usize = 256;
 
 /// Entry point for starting an isolated `claveso-core` instance.
 #[derive(Debug)]
@@ -146,7 +145,7 @@ impl CoreHandle {
     /// Subscribes to asynchronous [`Event`] notifications.
     #[must_use]
     pub fn subscribe(&self) -> EventSubscription {
-        let (tx, rx) = mpsc::sync_channel(EVENT_CHANNEL_CAPACITY);
+        let (tx, rx) = mpsc::channel();
         if let Ok(mut subscribers) = self.inner.shared.subscribers.lock() {
             subscribers.push(tx);
         }
@@ -211,7 +210,8 @@ impl Drop for CoreInner {
 
 pub(crate) struct SharedState {
     snapshot: RwLock<Arc<AppSnapshot>>,
-    subscribers: Mutex<Vec<mpsc::SyncSender<Event>>>,
+    // Unbounded is safe: snapshot changes only wake, so events scale with dispatched commands.
+    subscribers: Mutex<Vec<mpsc::Sender<Event>>>,
     on_wake: Option<WakeupCallback>,
 }
 
@@ -229,16 +229,17 @@ impl SharedState {
             mutate(&mut next);
             *guard = Arc::new(next);
         }
-        self.emit(&Event::StateChanged);
+        self.wake();
     }
 
     pub(crate) fn emit(&self, event: &Event) {
         if let Ok(mut subscribers) = self.subscribers.lock() {
-            subscribers.retain(|tx| match tx.try_send(event.clone()) {
-                Ok(()) | Err(mpsc::TrySendError::Full(_)) => true,
-                Err(mpsc::TrySendError::Disconnected(_)) => false,
-            });
+            subscribers.retain(|tx| tx.send(event.clone()).is_ok());
         }
+        self.wake();
+    }
+
+    fn wake(&self) {
         if let Some(on_wake) = &self.on_wake {
             on_wake();
         }

@@ -398,6 +398,49 @@ fn wait_event(
     None
 }
 
+#[test]
+fn snapshot_churn_never_drops_request_results_for_slow_subscribers() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-churn-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+    let events = h.core.subscribe();
+
+    for batch in 0..2 {
+        let last = AudioQuality::Transcode {
+            profile: format!("batch-{batch}"),
+        };
+        for _ in 0..199 {
+            let _ = h.core.dispatch(Command::SetAudioQuality {
+                quality: AudioQuality::Original,
+            });
+        }
+        let _ = h.core.dispatch(Command::SetAudioQuality {
+            quality: last.clone(),
+        });
+        assert!(wait_until(Duration::from_secs(3), || {
+            h.core.snapshot().playback.audio_quality == last
+        }));
+    }
+
+    let request = h.core.dispatch(Command::LoadAlbum { id: Id::from(55) });
+    let _ = h.core.dispatch(Command::SetAudioQuality {
+        quality: AudioQuality::Original,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.core.snapshot().playback.audio_quality == AudioQuality::Original
+    }));
+    assert!(
+        wait_event(&events, |e| matches!(
+            e,
+            Event::AlbumLoaded { request_id, .. } if *request_id == request
+        ))
+        .is_some()
+    );
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
 fn sent(h: &TestHarness) -> Vec<SessionCommand> {
     h.server
         .connect_commands

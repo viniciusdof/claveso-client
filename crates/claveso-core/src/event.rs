@@ -12,9 +12,6 @@ use crate::{CoreError, RequestId};
 /// Notification or query result produced by `claveso-core`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    /// Signals that [`crate::CoreHandle::snapshot`] has a new state.
-    StateChanged,
-
     /// [`crate::Command::SignIn`] succeeded and the profile is active.
     SignedIn {
         /// Correlated command request id.

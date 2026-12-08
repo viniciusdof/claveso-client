@@ -168,22 +168,23 @@ mod tests {
 
         let core = Core::start_in_memory(test_config()?, adapters)?;
         let events = core.subscribe();
+        let target = AudioQuality::Transcode {
+            profile: "opus-128".to_owned(),
+        };
 
         let _ = core.dispatch(Command::SetAudioQuality {
-            quality: AudioQuality::Transcode {
-                profile: "opus-128".to_owned(),
-            },
+            quality: target.clone(),
         });
 
-        let event = events.recv_timeout(Duration::from_secs(2));
-        assert_eq!(event, Some(Event::StateChanged));
-        assert_eq!(
-            core.snapshot().playback.audio_quality,
-            AudioQuality::Transcode {
-                profile: "opus-128".to_owned()
-            }
-        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while core.snapshot().playback.audio_quality != target
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(core.snapshot().playback.audio_quality, target);
         assert!(wakes.load(Ordering::SeqCst) >= 1);
+        assert_eq!(events.try_recv(), None);
 
         core.shutdown();
         Ok(())
@@ -239,27 +240,6 @@ mod tests {
             drop(core);
             Ok::<(), CoreError>(())
         })?;
-        Ok(())
-    }
-
-    #[test]
-    fn event_subscription_bounds_buffer_when_undrained() -> Result<(), CoreError> {
-        let core = Core::start_in_memory(test_config()?, PlatformAdapters::default())?;
-        let events = core.subscribe();
-
-        for _ in 0..300 {
-            let _ = core.dispatch(Command::SetAudioQuality {
-                quality: AudioQuality::Original,
-            });
-        }
-        core.shutdown();
-
-        let mut received = 0usize;
-        while events.try_recv().is_some() {
-            received += 1;
-        }
-        assert!(received <= 256);
-        assert!(received > 0);
         Ok(())
     }
 

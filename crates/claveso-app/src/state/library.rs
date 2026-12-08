@@ -156,8 +156,7 @@ impl AppState {
                 }
                 self.banner = Some(Banner::Error(error.to_string()));
             }
-            Event::StateChanged
-            | Event::AlbumsLoaded { .. }
+            Event::AlbumsLoaded { .. }
             | Event::ArtistsLoaded { .. }
             | Event::PlaylistsLoaded { .. }
             | Event::HistoryLoaded { .. } => {}
