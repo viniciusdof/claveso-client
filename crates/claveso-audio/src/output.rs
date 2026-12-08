@@ -44,6 +44,7 @@ pub(crate) struct GainAtomics {
     volume_pct: AtomicU8,
     replay_gain_bits: AtomicU32,
     combined_bits: AtomicU32,
+    user_paused: AtomicBool,
 }
 
 impl Default for GainAtomics {
@@ -52,11 +53,20 @@ impl Default for GainAtomics {
             volume_pct: AtomicU8::new(100),
             replay_gain_bits: AtomicU32::new(1.0_f32.to_bits()),
             combined_bits: AtomicU32::new(1.0_f32.to_bits()),
+            user_paused: AtomicBool::new(false),
         }
     }
 }
 
 impl GainAtomics {
+    pub(crate) fn set_user_paused(&self, paused: bool) {
+        self.user_paused.store(paused, Ordering::Release);
+    }
+
+    pub(crate) fn user_paused(&self) -> bool {
+        self.user_paused.load(Ordering::Acquire)
+    }
+
     pub(crate) fn set_volume(&self, volume: u8) {
         self.volume_pct.store(volume.min(100), Ordering::Release);
         self.recompute();
@@ -279,7 +289,7 @@ pub(crate) fn render_output_callback<T>(
         }
     }
 
-    if shared.paused.load(Ordering::Acquire) {
+    if shared.paused.load(Ordering::Acquire) || shared.gain.user_paused() {
         for sample in data.iter_mut() {
             *sample = T::EQUILIBRIUM;
         }

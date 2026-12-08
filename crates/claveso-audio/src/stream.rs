@@ -1,8 +1,9 @@
 use std::collections::VecDeque;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
+use std::time::Duration;
 
 use claveso_core::AudioStreamReader;
 use symphonia::core::io::MediaSource;
@@ -10,6 +11,9 @@ use symphonia::core::io::MediaSource;
 const MAX_SEEKABLE_BUFFER_BYTES: usize = 64 * 1024 * 1024;
 const MAX_READAHEAD_BYTES: usize = 8 * 1024 * 1024;
 const MAX_RING_BYTES: usize = 2 * 1024 * 1024;
+const STALL_REPORT_AFTER: Duration = Duration::from_millis(250);
+
+pub(crate) type StallHook = Box<dyn Fn() + Send + Sync>;
 
 #[derive(Clone)]
 pub(crate) struct StreamCancelHandle {
@@ -25,12 +29,12 @@ impl StreamCancelHandle {
         }
     }
 
-    pub(crate) fn is_buffering(&self) -> bool {
-        self.shared.buffering.load(Ordering::Acquire)
-    }
-
     pub(crate) fn is_cancelled(&self) -> bool {
         self.shared.cancelled.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_on_stall(&self, hook: StallHook) {
+        let _ = self.shared.on_stall.set(hook);
     }
 }
 
@@ -38,7 +42,7 @@ struct StreamShared {
     state: Mutex<StreamState>,
     condvar: Condvar,
     cancelled: AtomicBool,
-    buffering: AtomicBool,
+    on_stall: OnceLock<StallHook>,
 }
 
 enum BufferStorage {
@@ -117,7 +121,7 @@ impl ProgressiveMediaSource {
             }),
             condvar: Condvar::new(),
             cancelled: AtomicBool::new(false),
-            buffering: AtomicBool::new(false),
+            on_stall: OnceLock::new(),
         });
 
         let bg_shared = Arc::clone(&shared);
@@ -259,7 +263,6 @@ impl Read for ProgressiveMediaSource {
 
         loop {
             if state.cancelled {
-                self.shared.buffering.store(false, Ordering::Release);
                 return Err(io::Error::new(
                     io::ErrorKind::ConnectionAborted,
                     "audio stream cancelled",
@@ -298,27 +301,34 @@ impl Read for ProgressiveMediaSource {
             };
 
             if let Some(n) = read_n {
-                self.shared.buffering.store(false, Ordering::Release);
                 self.shared.condvar.notify_all();
                 return Ok(n);
             }
 
             if let Some(err) = &state.error {
-                self.shared.buffering.store(false, Ordering::Release);
                 return Err(io::Error::other(err.clone()));
             }
             if state.eof {
-                self.shared.buffering.store(false, Ordering::Release);
                 return Ok(0);
             }
-
-            self.shared.buffering.store(true, Ordering::Release);
             self.shared.condvar.notify_all();
-            state = self
+            let (next, wait) = self
                 .shared
                 .condvar
-                .wait(state)
+                .wait_timeout(state, STALL_REPORT_AFTER)
                 .map_err(|_| io::Error::other("audio stream lock poisoned"))?;
+            state = next;
+            if wait.timed_out()
+                && let Some(on_stall) = self.shared.on_stall.get()
+            {
+                drop(state);
+                on_stall();
+                state = self
+                    .shared
+                    .state
+                    .lock()
+                    .map_err(|_| io::Error::other("audio stream lock poisoned"))?;
+            }
         }
     }
 }

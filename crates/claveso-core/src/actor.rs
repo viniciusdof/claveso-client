@@ -1198,6 +1198,7 @@ impl CoreActor {
         self.last_reported_ms = position_ms;
         self.shared.update_snapshot(|snap| {
             snap.playback.last_error = None;
+            snap.playback.buffering = false;
             snap.playback.local_position = Some(LocalPosition {
                 position_ms,
                 anchored_at_ms: now,

@@ -660,6 +660,112 @@ fn stop_during_a_stalled_packet_read_returns_promptly() -> Result<(), CoreError>
 }
 
 #[test]
+fn network_stall_reports_buffering_and_pause_is_instant() -> Result<(), CoreError> {
+    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
+    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
+    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    engine.set_event_sink(Arc::new(move |ev| {
+        if let Ok(mut guard) = sink_events.lock() {
+            guard.push(ev);
+        }
+    }));
+
+    let wav = build_wav_pcm16(48_000, 2, &vec![8_000; 48_000 * 2]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    engine.load(AudioSource {
+        track_id: Id::from(42),
+        content_type: Some("audio/wav".to_owned()),
+        content_length: None,
+        start_ms: 0,
+        replay_gain: None,
+        reader: Box::new(StallAfterReader {
+            first: Some(Bytes::copy_from_slice(&wav[..44 + 40_000])),
+            rx,
+        }),
+    })?;
+
+    let buffering = AudioEvent::Buffering {
+        track_id: Id::from(42),
+        buffering: true,
+    };
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline && !events.lock().is_ok_and(|g| g.contains(&buffering)) {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        events.lock().is_ok_and(|g| g.contains(&buffering)),
+        "stall did not report buffering"
+    );
+
+    assert!(
+        factory.pump_samples(1_024).iter().any(|s| s.abs() > 0.0),
+        "buffered audio should still play during the stall"
+    );
+    engine.pause()?;
+    assert!(
+        factory.pump_samples(1_024).iter().all(|s| *s == 0.0),
+        "pause must silence output while the worker is blocked"
+    );
+
+    let _ = tx.send(());
+    let cleared = AudioEvent::Buffering {
+        track_id: Id::from(42),
+        buffering: false,
+    };
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline && !events.lock().is_ok_and(|g| g.contains(&cleared)) {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        events.lock().is_ok_and(|g| g.contains(&cleared)),
+        "buffering must clear once the worker resumes"
+    );
+    engine.stop()?;
+    Ok(())
+}
+
+#[test]
+fn stall_in_a_gaplessly_promoted_track_reports_buffering() -> Result<(), CoreError> {
+    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
+    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
+    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    engine.set_event_sink(Arc::new(move |ev| {
+        if let Ok(mut guard) = sink_events.lock() {
+            guard.push(ev);
+        }
+    }));
+
+    let wav_a = build_wav_pcm16(48_000, 2, &vec![8_000; 4_800 * 2]);
+    let wav_b = build_wav_pcm16(48_000, 2, &vec![-8_000; 48_000 * 2]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    engine.load(make_source(13, "audio/wav", &wav_a, true, 0))?;
+    engine.prefetch(AudioSource {
+        track_id: Id::from(14),
+        content_type: Some("audio/wav".to_owned()),
+        content_length: None,
+        start_ms: 0,
+        replay_gain: None,
+        reader: Box::new(StallAfterReader {
+            first: Some(Bytes::copy_from_slice(&wav_b[..44 + 40_000])),
+            rx,
+        }),
+    })?;
+
+    let stalled = pump_until(&factory, &events, Duration::from_secs(2), |ev| {
+        ev.contains(&AudioEvent::Buffering {
+            track_id: Id::from(14),
+            buffering: true,
+        })
+    });
+    let _ = tx.send(());
+    assert!(stalled, "promoted track stall did not report buffering");
+    engine.stop()?;
+    Ok(())
+}
+
+#[test]
 fn stalled_probe_cancels_immediately_on_stop_and_drop() -> Result<(), CoreError> {
     let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
     let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);

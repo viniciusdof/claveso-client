@@ -535,6 +535,42 @@ fn stalled_catalog_query_never_blocks_playback_or_drops_track_end() -> Result<()
 }
 
 #[test]
+fn loading_a_new_track_during_a_stall_clears_buffering() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-stall-skip-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 0,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.audio.loaded_tracks() == vec![Id::from(101)]
+    }));
+    h.audio.emit(AudioEvent::Buffering {
+        track_id: Id::from(101),
+        buffering: true,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.core.snapshot().playback.buffering
+    }));
+
+    let _ = h.core.dispatch(Command::PlayQueue {
+        tracks: vec![Id::from(102)],
+        start_index: 0,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.audio.loaded_tracks() == vec![Id::from(101), Id::from(102)]
+    }));
+    assert!(wait_until(Duration::from_secs(3), || {
+        !h.core.snapshot().playback.buffering
+    }));
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn slow_play_album_never_overrides_a_newer_play() -> Result<(), CoreError> {
     let root = std::env::temp_dir().join(format!("claveso-core-play-race-{}", Uuid::new_v4()));
     let h = start_signed_in_core(&root)?;

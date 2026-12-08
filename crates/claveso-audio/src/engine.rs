@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -14,7 +14,7 @@ use tracing::{debug, warn};
 use crate::decode::{TrackDecoder, hint_from_content_type};
 use crate::output::{ActiveOutput, GainAtomics, OutputConfig, OutputFactory};
 use crate::resample::AudioConverter;
-use crate::stream::{ProgressiveMediaSource, StreamCancelHandle};
+use crate::stream::{ProgressiveMediaSource, StallHook, StreamCancelHandle};
 
 const IDLE_POLL: Duration = Duration::from_millis(5);
 const POSITION_EMIT_INTERVAL: Duration = Duration::from_millis(200);
@@ -103,6 +103,7 @@ impl EngineController {
     }
 
     pub(crate) fn load(&self, source: AudioSource) -> Result<(), CoreError> {
+        self.gain.set_user_paused(false);
         let generation = self.command_gen.fetch_add(1, Ordering::AcqRel) + 1;
         if let Ok(mut reg) = self.cancels.lock() {
             let adopting = reg.adoption_candidate == Some(source.track_id) && source.start_ms == 0;
@@ -119,6 +120,15 @@ impl EngineController {
             reg.cancel_all();
         }
         self.send(EngineCommand::Stop)
+    }
+
+    pub(crate) fn set_paused(&self, paused: bool) -> Result<(), CoreError> {
+        self.gain.set_user_paused(paused);
+        self.send(if paused {
+            EngineCommand::Pause
+        } else {
+            EngineCommand::Resume
+        })
     }
 
     pub(crate) fn send(&self, cmd: EngineCommand) -> Result<(), CoreError> {
@@ -190,6 +200,7 @@ struct AudioWorker {
     paused: bool,
     priming: bool,
     buffering: bool,
+    stall_reported: Arc<AtomicBool>,
     last_position_emit: Instant,
     last_position_ms: Option<(Id, u64)>,
 }
@@ -217,6 +228,7 @@ impl AudioWorker {
             paused: false,
             priming: false,
             buffering: false,
+            stall_reported: Arc::new(AtomicBool::new(false)),
             last_position_emit: Instant::now(),
             last_position_ms: None,
         }
@@ -310,6 +322,8 @@ impl AudioWorker {
         let hint = hint_from_content_type(source.content_type.as_deref());
         let (media, cancel) = ProgressiveMediaSource::spawn(source.reader, source.content_length);
         let seekable = media.is_seekable();
+        self.stall_reported.store(false, Ordering::Release);
+        cancel.set_on_stall(self.stall_hook(track_id));
 
         if let Ok(mut reg) = self.cancels.lock() {
             reg.active = Some(cancel.clone());
@@ -388,6 +402,7 @@ impl AudioWorker {
         let hint = hint_from_content_type(source.content_type.as_deref());
         let (media, cancel) = ProgressiveMediaSource::spawn(source.reader, source.content_length);
         let seekable = media.is_seekable();
+        cancel.set_on_stall(self.stall_hook(source.track_id));
         if let Ok(mut reg) = self.cancels.lock() {
             reg.prefetched = Some(cancel.clone());
         }
@@ -468,6 +483,7 @@ impl AudioWorker {
         self.paused = false;
         self.priming = false;
         self.buffering = false;
+        self.stall_reported.store(false, Ordering::Release);
         self.last_position_ms = None;
     }
 
@@ -696,14 +712,10 @@ impl AudioWorker {
             self.emit(AudioEvent::TrackEnded { track_id });
         }
 
-        let reader_buffering = self
-            .active
-            .as_ref()
-            .is_some_and(|a| a.cancel.is_buffering());
-        let now_buffering = !self.paused
-            && !self.priming
-            && self.active.is_some()
-            && (reader_buffering || is_underrun);
+        if self.stall_reported.swap(false, Ordering::AcqRel) {
+            self.buffering = true;
+        }
+        let now_buffering = !self.paused && !self.priming && self.active.is_some() && is_underrun;
         if now_buffering != self.buffering {
             self.buffering = now_buffering;
             if let Some(seg) = self.segments.front() {
@@ -753,10 +765,32 @@ impl AudioWorker {
     }
 
     fn emit(&self, event: AudioEvent) {
-        if let Ok(guard) = self.sink.lock()
-            && let Some(sink) = guard.as_ref()
-        {
-            sink(event);
-        }
+        emit_to(&self.sink, event);
+    }
+
+    fn stall_hook(&self, track_id: Id) -> StallHook {
+        let sink = Arc::clone(&self.sink);
+        let gain = Arc::clone(&self.gain);
+        let reported = Arc::clone(&self.stall_reported);
+        Box::new(move || {
+            if gain.user_paused() || reported.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            emit_to(
+                &sink,
+                AudioEvent::Buffering {
+                    track_id,
+                    buffering: true,
+                },
+            );
+        })
+    }
+}
+
+fn emit_to(sink: &Mutex<Option<AudioEventSink>>, event: AudioEvent) {
+    if let Ok(guard) = sink.lock()
+        && let Some(sink) = guard.as_ref()
+    {
+        sink(event);
     }
 }

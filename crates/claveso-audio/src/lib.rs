@@ -64,12 +64,12 @@ impl AudioBackend for AudioEngine {
 
     fn pause(&self) -> Result<(), CoreError> {
         debug!("audio pause requested");
-        self.controller.send(EngineCommand::Pause)
+        self.controller.set_paused(true)
     }
 
     fn resume(&self) -> Result<(), CoreError> {
         debug!("audio resume requested");
-        self.controller.send(EngineCommand::Resume)
+        self.controller.set_paused(false)
     }
 
     fn seek(&self, position_ms: u64) -> Result<(), CoreError> {
