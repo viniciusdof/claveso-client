@@ -5,6 +5,7 @@ use std::fmt;
 use claveso_sdk::protocol::{ArtistListQuery, Id, ListQuery, PageQuery, Repeat, SearchQuery};
 
 use crate::config::{AudioQuality, ProfileId, ReplayGainMode};
+use crate::error::CoreError;
 
 /// Monotonic identifier correlating a dispatched [`Command`] with its [`crate::Event`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -31,6 +32,40 @@ impl SecretString {
 impl fmt::Debug for SecretString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("[REDACTED]")
+    }
+}
+
+impl Command {
+    /// Builds [`Command::SignIn`] from raw form fields, labeling the profile with the URL when blank.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] when the URL, username, or password is blank.
+    pub fn sign_in_form(
+        url: &str,
+        username: &str,
+        password: SecretString,
+        label: &str,
+    ) -> Result<Self, CoreError> {
+        let base_url = url.trim();
+        let username = username.trim();
+        if base_url.is_empty() || username.is_empty() || password.expose().is_empty() {
+            return Err(CoreError::Validation(
+                "server URL, username, and password are required".to_owned(),
+            ));
+        }
+        let label = match label.trim() {
+            "" => base_url,
+            label => label,
+        };
+        Ok(Self::SignIn {
+            profile_id: ProfileId::slugify(label, base_url)?,
+            label: label.to_owned(),
+            base_url: base_url.to_owned(),
+            username: username.to_owned(),
+            password,
+            device_name: None,
+        })
     }
 }
 
@@ -102,6 +137,11 @@ pub enum Command {
         /// Target position in milliseconds.
         position_ms: u64,
     },
+    /// Seeks relative to the latest session position.
+    SeekBy {
+        /// Signed offset in milliseconds.
+        delta_ms: i64,
+    },
     /// Skips to the next queue item.
     Next,
     /// Restarts the track or goes to the previous queue item.
@@ -126,16 +166,25 @@ pub enum Command {
         /// Target volume percentage.
         volume: u8,
     },
+    /// Changes session volume relative to the latest session volume, clamped to `0..=100`.
+    AdjustVolume {
+        /// Signed percentage offset.
+        delta: i8,
+    },
     /// Enables or disables queue shuffle.
     SetShuffle {
         /// Whether shuffle is enabled.
         enabled: bool,
     },
+    /// Flips shuffle relative to the latest session state.
+    ToggleShuffle,
     /// Sets the repeat mode.
     SetRepeat {
         /// Target repeat mode.
         repeat: Repeat,
     },
+    /// Cycles repeat `Off -> All -> One -> Off` from the latest session state.
+    CycleRepeat,
     /// Transfers playback to another Connect device.
     TransferTo {
         /// Target Connect device identifier.
@@ -215,12 +264,10 @@ pub enum Command {
         /// Initial track identifiers.
         tracks: Vec<Id>,
     },
-    /// Renames an existing playlist at `revision`.
+    /// Renames an existing playlist.
     RenamePlaylist {
         /// Playlist identifier.
         id: Id,
-        /// Expected playlist revision for optimistic concurrency.
-        revision: i64,
         /// New playlist name.
         name: String,
     },
@@ -229,12 +276,10 @@ pub enum Command {
         /// Playlist identifier.
         id: Id,
     },
-    /// Appends tracks to a playlist at `revision`.
+    /// Appends tracks to a playlist.
     AddToPlaylist {
         /// Playlist identifier.
         id: Id,
-        /// Expected playlist revision for optimistic concurrency.
-        revision: i64,
         /// Track identifiers to append.
         tracks: Vec<Id>,
     },
@@ -242,8 +287,6 @@ pub enum Command {
     RemoveFromPlaylist {
         /// Playlist identifier.
         id: Id,
-        /// Expected playlist revision for optimistic concurrency.
-        revision: i64,
         /// Zero-based entry index.
         position: usize,
     },
@@ -251,8 +294,6 @@ pub enum Command {
     MoveInPlaylist {
         /// Playlist identifier.
         id: Id,
-        /// Expected playlist revision for optimistic concurrency.
-        revision: i64,
         /// Original zero-based entry index.
         from: usize,
         /// Destination zero-based entry index.

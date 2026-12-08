@@ -71,6 +71,24 @@ build:
 run *args:
     cargo run -p claveso-tui -- {{args}}
 
+# Run the Rune desktop client.
+run-app *args:
+    cargo run -p claveso-app -- {{args}}
+
+# Live-edit the Rune desktop client; pass `--scene NAME` after `--` to boot on fake data.
+dev-app *args:
+    rune dev --manifest-path crates/claveso-app/Cargo.toml {{args}}
+
+# Headless live loop on a fake-data scene: every hot patch rewrites target/snaps/live.png (+ .json tree).
+dev-app-snap scene="home":
+    mkdir -p "{{justfile_directory()}}/target/snaps"
+    rune dev --manifest-path crates/claveso-app/Cargo.toml --no-interactive -- --scene {{scene}} --snap-on-patch "{{justfile_directory()}}/target/snaps/live.png"
+
+# Render a fake-data scene of the Rune desktop client to a PNG (scenes live in crates/claveso-app/src/scenes.rs).
+snap-app scene="home" out="target/snaps/home.png" *args:
+    mkdir -p "$(dirname '{{out}}')"
+    cargo run -q -p claveso-app --features scenes -- --scene {{scene}} --snap {{out}} --settle --size 1440x900 --scale 1 {{args}}
+
 # Start ../claveso-server in the background for manual live checks, waiting until it is ready.
 server:
     pitchfork start server

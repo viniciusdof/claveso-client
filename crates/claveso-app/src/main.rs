@@ -1,0 +1,101 @@
+//! Desktop GUI client for Claveso powered by `anomalyco/rune`.
+
+#[cfg(any(test, feature = "scenes"))]
+mod fixtures;
+mod icons;
+mod input;
+mod overlays;
+#[cfg(feature = "scenes")]
+mod scenes;
+mod screens;
+mod shell;
+mod state;
+#[cfg(test)]
+mod tests;
+mod theme;
+mod widgets;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use claveso_audio::AudioEngine;
+use claveso_core::{ClientFlavor, Core};
+use rune::{AppSpec, KeyEvent, Tx, Waker};
+use tracing::{error, info};
+
+use crate::state::{AppState, Banner};
+use crate::theme::{size, space};
+
+const PLAYBACK_TICK: Duration = Duration::from_millis(250);
+
+/// Same OFL faces `claveso-server` serves as woff2; Rune only loads TrueType/OpenType.
+const FONTS: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/InstrumentSans[wdth,wght].ttf"),
+    include_bytes!("../assets/fonts/MartianMono[wdth,wght].ttf"),
+];
+
+fn setup(state: &mut AppState, waker: Waker) {
+    state.attach_image_cache(waker.clone());
+    // Hot patches and scenes re-enter setup with a live core; starting another would fork Connect.
+    if state.core.is_some() {
+        return;
+    }
+    let setup = claveso_platform::desktop_setup(ClientFlavor::Desktop);
+    let config = match setup.config.player_mode(true).build() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            error!(?err, "failed to build CoreConfig");
+            state.banner = Some(Banner::Error(err.to_string()));
+            return;
+        }
+    };
+    let adapters = setup
+        .adapters
+        .audio(Arc::new(AudioEngine::new()))
+        .on_wake(waker)
+        .build();
+
+    match Core::start(config, adapters) {
+        Ok(core) => {
+            info!("claveso-app initialized");
+            state.attach_core(core);
+        }
+        Err(err) => {
+            error!(?err, "failed to start claveso-core");
+            state.banner = Some(Banner::Error(err.to_string()));
+        }
+    }
+}
+
+fn poll(state: &mut AppState, _now: f64, tx: &mut Tx) -> bool {
+    let changed = state.poll_core();
+    let playing = state.is_playing();
+    if playing {
+        tx.wake_after(PLAYBACK_TICK);
+    }
+    changed || playing
+}
+
+fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
+    input::handle_key(state, event)
+}
+
+fn main() {
+    let titlebar = rune::Titlebar::new(space::LG + size::BAR_H).traffic_lights(
+        space::LG + space::XS + space::MD,
+        space::LG + (size::BAR_H - rune::Chrome::TRAFFIC_LIGHT) / 2.0,
+    );
+    rune::App::new(AppSpec::<AppState> {
+        min_size: Some((960.0, 640.0)),
+        fonts: FONTS,
+        families: ("Instrument Sans", "Martian Mono"),
+        setup: Some(setup),
+        poll: Some(poll),
+        on_key: Some(on_key),
+        #[cfg(feature = "scenes")]
+        scenes: scenes::SCENES,
+        ..AppSpec::new("Claveso", (1440.0, 900.0), AppState::default, shell::view)
+    })
+    .titlebar(titlebar)
+    .run();
+}

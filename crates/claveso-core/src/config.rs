@@ -35,6 +35,36 @@ impl ProfileId {
         Ok(Self(value))
     }
 
+    /// Derives an identifier from a profile label, falling back to `base_url`, then `default`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::InvalidConfig`] only if the derived slug is somehow invalid.
+    pub fn slugify(label: &str, base_url: &str) -> Result<Self, CoreError> {
+        let source = if label.trim().is_empty() {
+            base_url
+        } else {
+            label
+        };
+        let mut slug = String::new();
+        for ch in source.chars() {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                slug.push(ch.to_ascii_lowercase());
+            } else if !slug.is_empty() && !slug.ends_with('-') {
+                slug.push('-');
+            }
+            if slug.len() >= 32 {
+                break;
+            }
+        }
+        let trimmed = slug.trim_matches('-');
+        Self::new(if trimmed.is_empty() {
+            "default"
+        } else {
+            trimmed
+        })
+    }
+
     /// Returns the raw identifier string.
     #[must_use]
     pub fn as_str(&self) -> &str {

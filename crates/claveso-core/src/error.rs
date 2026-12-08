@@ -35,9 +35,13 @@ pub enum CoreError {
     #[error("not found: {0}")]
     NotFound(String),
 
-    /// Server rejected input or optimistic revision check failed.
+    /// Server rejected input.
     #[error("validation error: {0}")]
     Validation(String),
+
+    /// Resource changed elsewhere since it was loaded (HTTP 409).
+    #[error("changed elsewhere; reloaded the latest version")]
+    Conflict,
 
     /// Server rate-limited the client.
     #[error("rate limited")]

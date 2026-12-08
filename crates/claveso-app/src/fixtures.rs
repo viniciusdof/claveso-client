@@ -1,0 +1,88 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use claveso_core::protocol::{
+    Album, ArtistDetail, ConnectDevice, Credit, Id, Role, SearchResults, Track,
+};
+use claveso_core::testing::{
+    FakeServer, Fixtures, album, album_detail, artist, artist_ref, device, playlist, synced_lyrics,
+    track,
+};
+use claveso_core::{
+    ClientFlavor, Core, CoreConfig, CoreError, CoreHandle, InMemorySecretStore, PlatformAdapters,
+};
+
+pub(crate) fn start_fake_core(server: &Arc<FakeServer>) -> Result<CoreHandle, CoreError> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "claveso-app-fake-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let config = CoreConfig::builder(ClientFlavor::Desktop, root.join("data"), root.join("cache"))
+        .player_mode(true)
+        .build()?;
+    let adapters = PlatformAdapters::builder()
+        .secrets(Arc::new(InMemorySecretStore::default()))
+        .gateway_factory(server.factory())
+        .build();
+    Core::start_in_memory(config, adapters)
+}
+
+pub(crate) fn fixtures() -> Fixtures {
+    let daft_punk = artist_ref(10, "Daft Punk");
+    let ram = Album {
+        release_date: Some("2013".to_owned()),
+        ..album(55, "Random Access Memories", &daft_punk)
+    };
+    let instant_crush = Track {
+        credits: vec![Credit {
+            artist: artist_ref(11, "Julian Casablancas"),
+            role: Role::Producer,
+            instrument: Some("Lead Guitar".to_owned()),
+        }],
+        track_number: Some(5),
+        duration_ms: 337_000,
+        bitrate_kbps: Some(2_840),
+        sample_rate_hz: Some(88_200),
+        bit_depth: Some(24),
+        genres: vec!["Electronic".to_owned(), "Synth-Pop".to_owned()],
+        has_lyrics: true,
+        ..track(101, "Instant Crush", &ram)
+    };
+    let ram = album_detail(ram, vec![instant_crush.clone()]);
+    Fixtures {
+        username: "vinicius".to_owned(),
+        devices: vec![
+            device(77, "MacBook (Desktop)", true),
+            ConnectDevice {
+                shared: true,
+                ..device(88, "Living Room Speaker", true)
+            },
+        ],
+        artists: vec![artist(10, "Daft Punk")],
+        artist_details: vec![ArtistDetail {
+            artist: artist(10, "Daft Punk"),
+            albums: vec![ram.album.clone()],
+            bio: Some("French electronic music duo.".to_owned()),
+            url: None,
+        }],
+        albums: vec![ram.album.clone()],
+        search: SearchResults {
+            artists: Vec::new(),
+            albums: vec![ram.album.clone()],
+            tracks: vec![instant_crush.clone()],
+        },
+        album_details: vec![ram],
+        lyrics: [(
+            Id::from(101),
+            synced_lyrics(&[
+                (0, "And we will never be alone again"),
+                (10_000, "'Cause it doesn't happen every day"),
+            ]),
+        )]
+        .into(),
+        playlists: vec![playlist(300, "Late Night Vinyl", &[instant_crush])],
+        ..Fixtures::default()
+    }
+}

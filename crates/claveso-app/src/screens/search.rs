@@ -1,0 +1,74 @@
+use claveso_core::Command;
+use claveso_core::format as fmt;
+use rune::{El, col, row, text};
+
+use crate::state::AppState;
+use crate::theme::{MONO_SM, space};
+use crate::widgets::{
+    TrackRow, album_card, artist_card, placeholder_text, section_title, track_row,
+};
+
+const CARD_LIMIT: usize = 5;
+const ARTIST_LIMIT: usize = 6;
+
+pub(crate) fn view(state: &AppState) -> El {
+    let p = state.palette();
+    let out = col().key("search-view").w_full().gap(space::XL);
+    let Some(res) = &state.library.search_results else {
+        return out.child(placeholder_text(
+            "Type a query in the search bar above and press Enter.",
+            p,
+        ));
+    };
+    let mut out = out.child(
+        text(format!(
+            "{} · {} · {}",
+            fmt::plural(res.tracks.len(), "track"),
+            fmt::plural(res.albums.len(), "album"),
+            fmt::plural(res.artists.len(), "artist")
+        ))
+        .font(MONO_SM)
+        .color(p.faint),
+    );
+    if !res.tracks.is_empty() {
+        let list = res.tracks.iter().fold(
+            col().key("search-tracks").w_full().gap(space::SM),
+            |acc, track| {
+                let track_id = track.id;
+                acc.child(track_row(
+                    state,
+                    TrackRow {
+                        key: format!("search-track-{track_id}"),
+                        track,
+                        number: None,
+                        show_cover: true,
+                        show_spec: false,
+                        entry: None,
+                    },
+                    move |s: &mut AppState| {
+                        s.dispatch(Command::PlayQueue {
+                            tracks: vec![track_id],
+                            start_index: 0,
+                        });
+                    },
+                ))
+            },
+        );
+        out = out.child(section_title("Tracks", p)).child(list);
+    }
+    if !res.albums.is_empty() {
+        let cards = res.albums.iter().take(CARD_LIMIT).fold(
+            row().key("search-albums").w_full().gap(space::LG),
+            |acc, album| acc.child(album_card(state, "search-album", album)),
+        );
+        out = out.child(section_title("Albums", p)).child(cards);
+    }
+    if !res.artists.is_empty() {
+        let cards = res.artists.iter().take(ARTIST_LIMIT).fold(
+            row().key("search-artists").w_full().gap(space::XL),
+            |acc, artist| acc.child(artist_card("search-artist", artist, p)),
+        );
+        out = out.child(section_title("Artists", p)).child(cards);
+    }
+    out
+}

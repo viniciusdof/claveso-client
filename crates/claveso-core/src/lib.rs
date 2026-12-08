@@ -5,6 +5,7 @@ pub mod command;
 pub mod config;
 pub mod error;
 pub mod event;
+pub mod format;
 pub mod gateway;
 pub mod handle;
 pub mod history;
@@ -12,6 +13,9 @@ pub mod playback;
 pub mod ports;
 pub mod snapshot;
 pub mod storage;
+#[cfg(feature = "test-support")]
+pub mod testing;
+pub mod theme;
 
 pub use claveso_sdk::protocol;
 pub use claveso_sdk::{ConnectState, ConnectStatus as SdkConnectStatus};
@@ -89,6 +93,43 @@ mod tests {
                 "expected serde to reject {invalid:?}"
             );
         }
+    }
+
+    #[test]
+    fn profile_id_slugify_uses_label_then_url_then_default() -> Result<(), CoreError> {
+        assert_eq!(
+            ProfileId::slugify("My Home Server!", "")?.as_str(),
+            "my-home-server"
+        );
+        assert_eq!(
+            ProfileId::slugify("  ", "http://127.0.0.1:3000")?.as_str(),
+            "http-127-0-0-1-3000"
+        );
+        assert_eq!(ProfileId::slugify("!!!", "")?.as_str(), "default");
+        Ok(())
+    }
+
+    #[test]
+    fn sign_in_form_trims_defaults_label_and_rejects_blanks() -> Result<(), CoreError> {
+        let command = Command::sign_in_form(
+            " http://127.0.0.1:3000 ",
+            " alice ",
+            SecretString::new("pw"),
+            "  ",
+        )?;
+        assert!(matches!(
+            command,
+            Command::SignIn { profile_id, label, base_url, username, .. }
+                if profile_id.as_str() == "http-127-0-0-1-3000"
+                    && label == "http://127.0.0.1:3000"
+                    && base_url == label
+                    && username == "alice"
+        ));
+        assert!(matches!(
+            Command::sign_in_form("http://x", "alice", SecretString::new(""), "Home"),
+            Err(CoreError::Validation(_))
+        ));
+        Ok(())
     }
 
     #[test]

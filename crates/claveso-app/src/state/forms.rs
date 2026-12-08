@@ -1,0 +1,117 @@
+use claveso_core::protocol::{Id, SearchQuery};
+use claveso_core::{Command, SecretString};
+use rune::TextEdit;
+
+use super::{AppState, Banner, Modal, Route};
+
+const SEARCH_LIMIT: i64 = 25;
+
+pub(crate) struct SignInForm {
+    pub(crate) url: TextEdit,
+    pub(crate) user: TextEdit,
+    pub(crate) pass: TextEdit,
+    pub(crate) label: TextEdit,
+}
+
+impl Default for SignInForm {
+    fn default() -> Self {
+        Self {
+            url: TextEdit::new("http://127.0.0.1:3000"),
+            user: TextEdit::default(),
+            pass: TextEdit::default(),
+            label: TextEdit::default(),
+        }
+    }
+}
+
+impl AppState {
+    pub(crate) fn submit_search(&mut self) {
+        let q = self.search_input.text.trim().to_owned();
+        if q.is_empty() {
+            return;
+        }
+        self.navigate(Route::Search);
+        self.pending.search = self.request(Command::Search {
+            query: SearchQuery {
+                q,
+                limit: Some(SEARCH_LIMIT),
+                library_id: None,
+            },
+        });
+    }
+
+    pub(crate) fn start_new_playlist(&mut self, tracks: Vec<Id>) {
+        self.pending_tracks = tracks;
+        self.playlist_name = TextEdit::default();
+        self.open_modal(Modal::NewPlaylist);
+    }
+
+    pub(crate) fn start_rename_playlist(&mut self, id: Id) {
+        let name = self
+            .library
+            .playlists
+            .iter()
+            .find(|p| p.id == id)
+            .map_or_else(String::new, |p| p.name.clone());
+        self.playlist_name = TextEdit::new(&name);
+        self.open_modal(Modal::RenamePlaylist(id));
+    }
+
+    pub(crate) fn start_add_to_playlist(&mut self, tracks: Vec<Id>) {
+        if tracks.is_empty() {
+            return;
+        }
+        self.pending_tracks = tracks;
+        self.open_modal(Modal::AddToPlaylist);
+    }
+
+    pub(crate) fn add_pending_to_playlist(&mut self, playlist_id: Id) {
+        let tracks = std::mem::take(&mut self.pending_tracks);
+        self.dispatch(Command::AddToPlaylist {
+            id: playlist_id,
+            tracks,
+        });
+        self.modal = None;
+    }
+
+    pub(crate) fn submit_playlist_name(&mut self) {
+        let name = self.playlist_name.text.trim().to_owned();
+        if name.is_empty() {
+            self.banner = Some(Banner::Error("Enter a playlist name first".to_owned()));
+            return;
+        }
+        if let Some(Modal::RenamePlaylist(id)) = self.modal {
+            self.dispatch(Command::RenamePlaylist { id, name });
+        } else {
+            let tracks = std::mem::take(&mut self.pending_tracks);
+            self.dispatch(Command::CreatePlaylist { name, tracks });
+        }
+        self.playlist_name = TextEdit::default();
+        self.modal = None;
+    }
+
+    pub(crate) fn confirm_delete_playlist(&mut self) {
+        if let Some(Modal::ConfirmDeletePlaylist(id)) = self.modal {
+            self.dispatch(Command::DeletePlaylist { id });
+        }
+        self.modal = None;
+    }
+
+    pub(crate) fn submit_sign_in(&mut self) {
+        let form = &self.sign_in;
+        let command = Command::sign_in_form(
+            &form.url.text,
+            &form.user.text,
+            SecretString::new(form.pass.text.clone()),
+            &form.label.text,
+        );
+        match command {
+            Ok(command) => {
+                self.sign_in.pass = TextEdit::default();
+                self.banner = Some(Banner::Info("Signing in...".to_owned()));
+                self.pending.sign_in = self.request(command);
+            }
+            Err(err) => self.banner = Some(Banner::Error(err.to_string())),
+        }
+    }
+}

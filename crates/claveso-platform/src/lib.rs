@@ -1,9 +1,11 @@
 //! Desktop and TUI platform adapters for `claveso-core`.
 
+pub mod desktop;
 pub mod media;
 pub mod paths;
 pub mod secrets;
 
+pub use desktop::{DesktopSetup, desktop_setup};
 pub use media::DesktopMediaControls;
 pub use paths::PlatformPaths;
 pub use secrets::{DesktopSecretStore, FileSecretStore, SecretBackend};

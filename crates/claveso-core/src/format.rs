@@ -1,0 +1,229 @@
+//! Display text helpers shared by every frontend so labels never drift between clients.
+
+use claveso_sdk::protocol::{
+    ArtistRef, Credit, HistoryEntry, HistoryKind, SyncedLine, Track, TranscodeProfile,
+};
+
+use crate::config::{AudioQuality, ReplayGainMode};
+
+use crate::snapshot::ConnectStatus;
+
+/// Formats milliseconds as `mm:ss`.
+#[must_use]
+pub fn duration_ms(ms: u64) -> String {
+    let total_secs = ms / 1_000;
+    format!("{:02}:{:02}", total_secs / 60, total_secs % 60)
+}
+
+/// Formats a signed server duration as `mm:ss`, treating negatives as zero.
+#[must_use]
+pub fn duration_i64(ms: i64) -> String {
+    duration_ms(ms.max(0).cast_unsigned())
+}
+
+/// Returns the track duration in milliseconds, treating negatives as zero.
+#[must_use]
+pub const fn track_duration_ms(track: &Track) -> u64 {
+    if track.duration_ms < 0 {
+        0
+    } else {
+        track.duration_ms.cast_unsigned()
+    }
+}
+
+/// Formats `count noun` with a naive English plural.
+#[must_use]
+pub fn plural<T: Copy + std::fmt::Display + PartialEq + From<u8>>(count: T, noun: &str) -> String {
+    if count == T::from(1) {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
+/// Joins artist names, or `Unknown Artist` when empty.
+#[must_use]
+pub fn artists(artists: &[ArtistRef]) -> String {
+    if artists.is_empty() {
+        return "Unknown Artist".to_owned();
+    }
+    artists
+        .iter()
+        .map(|a| a.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Formats a credit role with its instrument, e.g. `producer (Lead Guitar)`.
+#[must_use]
+pub fn credit_role(credit: &Credit) -> String {
+    match credit.instrument.as_deref() {
+        Some(inst) => format!("{} ({inst})", credit.role.as_str()),
+        None => credit.role.as_str().to_owned(),
+    }
+}
+
+/// Formats codec, sample rate, and bit depth or bitrate, e.g. `FLAC · 88.2 kHz · 24-bit`.
+#[must_use]
+pub fn audio_spec(track: &Track) -> String {
+    let mut parts = vec![track.format.to_ascii_uppercase()];
+    if let Some(hz) = track.sample_rate_hz {
+        parts.push(format!("{}.{} kHz", hz / 1_000, (hz % 1_000) / 100));
+    }
+    if let Some(bits) = track.bit_depth {
+        parts.push(format!("{bits}-bit"));
+    } else if let Some(kbps) = track.bitrate_kbps {
+        parts.push(format!("{kbps} kbps"));
+    }
+    parts.join(" · ")
+}
+
+/// Formats the track `ReplayGain` tags, or `None` when untagged.
+#[must_use]
+pub fn replay_gain(track: &Track) -> String {
+    track.replay_gain.as_ref().map_or_else(
+        || "None".to_owned(),
+        |rg| format!("{:+.2} dB (peak {:.3})", rg.track_gain_db, rg.track_peak),
+    )
+}
+
+/// Formats a transcode profile choice, e.g. `OPUS 128 kbps`.
+#[must_use]
+pub fn transcode_profile(profile: &TranscodeProfile) -> String {
+    format!(
+        "{} {} kbps",
+        profile.codec.to_ascii_uppercase(),
+        profile.bitrate_kbps
+    )
+}
+
+/// Formats the selected stream quality, e.g. `Original` or `OPUS-128`.
+#[must_use]
+pub fn audio_quality(quality: &AudioQuality) -> String {
+    match quality {
+        AudioQuality::Original => "Original".to_owned(),
+        AudioQuality::Transcode { profile } => profile.to_ascii_uppercase(),
+    }
+}
+
+/// Returns the `ReplayGain` mode label.
+#[must_use]
+pub const fn replay_gain_mode(mode: ReplayGainMode) -> &'static str {
+    match mode {
+        ReplayGainMode::Off => "Off",
+        ReplayGainMode::Track => "Track",
+        ReplayGainMode::Album => "Album",
+    }
+}
+
+/// Formats a history entry outcome, e.g. `Played · 03:20`.
+#[must_use]
+pub fn history_outcome(entry: &HistoryEntry) -> String {
+    let kind = match entry.kind {
+        HistoryKind::Play => "Played",
+        HistoryKind::Skip => "Skipped",
+    };
+    format!("{kind} · {}", duration_ms(entry.listened_ms))
+}
+
+const NO_BIO: &str = "No biography available from server connectors.";
+const BIO_PREVIEW_CHARS: usize = 280;
+
+/// Returns the full artist biography or a placeholder.
+#[must_use]
+pub fn bio(bio: Option<&str>) -> String {
+    bio.map_or_else(|| NO_BIO.to_owned(), str::to_owned)
+}
+
+/// Returns the first paragraph of the biography, cut at a word boundary.
+#[must_use]
+pub fn bio_preview(bio: Option<&str>) -> String {
+    let Some(first) = bio.and_then(|b| b.split("\n\n").next()) else {
+        return NO_BIO.to_owned();
+    };
+    if first.chars().count() <= BIO_PREVIEW_CHARS {
+        return first.to_owned();
+    }
+    let cut: String = first.chars().take(BIO_PREVIEW_CHARS).collect();
+    let end = cut.rfind(' ').unwrap_or(cut.len());
+    format!("{}…", &cut[..end])
+}
+
+/// Returns the user-facing Connect status label.
+#[must_use]
+pub const fn connect_status(status: ConnectStatus) -> &'static str {
+    match status {
+        ConnectStatus::Connected => "Connected",
+        ConnectStatus::Connecting => "Connecting",
+        ConnectStatus::Reconnecting => "Reconnecting",
+        ConnectStatus::Disconnected => "Disconnected",
+        ConnectStatus::Closed => "Closed",
+    }
+}
+
+/// Returns up to two uppercase initials, or `CL` when `name` has none.
+#[must_use]
+pub fn initials(name: &str) -> String {
+    let out: String = name
+        .split_whitespace()
+        .take(2)
+        .filter_map(|word| word.chars().find(|ch| ch.is_alphanumeric()))
+        .flat_map(char::to_uppercase)
+        .collect();
+    if out.is_empty() { "CL".to_owned() } else { out }
+}
+
+/// Returns the synced lyric line active at `position_ms`.
+#[must_use]
+pub fn active_lyric_index(lines: &[SyncedLine], position_ms: u64) -> Option<usize> {
+    if lines.is_empty() {
+        return None;
+    }
+    Some(
+        lines
+            .partition_point(|line| line.start_ms <= position_ms)
+            .saturating_sub(1),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use claveso_sdk::protocol::SyncedLine;
+
+    use super::*;
+
+    fn line(start_ms: u64) -> SyncedLine {
+        SyncedLine {
+            start_ms,
+            text: String::new(),
+        }
+    }
+
+    #[test]
+    fn active_lyric_index_tracks_position() {
+        let lines = [line(1_000), line(5_000), line(10_000)];
+        assert_eq!(active_lyric_index(&[], 10), None);
+        assert_eq!(active_lyric_index(&lines, 0), Some(0));
+        assert_eq!(active_lyric_index(&lines, 4_999), Some(0));
+        assert_eq!(active_lyric_index(&lines, 5_000), Some(1));
+        assert_eq!(active_lyric_index(&lines, 12_000), Some(2));
+    }
+
+    #[test]
+    fn formats_durations_plurals_and_initials() {
+        assert_eq!(duration_ms(0), "00:00");
+        assert_eq!(duration_ms(337_000), "05:37");
+        assert_eq!(duration_i64(-5), "00:00");
+        assert_eq!(plural(1, "track"), "1 track");
+        assert_eq!(plural(0_usize, "track"), "0 tracks");
+        assert_eq!(initials("daft punk forever"), "DP");
+        assert_eq!(initials("   "), "CL");
+        assert_eq!(initials("...o amor"), "OA");
+        assert_eq!(initials("élan vital"), "ÉV");
+        assert_eq!(artists(&[]), "Unknown Artist");
+        assert_eq!(bio_preview(Some("First.\n\nSecond.")), "First.");
+        let long = "word ".repeat(100);
+        let preview = bio_preview(Some(&long));
+        assert!(preview.ends_with('…') && preview.chars().count() <= 281);
+    }
+}

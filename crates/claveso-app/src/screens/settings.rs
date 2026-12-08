@@ -1,0 +1,213 @@
+use claveso_core::{AudioQuality, AuthState, Command, ReplayGainMode};
+use rune::{El, col, el, icon, row, text};
+
+use crate::icons;
+use crate::state::AppState;
+use crate::theme::{
+    MONO_MD, Palette, RADIUS, TYPE_BODY, TYPE_BODY_BOLD, TYPE_CAPTION, TYPE_SECTION, Theme,
+    ThemeVariant, size, space,
+};
+use crate::widgets::{chip, divider, page_title};
+use claveso_core::format as fmt;
+
+pub(crate) fn view(state: &AppState) -> El {
+    let p = state.palette();
+    col()
+        .key("settings-view")
+        .w_full()
+        .max_w(size::CONTENT_MAX_W)
+        .gap(space::XXL)
+        .child(
+            col().gap(space::XS).child(page_title("Settings", p)).child(
+                text("Audio playback, appearance, and Connect sync preferences.")
+                    .font(TYPE_CAPTION)
+                    .color(p.soft),
+            ),
+        )
+        .child(audio_card(state))
+        .child(appearance_card(state))
+        .child(connect_card(state))
+}
+
+fn card(key: &'static str, title: &'static str, p: Palette) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .padding(space::XL)
+        .gap(space::XL)
+        .radius(RADIUS)
+        .fill(p.well)
+        .border(size::HAIRLINE, p.line)
+        .child(text(title).font(TYPE_SECTION).color(p.fg))
+}
+
+fn setting_group(title: &'static str, hint: &'static str, control: El, p: Palette) -> El {
+    col()
+        .gap(space::SM)
+        .child(text(title).font(TYPE_BODY_BOLD).color(p.fg))
+        .child(text(hint).font(TYPE_CAPTION).color(p.faint))
+        .child(control)
+}
+
+fn audio_card(state: &AppState) -> El {
+    let p = state.palette();
+    let playback = &state.snapshot.playback;
+    let mut qualities = vec![("Original".to_owned(), AudioQuality::Original)];
+    if let AuthState::SignedIn { server_info, .. } = &state.snapshot.auth {
+        qualities.extend(server_info.transcode_profiles.iter().map(|profile| {
+            (
+                fmt::transcode_profile(profile),
+                AudioQuality::Transcode {
+                    profile: profile.id.clone(),
+                },
+            )
+        }));
+    }
+    let quality_row = qualities.into_iter().fold(
+        row().key("settings-quality").gap(space::MD),
+        |acc, (label, quality)| {
+            let active = playback.audio_quality == quality;
+            acc.child(chip(
+                format!("quality-{label}"),
+                label,
+                active,
+                p,
+                move |s: &mut AppState| {
+                    s.dispatch(Command::SetAudioQuality {
+                        quality: quality.clone(),
+                    });
+                },
+            ))
+        },
+    );
+
+    let preamp_db = playback.preamp_db;
+    let rg_row = [
+        ("Off", ReplayGainMode::Off),
+        ("Track", ReplayGainMode::Track),
+        ("Album", ReplayGainMode::Album),
+    ]
+    .into_iter()
+    .fold(
+        row().key("settings-rg").gap(space::MD),
+        |acc, (label, mode)| {
+            acc.child(chip(
+                format!("rg-{label}"),
+                label,
+                playback.replay_gain_mode == mode,
+                p,
+                move |s: &mut AppState| s.dispatch(Command::SetReplayGain { mode, preamp_db }),
+            ))
+        },
+    );
+
+    card("settings-audio-card", "Audio & Playback", p)
+        .child(setting_group(
+            "Stream Quality",
+            "Lossless direct stream or server-side transcoding profile.",
+            quality_row,
+            p,
+        ))
+        .child(divider(p))
+        .child(setting_group(
+            "ReplayGain 2.0",
+            "Loudness normalization with peak protection to prevent clipping.",
+            rg_row,
+            p,
+        ))
+}
+
+fn appearance_card(state: &AppState) -> El {
+    let p = state.palette();
+    card("settings-appearance-card", "Appearance", p).child(
+        [ThemeVariant::Dark, ThemeVariant::Light]
+            .into_iter()
+            .fold(row().w_full().gap(space::LG), |acc, variant| {
+                acc.child(theme_card(variant, state.theme.variant == variant, p))
+            }),
+    )
+}
+
+fn theme_card(variant: ThemeVariant, active: bool, p: Palette) -> El {
+    let name = variant.label();
+    let preview = Theme::new(variant).palette;
+    let dot = |color| el().size(space::MD, space::MD).radius(RADIUS).fill(color);
+    row()
+        .key(format!("settings-theme-{name}"))
+        .role("button")
+        .label(name)
+        .grow(1.0)
+        .min_w(0.0)
+        .padding(space::LG)
+        .gap(space::LG)
+        .radius(RADIUS)
+        .center_y()
+        .justify_between()
+        .fill(if active { p.well } else { p.panel })
+        .border(size::HAIRLINE, if active { p.accent } else { p.line })
+        .on_press(move |s: &mut AppState| s.set_theme(variant))
+        .child(
+            row()
+                .gap(space::MD)
+                .center_y()
+                .child(
+                    row()
+                        .size(space::X4, space::X3)
+                        .radius(RADIUS)
+                        .fill(preview.bg)
+                        .border(size::HAIRLINE, preview.line)
+                        .center()
+                        .gap(space::XS)
+                        .child(dot(preview.accent))
+                        .child(dot(preview.fg)),
+                )
+                .child(
+                    text(name)
+                        .font(MONO_MD)
+                        .color(if active { p.fg } else { p.soft }),
+                ),
+        )
+        .child(if active {
+            icon(&icons::CHECK, size::ICON_SM).color(p.accent)
+        } else {
+            el().size(size::ICON_SM, size::ICON_SM)
+        })
+}
+
+fn connect_card(state: &AppState) -> El {
+    let p = state.palette();
+    let connect = &state.snapshot.connect;
+    let device_name = connect
+        .devices
+        .iter()
+        .find(|d| Some(d.id) == connect.session.active_device)
+        .map_or("None", |d| d.name.as_str());
+    let kv = |key: &'static str, value: String| {
+        row()
+            .w_full()
+            .gap(space::LG)
+            .justify_between()
+            .center_y()
+            .child(text(key).font(TYPE_BODY).color(p.soft))
+            .child(text(value).font(MONO_MD).color(p.fg).truncate())
+    };
+    card("settings-connect-card", "Connect & Offline Sync", p)
+        .child(kv(
+            "Connect Status",
+            fmt::connect_status(connect.status).to_owned(),
+        ))
+        .child(kv("Active Device", device_name.to_owned()))
+        .child(
+            kv(
+                "Offline History Queue",
+                format!("{} pending listens", state.snapshot.pending_history_count),
+            )
+            .child(chip(
+                "settings-flush-history",
+                "Flush now",
+                false,
+                p,
+                |s: &mut AppState| s.dispatch(Command::FlushHistory),
+            )),
+        )
+}

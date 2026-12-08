@@ -1,2 +1,5 @@
 [files]
 extend-exclude = ["target/", "mutants.out*/", "THIRD_PARTY_LICENSES.html"]
+
+[default.extend-words]
+wdth = "wdth"

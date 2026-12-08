@@ -405,7 +405,7 @@ pub fn map_sdk_error(err: SdkError) -> CoreError {
         SdkError::Disconnected | SdkError::Transport(_) | SdkError::WebSocket(_) => {
             CoreError::Disconnected(err.to_string())
         }
-        SdkError::Api { status: 409, error } => CoreError::Validation(error.message),
+        SdkError::Api { status: 409, .. } => CoreError::Conflict,
         SdkError::Api { status, error } => {
             CoreError::Server(format!("HTTP {status}: {}", error.message))
         }

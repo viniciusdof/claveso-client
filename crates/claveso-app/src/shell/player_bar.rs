@@ -1,0 +1,323 @@
+use claveso_core::Command;
+use claveso_core::protocol::{Repeat, Track};
+use rune::{Color, Drag, El, Icon, col, el, icon, row, text};
+
+use crate::icons;
+use crate::state::{AppState, Popover, Route, Scrub};
+use crate::theme::{MONO_SM, RADIUS, TYPE_BODY_BOLD, TYPE_CAPTION, size, space};
+use crate::widgets::{
+    CoverSize, cover, icon_button, link_text, ratio_to_u64, slider, truncated_text,
+};
+use claveso_core::format as fmt;
+
+pub(super) fn player_bar(state: &AppState) -> El {
+    let p = state.palette();
+    row()
+        .key("floating-player-bar")
+        .w_full()
+        .h(size::PLAYER_BAR_H)
+        .px(space::XL)
+        .gap(space::X3)
+        .radius(RADIUS)
+        .fill(p.well)
+        .border(size::HAIRLINE, p.line)
+        .center_y()
+        .child(transport(state))
+        .child(progress(state))
+        .child(now_playing(state))
+        .child(track_actions(state))
+}
+
+fn transport(state: &AppState) -> El {
+    let p = state.palette();
+    let session = &state.snapshot.connect.session;
+    let tint = |on: bool| if on { p.accent } else { p.faint };
+    let small = |key: &'static str, label: &'static str, glyph: &'static Icon, color: Color| {
+        el().key(key)
+            .role("button")
+            .label(label)
+            .help(label)
+            .size(size::ICON_BUTTON, size::ICON_BUTTON)
+            .radius(RADIUS)
+            .center()
+            .child(icon(glyph, size::ICON_LG).color(color))
+    };
+    let playing = state.is_playing();
+    let repeat_icon = match session.repeat {
+        Repeat::One => &icons::REPEAT_ONCE,
+        Repeat::Off | Repeat::All => &icons::REPEAT,
+    };
+
+    row()
+        .key("player-transport")
+        .gap(space::XS)
+        .center_y()
+        .child(
+            el().key("player-play-pause")
+                .role("button")
+                .label(if playing { "Pause" } else { "Play" })
+                .help(if playing { "Pause" } else { "Play" })
+                .size(size::PLAY_BUTTON, size::PLAY_BUTTON)
+                .radius(RADIUS)
+                .center()
+                .fill(p.fg)
+                .border(size::HAIRLINE, p.fg)
+                .on_press(|s: &mut AppState| s.dispatch(Command::TogglePlayPause))
+                .child(
+                    icon(
+                        if playing { &icons::PAUSE } else { &icons::PLAY },
+                        size::ICON_LG,
+                    )
+                    .color(p.bg),
+                ),
+        )
+        .child(
+            small("player-prev", "Previous", &icons::SKIP_BACK, p.soft)
+                .on_press(|s: &mut AppState| s.dispatch(Command::Previous)),
+        )
+        .child(
+            small("player-next", "Next", &icons::SKIP_FORWARD, p.soft)
+                .on_press(|s: &mut AppState| s.dispatch(Command::Next)),
+        )
+        .child(
+            small(
+                "player-shuffle",
+                "Shuffle",
+                &icons::SHUFFLE,
+                tint(session.shuffle.is_some()),
+            )
+            .on_press(|s: &mut AppState| s.dispatch(Command::ToggleShuffle)),
+        )
+        .child(
+            small(
+                "player-repeat",
+                "Repeat",
+                repeat_icon,
+                tint(session.repeat != Repeat::Off),
+            )
+            .on_press(|s: &mut AppState| s.dispatch(Command::CycleRepeat)),
+        )
+}
+
+fn progress(state: &AppState) -> El {
+    let p = state.palette();
+    let dur_ms = state
+        .snapshot
+        .now_playing
+        .track
+        .as_ref()
+        .map_or(0, |t| fmt::track_duration_ms(t).max(1));
+    let pos_ms = state
+        .snapshot
+        .current_position_ms()
+        .unwrap_or(0)
+        .min(dur_ms);
+    let ratio = match state.scrub {
+        Some((Scrub::Progress, ratio)) => ratio,
+        _ => ratio_of(pos_ms, dur_ms),
+    };
+    let volume = state.snapshot.connect.session.volume;
+
+    row()
+        .key("player-progress-row")
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(space::MD)
+        .center_y()
+        .child(text(fmt::duration_ms(pos_ms)).font(MONO_SM).color(p.soft))
+        .child(slider(
+            "player-progress",
+            "Playback Position",
+            ratio,
+            p,
+            move |s: &mut AppState, d: &mut Drag, _| {
+                if let Some(ratio) = s.scrub_drag(Scrub::Progress, d)
+                    && dur_ms > 0
+                {
+                    s.dispatch(Command::Seek {
+                        position_ms: ratio_to_u64(ratio, dur_ms),
+                    });
+                }
+            },
+        ))
+        .child(text(fmt::duration_ms(dur_ms)).font(MONO_SM).color(p.faint))
+        .child(popover_button(
+            state,
+            "player-volume-btn",
+            format!("Volume ({volume}%)"),
+            if volume == 0 {
+                &icons::VOLUME_MUTE
+            } else {
+                &icons::VOLUME
+            },
+            Popover::Volume,
+            false,
+        ))
+}
+
+fn ratio_of(pos_ms: u64, dur_ms: u64) -> f32 {
+    if dur_ms == 0 {
+        return 0.0;
+    }
+    let num = u32::try_from(pos_ms).unwrap_or(u32::MAX);
+    let den = u32::try_from(dur_ms).unwrap_or(u32::MAX);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "ratio is clamped to 0.0..=1.0 for flex grow"
+    )]
+    let ratio = (f64::from(num) / f64::from(den)).clamp(0.0, 1.0) as f32;
+    ratio
+}
+
+fn now_playing(state: &AppState) -> El {
+    let p = state.palette();
+    let base = row()
+        .w(size::NOW_PLAYING_W)
+        .min_w(0.0)
+        .gap(space::LG)
+        .center_y();
+    let Some(track) = state.snapshot.now_playing.track.as_ref() else {
+        return base
+            .key("player-now-playing")
+            .child(
+                el().size(size::THUMB, size::THUMB)
+                    .radius(RADIUS)
+                    .fill(p.panel)
+                    .border(size::HAIRLINE, p.line),
+            )
+            .child(text("Nothing playing").font(TYPE_CAPTION).color(p.faint));
+    };
+    let track_id = track.id;
+    base.child(
+        el().key("player-now-playing")
+            .role("button")
+            .label(track.title.clone())
+            .on_press(move |s: &mut AppState| s.navigate(Route::SongDetail(track_id)))
+            .child(cover(
+                state,
+                track.album.as_ref().map(|a| a.id),
+                CoverSize::Thumb,
+                &track.title,
+            )),
+    )
+    .child(track_lines(track, state))
+}
+
+fn track_lines(track: &Track, state: &AppState) -> El {
+    let p = state.palette();
+    let track_id = track.id;
+    let mut artists = row().min_w(0.0).gap(space::XS);
+    for (idx, artist) in track.artists.iter().enumerate() {
+        let artist_id = artist.id;
+        let name = if idx + 1 < track.artists.len() {
+            format!("{},", artist.name)
+        } else {
+            artist.name.clone()
+        };
+        artists = artists.child(link_text(
+            format!("player-artist-{artist_id}"),
+            name,
+            TYPE_CAPTION,
+            p.soft,
+            move |s: &mut AppState| s.navigate(Route::ArtistDetail(artist_id)),
+        ));
+    }
+    let album = match &track.album {
+        Some(album) => {
+            let album_id = album.id;
+            link_text(
+                "player-album",
+                album.title.clone(),
+                TYPE_CAPTION,
+                p.faint,
+                move |s: &mut AppState| s.navigate(Route::AlbumDetail(album_id)),
+            )
+        }
+        None => truncated_text("Single", TYPE_CAPTION, p.faint),
+    };
+    col()
+        .grow(1.0)
+        .min_w(0.0)
+        .child(link_text(
+            "player-title",
+            track.title.clone(),
+            TYPE_BODY_BOLD,
+            p.fg,
+            move |s: &mut AppState| s.navigate(Route::SongDetail(track_id)),
+        ))
+        .child(artists)
+        .child(album)
+}
+
+fn popover_button(
+    state: &AppState,
+    key: &'static str,
+    label: String,
+    glyph: &'static Icon,
+    target: Popover,
+    highlighted: bool,
+) -> El {
+    let p = state.palette();
+    let open = state.popover == Some(target);
+    el().key(key)
+        .role("button")
+        .label(label.clone())
+        .help(label)
+        .size(size::ICON_BUTTON, size::ICON_BUTTON)
+        .radius(RADIUS)
+        .center()
+        .fill(if open { p.well } else { p.panel })
+        .on_press(move |s: &mut AppState| s.toggle_popover(target))
+        .child(icon(glyph, size::ICON_MD).color(if open || highlighted {
+            p.accent
+        } else {
+            p.soft
+        }))
+}
+
+fn track_actions(state: &AppState) -> El {
+    let p = state.palette();
+    let session = &state.snapshot.connect.session;
+    let mut out = row().key("player-actions").gap(space::XS).center_y();
+    if let Some(id) = state.snapshot.now_playing.track.as_ref().map(|t| t.id) {
+        out = out
+            .child(icon_button(
+                "player-add-btn",
+                "Add to playlist",
+                &icons::PLUS,
+                p,
+                move |s: &mut AppState| s.start_add_to_playlist(vec![id]),
+            ))
+            .child(icon_button(
+                "player-info-btn",
+                "Credits",
+                &icons::INFO,
+                p,
+                move |s: &mut AppState| s.navigate(Route::SongDetail(id)),
+            ));
+    }
+    out.child(popover_button(
+        state,
+        "player-lyrics-btn",
+        "Lyrics".to_owned(),
+        &icons::LYRICS,
+        Popover::Lyrics,
+        false,
+    ))
+    .child(popover_button(
+        state,
+        "player-queue-btn",
+        format!("Queue ({})", session.queue.len()),
+        &icons::QUEUE,
+        Popover::Queue,
+        false,
+    ))
+    .child(popover_button(
+        state,
+        "player-devices-btn",
+        format!("Connect Devices ({})", state.snapshot.connect.devices.len()),
+        &icons::DEVICES,
+        Popover::Devices,
+        session.active_device.is_some(),
+    ))
+}

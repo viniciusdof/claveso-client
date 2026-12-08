@@ -1,0 +1,140 @@
+use claveso_core::{AuthState, ConnectStatus};
+use rune::{El, el, icon, row, text, text_input};
+
+use crate::icons;
+use crate::state::{AppState, Popover, Route};
+use crate::theme::{MONO_MD, MONO_SM, RADIUS, TYPE_BODY, size, space};
+use claveso_core::format as fmt;
+
+pub(super) fn top_bar(state: &AppState) -> El {
+    let mut left = row()
+        .key("top-left")
+        .gap(space::SM)
+        .center_y()
+        .child(home_button(state))
+        .child(search_box(state));
+    if !state.history_stack.is_empty() {
+        let p = state.palette();
+        left = left.child(
+            row()
+                .key("top-back")
+                .role("button")
+                .label("Back")
+                .h(size::ICON_BUTTON)
+                .px(space::MD)
+                .gap(space::XS)
+                .radius(RADIUS)
+                .center_y()
+                .on_press(AppState::navigate_back)
+                .child(icon(&icons::BACK, size::ICON_SM).color(p.faint))
+                .child(text("Back").font(MONO_SM).color(p.faint)),
+        );
+    }
+
+    row()
+        .key("top-bar")
+        .w_full()
+        .h(size::BAR_H)
+        .window_drag()
+        .center_y()
+        .justify_between()
+        .child(left)
+        .child(top_right(state))
+}
+
+fn home_button(state: &AppState) -> El {
+    let p = state.palette();
+    let active = state.route == Route::Home;
+    let fg = if active { p.fg } else { p.soft };
+    row()
+        .key("top-home")
+        .role("button")
+        .label("Home")
+        .h(size::CONTROL)
+        .px(space::LG)
+        .gap(space::MD)
+        .radius(RADIUS)
+        .center_y()
+        .fill(if active { p.well } else { p.bg })
+        .on_press(|s: &mut AppState| s.navigate(Route::Home))
+        .child(icon(&icons::HOME, size::ICON_MD).color(fg))
+        .child(text("Home").font(MONO_MD).color(fg))
+}
+
+fn search_box(state: &AppState) -> El {
+    let p = state.palette();
+    if state.route == Route::Search {
+        return text_input(&state.search_input, TYPE_BODY)
+            .single_line()
+            .key("search-input")
+            .label("Search library")
+            .placeholder("Search artists, albums, tracks...", p.faint)
+            .color(p.fg)
+            .w(size::SEARCH_W)
+            .py(space::MD)
+            .px(space::LG)
+            .radius(RADIUS)
+            .fill(p.panel)
+            .border(size::HAIRLINE, p.line)
+            .on_edit(|s: &mut AppState| &mut s.search_input)
+            .on_submit(|s: &mut AppState, _| s.submit_search());
+    }
+    row()
+        .key("top-search")
+        .role("button")
+        .label("Search")
+        .h(size::CONTROL)
+        .px(space::LG)
+        .gap(space::MD)
+        .radius(RADIUS)
+        .center_y()
+        .on_press(|s: &mut AppState| s.navigate(Route::Search))
+        .child(icon(&icons::SEARCH, size::ICON_MD).color(p.soft))
+        .child(text("Search").font(MONO_MD).color(p.soft))
+}
+
+fn top_right(state: &AppState) -> El {
+    let p = state.palette();
+    let status_color = match state.snapshot.connect.status {
+        ConnectStatus::Connected => p.ok,
+        ConnectStatus::Connecting | ConnectStatus::Reconnecting => p.accent,
+        ConnectStatus::Disconnected | ConnectStatus::Closed => p.faint,
+    };
+    let user_name = match &state.snapshot.auth {
+        AuthState::SignedIn { user, .. } => user.username.clone(),
+        AuthState::SigningIn { .. } => "signing in…".to_owned(),
+        AuthState::SignedOut => "sign in".to_owned(),
+    };
+
+    let mut right = row().key("top-right").gap(space::LG).center_y();
+    // Connected is the steady state and signed out has no link; only a degraded link is worth the space.
+    if matches!(state.snapshot.auth, AuthState::SignedIn { .. })
+        && state.snapshot.connect.status != ConnectStatus::Connected
+    {
+        right = right.child(
+            row()
+                .gap(space::SM)
+                .center_y()
+                .child(icon(&icons::BROADCAST, size::ICON_SM).color(status_color))
+                .child(
+                    text(fmt::connect_status(state.snapshot.connect.status))
+                        .font(MONO_SM)
+                        .color(status_color),
+                ),
+        );
+    }
+    right.child(
+        el().key("top-profile")
+            .role("button")
+            .label("Profile")
+            .h(size::ICON_BUTTON_SM)
+            .px(space::MD)
+            .gap(space::SM)
+            .radius(RADIUS)
+            .center()
+            .border(size::HAIRLINE, p.line)
+            .on_press(|s: &mut AppState| s.toggle_popover(Popover::Profile))
+            .child(text(user_name).font(MONO_MD).color(p.soft).truncate())
+            .child(text("▾").font(MONO_SM).color(p.faint)),
+    )
+}

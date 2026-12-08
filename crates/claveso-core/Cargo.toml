@@ -17,5 +17,11 @@ tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 
+[features]
+test-support = []
+
+[dev-dependencies]
+claveso-core = { path = ".", features = ["test-support"] }
+
 [lints]
 workspace = true

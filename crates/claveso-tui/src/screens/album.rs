@@ -1,0 +1,140 @@
+use claveso_core::Command;
+use claveso_core::format as fmt;
+use claveso_core::protocol::{AlbumDetail, ArtistRef, Id, Track};
+
+use super::{Action, Row, ScreenView};
+use crate::state::{AppState, Detail, Route};
+
+pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
+    let Detail::Album(detail) = &state.library.detail else {
+        return ScreenView::loading("Album");
+    };
+    if detail.album.id != id {
+        return ScreenView::loading("Album");
+    }
+    let album = &detail.album;
+    let mut out = ScreenView::new(
+        album.title.clone(),
+        [
+            fmt::artists(&album.artists),
+            album
+                .release_date
+                .clone()
+                .unwrap_or_else(|| "Unknown".to_owned()),
+            fmt::plural(detail.tracks.len(), "track"),
+            fmt::duration_i64(album.duration_ms),
+        ]
+        .join(" · "),
+    );
+    out.filterable = true;
+    if let Some(genres) = detail.tracks.first().map(|t| &t.genres)
+        && !genres.is_empty()
+    {
+        out.intro = Some(format!("Genres: {}", genres.join(", ")));
+    }
+
+    out.rows = actions(id, detail.tracks.iter().map(|t| t.id).collect());
+    out.rows.extend(tracks(state, detail));
+    out.rows
+        .extend(contributors(detail).into_iter().map(|artist| {
+            Row::new(
+                artist.name.clone(),
+                "",
+                Action::Go(Route::ArtistDetail(artist.id)),
+            )
+        }));
+    out
+}
+
+fn actions(id: Id, track_ids: Vec<Id>) -> Vec<Row> {
+    vec![
+        Row::new(
+            "▶ Play",
+            "",
+            Action::command(Command::PlayAlbum {
+                album_id: id,
+                start_index: 0,
+            }),
+        ),
+        Row::new(
+            "⤮ Shuffle",
+            "",
+            Action::Commands(vec![
+                Command::PlayAlbum {
+                    album_id: id,
+                    start_index: 0,
+                },
+                Command::SetShuffle { enabled: true },
+            ]),
+        ),
+        Row::new(
+            "+ Add album to playlist",
+            "",
+            Action::AddToPlaylist(track_ids.clone()),
+        ),
+        Row::new(
+            "≡ Add album to queue",
+            "",
+            Action::command(Command::Enqueue { tracks: track_ids }),
+        ),
+    ]
+}
+
+fn tracks(state: &AppState, detail: &AlbumDetail) -> Vec<Row> {
+    let needle = state.page_filter.trim().to_lowercase();
+    let rows: Vec<Row> = detail
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, track)| matches_filter(track, &needle))
+        .map(|(idx, track)| {
+            let number = if state.current_track_id() == Some(track.id) {
+                " ▸".to_owned()
+            } else {
+                format!("{:>2}", idx + 1)
+            };
+            Row::new(
+                format!("{number} {}", track.title),
+                format!(
+                    "{} · {} · {}",
+                    fmt::artists(&track.artists),
+                    fmt::duration_ms(fmt::track_duration_ms(track)),
+                    fmt::audio_spec(track)
+                ),
+                Action::command(Command::PlayAlbum {
+                    album_id: detail.album.id,
+                    start_index: idx,
+                }),
+            )
+            .track(track.id)
+        })
+        .collect();
+    if rows.is_empty() {
+        return vec![Row::new("No tracks match your search.", "", Action::None)];
+    }
+    rows
+}
+
+pub(crate) fn matches_filter(track: &Track, needle: &str) -> bool {
+    needle.is_empty()
+        || track.title.to_lowercase().contains(needle)
+        || track
+            .artists
+            .iter()
+            .any(|a| a.name.to_lowercase().contains(needle))
+}
+
+fn contributors(detail: &AlbumDetail) -> Vec<&ArtistRef> {
+    let mut out: Vec<&ArtistRef> = Vec::new();
+    for artist in detail
+        .album
+        .artists
+        .iter()
+        .chain(detail.tracks.iter().flat_map(|t| &t.artists))
+    {
+        if !out.iter().any(|a| a.id == artist.id) {
+            out.push(artist);
+        }
+    }
+    out
+}

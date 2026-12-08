@@ -1,39 +1,16 @@
+use claveso_core::theme::Rgb;
+pub(crate) use claveso_core::theme::ThemeVariant;
 use opentui::prelude::{Color, Theme, ThemeMode};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ThemeVariant {
-    Dark,
-    Light,
+pub(crate) const fn variant_from_mode(mode: ThemeMode) -> ThemeVariant {
+    match mode {
+        ThemeMode::Dark => ThemeVariant::Dark,
+        ThemeMode::Light => ThemeVariant::Light,
+    }
 }
 
-impl ThemeVariant {
-    pub(crate) const fn toggled(self) -> Self {
-        match self {
-            Self::Dark => Self::Light,
-            Self::Light => Self::Dark,
-        }
-    }
-
-    pub(crate) const fn from_mode(mode: ThemeMode) -> Self {
-        match mode {
-            ThemeMode::Dark => Self::Dark,
-            ThemeMode::Light => Self::Light,
-        }
-    }
-
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::Dark => "terminal-dark",
-            Self::Light => "terminal-light",
-        }
-    }
-
-    pub(crate) const fn palette(self) -> Palette {
-        match self {
-            Self::Dark => Palette::terminal_dark(),
-            Self::Light => Palette::terminal_light(),
-        }
-    }
+const fn color(rgb: Rgb) -> Color {
+    Color::rgb(rgb.r, rgb.g, rgb.b)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,44 +23,24 @@ pub(crate) struct Palette {
     pub(crate) soft: Color,
     pub(crate) faint: Color,
     pub(crate) accent: Color,
-    pub(crate) on_accent: Color,
-    pub(crate) warn: Color,
     pub(crate) ok: Color,
-    pub(crate) highlight_bg: Color,
+    pub(crate) warn: Color,
 }
 
 impl Palette {
-    pub(crate) const fn terminal_dark() -> Self {
+    pub(crate) const fn new(variant: ThemeVariant) -> Self {
+        let t = variant.palette();
         Self {
-            bg: Color::rgb(0x0e, 0x0e, 0x0e),
-            panel: Color::rgb(0x13, 0x13, 0x13),
-            well: Color::rgb(0x1b, 0x1b, 0x1b),
-            line: Color::rgb(0x2a, 0x2a, 0x2a),
-            fg: Color::rgb(0xed, 0xed, 0xed),
-            soft: Color::rgb(0xa8, 0xa8, 0xa8),
-            faint: Color::rgb(0x8c, 0x8c, 0x8c),
-            accent: Color::rgb(0x8e, 0xa5, 0xff),
-            on_accent: Color::rgb(0x0e, 0x0e, 0x0e),
-            warn: Color::rgb(0xff, 0x7a, 0x52),
-            ok: Color::rgb(0x4c, 0xc3, 0x8a),
-            highlight_bg: Color::rgb(0x24, 0x29, 0x38),
-        }
-    }
-
-    pub(crate) const fn terminal_light() -> Self {
-        Self {
-            bg: Color::rgb(0xfa, 0xfa, 0xfa),
-            panel: Color::rgb(0xff, 0xff, 0xff),
-            well: Color::rgb(0xf0, 0xf0, 0xf0),
-            line: Color::rgb(0xe2, 0xe2, 0xe2),
-            fg: Color::rgb(0x11, 0x11, 0x11),
-            soft: Color::rgb(0x52, 0x52, 0x52),
-            faint: Color::rgb(0x73, 0x73, 0x73),
-            accent: Color::rgb(0x31, 0x55, 0xf0),
-            on_accent: Color::rgb(0xff, 0xff, 0xff),
-            warn: Color::rgb(0xd9, 0x48, 0x1f),
-            ok: Color::rgb(0x1b, 0x8a, 0x5a),
-            highlight_bg: Color::rgb(0xe6, 0xec, 0xff),
+            bg: color(t.bg),
+            panel: color(t.panel),
+            well: color(t.well),
+            line: color(t.line),
+            fg: color(t.fg),
+            soft: color(t.soft),
+            faint: color(t.faint),
+            accent: color(t.accent),
+            ok: color(t.ok),
+            warn: color(t.warn),
         }
     }
 
@@ -96,9 +53,9 @@ impl Palette {
             accent: self.accent,
             border: self.line,
             focus: self.accent,
-            selection_bg: self.highlight_bg,
+            selection_bg: self.well,
             selection_fg: self.fg,
-            highlight_bg: self.highlight_bg,
+            highlight_bg: self.well,
             highlight_fg: self.accent,
             input_bg: self.well,
             input_focused_bg: self.well,
@@ -110,4 +67,20 @@ impl Palette {
             error: self.warn,
         }
     }
+}
+
+/// Terminal cell sizes for the shell, mirroring the Rune `size` tokens.
+pub(crate) mod metrics {
+    pub(crate) const TOP_BAR_H: u32 = 3;
+    pub(crate) const SIDEBAR_W: u32 = 26;
+    pub(crate) const SEARCH_W: u32 = 36;
+    pub(crate) const PLAYER_BAR_H: u32 = 4;
+    pub(crate) const PROGRESS_MAX_W: u32 = 48;
+    pub(crate) const TIME_W: u32 = 6;
+    pub(crate) const OVERLAY_W: u32 = 68;
+    pub(crate) const OVERLAY_LIST_H: u32 = 20;
+    pub(crate) const OVERLAY_SIGN_IN_H: u32 = 17;
+    pub(crate) const OVERLAY_PROMPT_H: u32 = 10;
+    pub(crate) const INTRO_MAX_H: u32 = 6;
+    pub(crate) const SIDEBAR_PLAYLIST_LIMIT: usize = 8;
 }

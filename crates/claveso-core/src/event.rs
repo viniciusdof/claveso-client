@@ -15,6 +15,12 @@ pub enum Event {
     /// Signals that [`crate::CoreHandle::snapshot`] has a new state.
     StateChanged,
 
+    /// [`crate::Command::SignIn`] succeeded and the profile is active.
+    SignedIn {
+        /// Correlated command request id.
+        request_id: RequestId,
+    },
+
     /// Page of artists returned for a [`crate::Command::LoadArtists`] request.
     ArtistsLoaded {
         /// Correlated command request id.

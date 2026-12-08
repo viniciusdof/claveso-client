@@ -1,635 +1,57 @@
 //! Offline orchestration tests for `claveso-core`.
 
-use std::collections::HashMap;
 use std::fs;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use async_trait::async_trait;
-use bytes::Bytes;
-use claveso_core::protocol::{
-    Album, AlbumDetail, AlbumRef, Artist, ArtistDetail, ArtistListQuery, ArtistRef, CurrentUser,
-    HistoryEntry, HistoryReceipt, Id, Invitations, ListQuery, Lyrics, LyricsText, NewHistoryEntry,
-    Page, PageQuery, Playback, Playlist, PlaylistDetail, Repeat, ReplayGain, SearchQuery,
-    SearchResults, ServerFeatures, ServerInfo, SessionCommand, SessionState, SignInResponse,
-    SyncedLine, Track, TranscodeProfile,
+use claveso_core::protocol::{Id, Playback, Repeat, ReplayGain, SessionCommand, SessionState};
+use claveso_core::testing::{
+    FakeAudioBackend, FakeMediaControls, FakeServer, Fixtures, album, album_detail, artist_ref,
+    playlist, synced_lyrics, track,
 };
 use claveso_core::{
-    AudioBackend, AudioEvent, AudioEventSink, AudioQuality, AudioSource, AudioStreamReader,
-    AuthState, ClientFlavor, Command, ConnectStatus, Core, CoreConfig, CoreError, CoverPayload,
-    Event, GatewayConnect, GatewayFactory, InMemorySecretStore, MediaCommand, MediaCommandSink,
-    MediaControls, MediaMetadata, MediaPlaybackState, PlatformAdapters, ProfileId, SecretKey,
-    SecretStore, SecretString, ServerGateway,
+    AudioBackend, AudioEvent, AudioQuality, AuthState, ClientFlavor, Command, ConnectStatus, Core,
+    CoreConfig, CoreError, Event, InMemorySecretStore, MediaCommand, MediaControls,
+    PlatformAdapters, ProfileId, SecretKey, SecretStore, SecretString,
 };
-use claveso_sdk::{ConnectState, ConnectStatus as SdkConnectStatus};
-use tokio::sync::watch;
 use uuid::Uuid;
 
-struct EmptyReader;
-
-impl AudioStreamReader for EmptyReader {
-    fn next_chunk(&mut self) -> Result<Option<Bytes>, CoreError> {
-        Ok(None)
-    }
-}
-
-#[derive(Default)]
-struct FakeAudioBackend {
-    sink: Mutex<Option<AudioEventSink>>,
-    loaded: Mutex<Vec<Id>>,
-    prefetched: Mutex<Vec<Id>>,
-    last_gain: Mutex<Option<f32>>,
-    stop_count: AtomicUsize,
-}
-
-impl FakeAudioBackend {
-    fn emit(&self, event: AudioEvent) {
-        if let Ok(guard) = self.sink.lock()
-            && let Some(sink) = guard.as_ref()
-        {
-            sink(event);
-        }
-    }
-
-    fn loaded_tracks(&self) -> Vec<Id> {
-        self.loaded
-            .lock()
-            .map_or_else(|_| Vec::new(), |g| g.clone())
-    }
-
-    fn prefetched_tracks(&self) -> Vec<Id> {
-        self.prefetched
-            .lock()
-            .map_or_else(|_| Vec::new(), |g| g.clone())
-    }
-
-    fn last_gain(&self) -> Option<f32> {
-        self.last_gain.lock().ok().and_then(|g| *g)
-    }
-}
-
-impl AudioBackend for FakeAudioBackend {
-    fn set_event_sink(&self, sink: AudioEventSink) {
-        if let Ok(mut guard) = self.sink.lock() {
-            *guard = Some(sink);
-        }
-    }
-
-    fn load(&self, source: AudioSource) -> Result<(), CoreError> {
-        if let Ok(mut guard) = self.loaded.lock() {
-            guard.push(source.track_id);
-        }
-        Ok(())
-    }
-
-    fn prefetch(&self, source: AudioSource) -> Result<(), CoreError> {
-        if let Ok(mut guard) = self.prefetched.lock() {
-            guard.push(source.track_id);
-        }
-        Ok(())
-    }
-
-    fn pause(&self) -> Result<(), CoreError> {
-        Ok(())
-    }
-
-    fn resume(&self) -> Result<(), CoreError> {
-        Ok(())
-    }
-
-    fn seek(&self, _position_ms: u64) -> Result<(), CoreError> {
-        Ok(())
-    }
-
-    fn set_volume(&self, _volume: u8) -> Result<(), CoreError> {
-        Ok(())
-    }
-
-    fn set_gain_linear(&self, gain: f32) -> Result<(), CoreError> {
-        if let Ok(mut guard) = self.last_gain.lock() {
-            *guard = Some(gain);
-        }
-        Ok(())
-    }
-
-    fn stop(&self) -> Result<(), CoreError> {
-        self.stop_count.fetch_add(1, Ordering::SeqCst);
-        Ok(())
-    }
-}
-
-#[derive(Default)]
-struct FakeMediaControls {
-    sink: Mutex<Option<MediaCommandSink>>,
-}
-
-impl FakeMediaControls {
-    fn emit(&self, command: MediaCommand) {
-        if let Ok(guard) = self.sink.lock()
-            && let Some(sink) = guard.as_ref()
-        {
-            sink(command);
-        }
-    }
-}
-
-impl MediaControls for FakeMediaControls {
-    fn set_command_sink(&self, sink: MediaCommandSink) {
-        if let Ok(mut guard) = self.sink.lock() {
-            *guard = Some(sink);
-        }
-    }
-
-    fn set_metadata(&self, _metadata: Option<&MediaMetadata>) -> Result<(), CoreError> {
-        Ok(())
-    }
-
-    fn set_playback(&self, _state: MediaPlaybackState) -> Result<(), CoreError> {
-        Ok(())
-    }
-}
-
-struct FakeConnect {
-    tx: watch::Sender<ConnectState>,
-    rx: watch::Receiver<ConnectState>,
-    commands: Arc<Mutex<Vec<SessionCommand>>>,
-}
-
-impl FakeConnect {
-    fn new(device_id: Id, commands: Arc<Mutex<Vec<SessionCommand>>>) -> Self {
-        let initial = ConnectState {
-            status: SdkConnectStatus::Connected,
-            device_id,
-            session: SessionState {
-                id: Id::from(1),
-                seq: 1,
-                queue: Vec::new(),
-                playback: Playback::Stopped,
-                active_device: Some(device_id),
-                volume: 80,
-                shuffle: None,
-                repeat: Repeat::Off,
-                members: Vec::new(),
-            },
-            devices: Vec::new(),
-            invitations: Invitations::default(),
-            clock_offset_ms: 0,
-        };
-        let (tx, rx) = watch::channel(initial);
-        Self { tx, rx, commands }
-    }
-}
-
-#[async_trait]
-impl GatewayConnect for FakeConnect {
-    fn state(&self) -> ConnectState {
-        self.rx.borrow().clone()
-    }
-
-    fn subscribe(&self) -> watch::Receiver<ConnectState> {
-        self.rx.clone()
-    }
-
-    async fn send(&self, command: SessionCommand) -> Result<(), CoreError> {
-        if matches!(command, SessionCommand::PlayQueue { .. })
-            && self.tx.borrow().session.active_device.is_none()
-        {
-            return Err(CoreError::Validation("no_active_device".to_owned()));
-        }
-        if let Ok(mut guard) = self.commands.lock() {
-            guard.push(command.clone());
-        }
-        self.tx.send_modify(|state| {
-            state.session.seq += 1;
-            match command {
-                SessionCommand::PlayQueue {
-                    tracks,
-                    start_index,
-                } => {
-                    state.session.queue = tracks;
-                    state.session.playback = Playback::Playing {
-                        index: start_index,
-                        position_ms: 0,
-                        anchored_at_ms: state.server_now_ms(),
-                    };
-                }
-                SessionCommand::TransferTo { device_id } => {
-                    state.session.active_device = Some(device_id);
-                }
-                SessionCommand::TrackEnded { index } => {
-                    if index + 1 < state.session.queue.len() {
-                        state.session.playback = Playback::Playing {
-                            index: index + 1,
-                            position_ms: 0,
-                            anchored_at_ms: state.server_now_ms(),
-                        };
-                    } else {
-                        state.session.playback = Playback::Stopped;
-                    }
-                }
-                SessionCommand::Pause => {
-                    if let Some(index) = state.session.playback.index() {
-                        state.session.playback = Playback::Paused {
-                            index,
-                            position_ms: state.position_ms().unwrap_or(0),
-                        };
-                    }
-                }
-                SessionCommand::Resume => {
-                    if let Some(index) = state.session.playback.index() {
-                        state.session.playback = Playback::Playing {
-                            index,
-                            position_ms: state.position_ms().unwrap_or(0),
-                            anchored_at_ms: state.server_now_ms(),
-                        };
-                    }
-                }
-                SessionCommand::Seek { position_ms } => {
-                    if let Some(index) = state.session.playback.index() {
-                        state.session.playback = Playback::Playing {
-                            index,
-                            position_ms,
-                            anchored_at_ms: state.server_now_ms(),
-                        };
-                    }
-                }
-                _ => {}
-            }
-        });
-        Ok(())
-    }
-}
-
-struct FakeServer {
-    device_id: Id,
-    tracks: HashMap<Id, Track>,
-    fail_history: AtomicBool,
-    reject_history_422: AtomicBool,
-    recorded_history: Mutex<Vec<NewHistoryEntry>>,
-    connect_commands: Arc<Mutex<Vec<SessionCommand>>>,
-    transcode_calls: Mutex<Vec<(Id, String, u64)>>,
-    cover_fetches: AtomicUsize,
-    signed_out: AtomicBool,
-}
-
-impl FakeServer {
-    fn new() -> Self {
-        let mut tracks = HashMap::new();
-        tracks.insert(
-            Id::from(101),
-            sample_track(
-                101,
-                "Get Lucky",
-                true,
-                Some(ReplayGain {
-                    track_gain_db: 6.0,
-                    track_peak: 0.8,
-                    album_gain_db: None,
-                    album_peak: None,
-                }),
-            ),
-        );
-        tracks.insert(
-            Id::from(102),
-            sample_track(102, "Instant Crush", false, None),
-        );
-        Self {
-            device_id: Id::from(77),
-            tracks,
-            fail_history: AtomicBool::new(false),
-            reject_history_422: AtomicBool::new(false),
-            recorded_history: Mutex::new(Vec::new()),
-            connect_commands: Arc::new(Mutex::new(Vec::new())),
-            transcode_calls: Mutex::new(Vec::new()),
-            cover_fetches: AtomicUsize::new(0),
-            signed_out: AtomicBool::new(false),
-        }
-    }
-}
-
-struct FakeGateway {
-    server: Arc<FakeServer>,
-}
-
-struct FakeGatewayFactory {
-    server: Arc<FakeServer>,
-}
-
-impl GatewayFactory for FakeGatewayFactory {
-    fn build(
-        &self,
-        _base_url: &str,
-        _token: Option<&str>,
-    ) -> Result<Arc<dyn ServerGateway>, CoreError> {
-        Ok(Arc::new(FakeGateway {
-            server: Arc::clone(&self.server),
-        }))
-    }
-}
-
-#[async_trait]
-impl ServerGateway for FakeGateway {
-    async fn info(&self) -> Result<ServerInfo, CoreError> {
-        Ok(ServerInfo {
-            name: "claveso".to_owned(),
-            version: "0.1.0".to_owned(),
-            api_version: "v1".to_owned(),
-            connect_protocol_version: 1,
-            transcode_profiles: vec![TranscodeProfile {
-                id: "opus-128".to_owned(),
-                codec: "opus".to_owned(),
-                container: "ogg".to_owned(),
-                bitrate_kbps: 128,
-            }],
-            cover_sizes: vec![256, 512],
-            connectors: Vec::new(),
-            features: ServerFeatures {
-                connect: true,
-                transcoding: true,
-                openapi: true,
-                analysis: true,
-                shared_devices: true,
-                jam: true,
-            },
-        })
-    }
-
-    async fn sign_in(
-        &self,
-        username: &str,
-        _password: &str,
-        _device_name: &str,
-    ) -> Result<SignInResponse, CoreError> {
-        Ok(SignInResponse {
-            token: "fake-device-token".to_owned(),
-            device_id: self.server.device_id,
-            user: CurrentUser {
-                id: Id::from(1),
-                username: username.to_owned(),
-                is_admin: false,
-            },
-        })
-    }
-
-    async fn sign_out(&self) -> Result<(), CoreError> {
-        self.server.signed_out.store(true, Ordering::SeqCst);
-        Ok(())
-    }
-
-    async fn me(&self) -> Result<CurrentUser, CoreError> {
-        Ok(CurrentUser {
-            id: Id::from(1),
-            username: "alice".to_owned(),
-            is_admin: false,
-        })
-    }
-
-    async fn connect(&self, _player: bool) -> Result<Box<dyn GatewayConnect>, CoreError> {
-        Ok(Box::new(FakeConnect::new(
-            self.server.device_id,
-            Arc::clone(&self.server.connect_commands),
-        )))
-    }
-
-    async fn artists(&self, _query: &ArtistListQuery) -> Result<Page<Artist>, CoreError> {
-        Ok(Page {
-            items: Vec::new(),
-            total: 0,
-            offset: 0,
-            limit: 50,
-        })
-    }
-
-    async fn artist(&self, _id: Id) -> Result<ArtistDetail, CoreError> {
-        Err(CoreError::NotFound("artist".to_owned()))
-    }
-
-    async fn albums(&self, _query: &ListQuery) -> Result<Page<Album>, CoreError> {
-        Ok(Page {
-            items: Vec::new(),
-            total: 0,
-            offset: 0,
-            limit: 50,
-        })
-    }
-
-    async fn album(&self, id: Id) -> Result<AlbumDetail, CoreError> {
-        let mut tracks: Vec<Track> = self.server.tracks.values().cloned().collect();
-        tracks.sort_by_key(|t| t.id.get());
-        Ok(AlbumDetail {
-            album: Album {
-                id,
-                library_id: Id::from(1),
-                title: "Random Access Memories".to_owned(),
-                sort_title: None,
-                artists: vec![ArtistRef {
-                    id: Id::from(9),
-                    name: "Daft Punk".to_owned(),
-                }],
-                release_date: Some("2013".to_owned()),
-                is_compilation: false,
-                has_cover: true,
-                track_count: 2,
-                duration_ms: 480_000,
-                musicbrainz_release_id: None,
-                musicbrainz_release_group_id: None,
-            },
-            tracks,
-            description: None,
-            url: None,
-        })
-    }
-
-    async fn track(&self, id: Id) -> Result<Track, CoreError> {
-        self.server
-            .tracks
-            .get(&id)
-            .cloned()
-            .ok_or_else(|| CoreError::NotFound(format!("track {id}")))
-    }
-
-    async fn search(&self, _query: &SearchQuery) -> Result<SearchResults, CoreError> {
-        Ok(SearchResults::default())
-    }
-
-    async fn lyrics(&self, id: Id) -> Result<Option<Lyrics>, CoreError> {
-        if id == Id::from(101) {
-            Ok(Some(Lyrics {
-                source: "embedded".to_owned(),
-                text: LyricsText::Synced {
-                    lines: vec![SyncedLine {
-                        start_ms: 1_000,
-                        text: "Like the legend of the phoenix".to_owned(),
-                    }],
-                },
-            }))
-        } else {
-            Ok(None)
-        }
-    }
-
-    async fn album_cover(
-        &self,
-        _album_id: Id,
-        _size: Option<u32>,
-    ) -> Result<CoverPayload, CoreError> {
-        self.server.cover_fetches.fetch_add(1, Ordering::SeqCst);
-        Ok(CoverPayload {
-            content_type: "image/png".to_owned(),
-            bytes: Bytes::from_static(&[0x89, b'P', b'N', b'G']),
-        })
-    }
-
-    async fn playlists(&self, _query: &PageQuery) -> Result<Page<Playlist>, CoreError> {
-        Ok(Page {
-            items: Vec::new(),
-            total: 0,
-            offset: 0,
-            limit: 50,
-        })
-    }
-
-    async fn playlist(&self, _id: Id) -> Result<PlaylistDetail, CoreError> {
-        Err(CoreError::NotFound("playlist".to_owned()))
-    }
-
-    async fn create_playlist(
-        &self,
-        _name: &str,
-        _tracks: &[Id],
-    ) -> Result<PlaylistDetail, CoreError> {
-        Err(CoreError::NotFound("playlist".to_owned()))
-    }
-
-    async fn rename_playlist(
-        &self,
-        _id: Id,
-        _revision: i64,
-        _name: &str,
-    ) -> Result<PlaylistDetail, CoreError> {
-        Err(CoreError::NotFound("playlist".to_owned()))
-    }
-
-    async fn delete_playlist(&self, _id: Id) -> Result<(), CoreError> {
-        Ok(())
-    }
-
-    async fn add_to_playlist(
-        &self,
-        _id: Id,
-        _revision: i64,
-        _tracks: &[Id],
-    ) -> Result<PlaylistDetail, CoreError> {
-        Err(CoreError::NotFound("playlist".to_owned()))
-    }
-
-    async fn remove_from_playlist(
-        &self,
-        _id: Id,
-        _revision: i64,
-        _position: usize,
-    ) -> Result<PlaylistDetail, CoreError> {
-        Err(CoreError::NotFound("playlist".to_owned()))
-    }
-
-    async fn move_in_playlist(
-        &self,
-        _id: Id,
-        _revision: i64,
-        _from: usize,
-        _to: usize,
-    ) -> Result<PlaylistDetail, CoreError> {
-        Err(CoreError::NotFound("playlist".to_owned()))
-    }
-
-    async fn record_history(
-        &self,
-        entries: &[NewHistoryEntry],
-    ) -> Result<HistoryReceipt, CoreError> {
-        if self.server.reject_history_422.load(Ordering::SeqCst) {
-            return Err(CoreError::Validation("bad entry".to_owned()));
-        }
-        if self.server.fail_history.load(Ordering::SeqCst) {
-            return Err(CoreError::Disconnected("offline".to_owned()));
-        }
-        if let Ok(mut guard) = self.server.recorded_history.lock() {
-            guard.extend_from_slice(entries);
-        }
-        Ok(HistoryReceipt {
-            recorded: u32::try_from(entries.len()).unwrap_or(u32::MAX),
-            skipped: 0,
-        })
-    }
-
-    async fn history(&self, _query: &PageQuery) -> Result<Page<HistoryEntry>, CoreError> {
-        Ok(Page {
-            items: Vec::new(),
-            total: 0,
-            offset: 0,
-            limit: 50,
-        })
-    }
-
-    async fn stream(&self, track_id: Id, _offset: u64) -> Result<AudioSource, CoreError> {
-        Ok(AudioSource {
-            track_id,
-            content_type: Some("audio/flac".to_owned()),
-            content_length: Some(0),
-            start_ms: 0,
-            replay_gain: None,
-            reader: Box::new(EmptyReader),
-        })
-    }
-
-    async fn transcode(
-        &self,
-        track_id: Id,
-        profile: &str,
-        start_ms: u64,
-    ) -> Result<AudioSource, CoreError> {
-        if let Ok(mut guard) = self.server.transcode_calls.lock() {
-            guard.push((track_id, profile.to_owned(), start_ms));
-        }
-        Ok(AudioSource {
-            track_id,
-            content_type: Some("audio/ogg; codecs=opus".to_owned()),
-            content_length: None,
-            start_ms,
-            replay_gain: None,
-            reader: Box::new(EmptyReader),
-        })
-    }
-}
-
-fn sample_track(id: i64, title: &str, has_lyrics: bool, replay_gain: Option<ReplayGain>) -> Track {
-    Track {
-        id: Id::from(id),
-        library_id: Id::from(1),
-        title: title.to_owned(),
-        artists: vec![ArtistRef {
-            id: Id::from(9),
-            name: "Daft Punk".to_owned(),
-        }],
-        credits: Vec::new(),
-        album: Some(AlbumRef {
-            id: Id::from(55),
-            title: "Random Access Memories".to_owned(),
+fn fixtures() -> Fixtures {
+    let daft_punk = artist_ref(9, "Daft Punk");
+    let ram = album(55, "Random Access Memories", &daft_punk);
+    let get_lucky = claveso_core::protocol::Track {
+        has_lyrics: true,
+        replay_gain: Some(ReplayGain {
+            track_gain_db: 6.0,
+            track_peak: 0.8,
+            album_gain_db: None,
+            album_peak: None,
         }),
-        track_number: Some(1),
-        disc_number: Some(1),
-        duration_ms: 240_000,
-        format: "flac".to_owned(),
-        bitrate_kbps: Some(900),
-        sample_rate_hz: Some(44_100),
-        bit_depth: Some(16),
-        channels: Some(2),
-        genres: vec!["Funk".to_owned()],
-        isrc: None,
-        musicbrainz_recording_id: None,
-        musicbrainz_track_id: None,
-        replay_gain,
-        has_lyrics,
+        ..track(101, "Get Lucky", &ram)
+    };
+    let instant_crush = track(102, "Instant Crush", &ram);
+    let device_id = Id::from(77);
+    Fixtures {
+        device_id,
+        session: SessionState {
+            id: Id::from(1),
+            seq: 1,
+            queue: Vec::new(),
+            playback: Playback::Stopped,
+            active_device: Some(device_id),
+            volume: 80,
+            shuffle: None,
+            repeat: Repeat::Off,
+            members: Vec::new(),
+        },
+        album_details: vec![album_detail(ram, vec![get_lucky, instant_crush])],
+        lyrics: [(
+            Id::from(101),
+            synced_lyrics(&[(1_000, "Like the legend of the phoenix")]),
+        )]
+        .into(),
+        ..Fixtures::default()
     }
 }
 
@@ -670,7 +92,7 @@ struct TestHarness {
 }
 
 fn start_signed_in_core(root: &std::path::Path) -> Result<TestHarness, CoreError> {
-    let server = Arc::new(FakeServer::new());
+    let server = FakeServer::new(fixtures());
     let audio = Arc::new(FakeAudioBackend::default());
     let secrets = Arc::new(InMemorySecretStore::default());
 
@@ -680,9 +102,7 @@ fn start_signed_in_core(root: &std::path::Path) -> Result<TestHarness, CoreError
     let adapters = PlatformAdapters::builder()
         .audio(Arc::clone(&audio) as Arc<dyn AudioBackend>)
         .secrets(Arc::clone(&secrets) as Arc<dyn SecretStore>)
-        .gateway_factory(Arc::new(FakeGatewayFactory {
-            server: Arc::clone(&server),
-        }))
+        .gateway_factory(server.factory())
         .build();
 
     let core = Core::start(config, adapters)?;
@@ -730,13 +150,12 @@ fn sign_in_playback_transfer_and_sign_out_flow() -> Result<(), CoreError> {
     let gain = h.audio.last_gain().unwrap_or(0.0);
     assert!((gain - 1.25).abs() < 1e-3);
 
-    let stops_before = h.audio.stop_count.load(Ordering::SeqCst);
+    let stops_before = h.audio.stop_count();
     let _ = h.core.dispatch(Command::TransferTo {
         device_id: Id::from(999),
     });
     assert!(wait_until(Duration::from_secs(3), || {
-        !h.core.snapshot().playback.is_active_player
-            && h.audio.stop_count.load(Ordering::SeqCst) > stops_before
+        !h.core.snapshot().playback.is_active_player && h.audio.stop_count() > stops_before
     }));
 
     let _ = h.core.dispatch(Command::SignOut);
@@ -821,9 +240,7 @@ fn auto_restore_and_media_commands_work_across_restart() -> Result<(), CoreError
     let adapters = PlatformAdapters::builder()
         .secrets(secrets as Arc<dyn SecretStore>)
         .media_controls(Arc::clone(&media) as Arc<dyn MediaControls>)
-        .gateway_factory(Arc::new(FakeGatewayFactory {
-            server: Arc::clone(&server),
-        }))
+        .gateway_factory(server.factory())
         .build();
 
     let restored = Core::start(config, adapters)?;
@@ -952,7 +369,7 @@ fn flush_history_ignores_backoff_and_drops_422_poison_batch() -> Result<(), Core
         h.core.snapshot().pending_history_count == 0
     }));
 
-    h.server.reject_history_422.store(true, Ordering::SeqCst);
+    h.server.reject_history.store(true, Ordering::SeqCst);
     std::thread::sleep(Duration::from_millis(25));
     h.audio.emit(AudioEvent::TrackEnded {
         track_id: Id::from(102),
@@ -962,6 +379,293 @@ fn flush_history_ignores_backoff_and_drops_422_poison_batch() -> Result<(), Core
     }));
 
     h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+fn wait_event(
+    events: &claveso_core::EventSubscription,
+    mut pred: impl FnMut(&Event) -> bool,
+) -> Option<Event> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if let Some(event) = events.recv_timeout(Duration::from_millis(50))
+            && pred(&event)
+        {
+            return Some(event);
+        }
+    }
+    None
+}
+
+fn sent(h: &TestHarness) -> Vec<SessionCommand> {
+    h.server
+        .connect_commands
+        .lock()
+        .map_or_else(|_| Vec::new(), |g| g.clone())
+}
+
+#[test]
+fn relative_commands_compound_back_to_back() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-relative-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+
+    for _ in 0..3 {
+        let _ = h.core.dispatch(Command::AdjustVolume { delta: 5 });
+    }
+    let _ = h.core.dispatch(Command::AdjustVolume { delta: 30 });
+    let _ = h.core.dispatch(Command::ToggleShuffle);
+    let _ = h.core.dispatch(Command::ToggleShuffle);
+    for _ in 0..3 {
+        let _ = h.core.dispatch(Command::CycleRepeat);
+    }
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.server.received(&SessionCommand::SetRepeat {
+            repeat: Repeat::Off,
+        })
+    }));
+    let volumes: Vec<u8> = sent(&h)
+        .into_iter()
+        .filter_map(|c| match c {
+            SessionCommand::SetVolume { volume } => Some(volume),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(volumes, vec![85, 90, 95, 100]);
+    let toggles: Vec<SessionCommand> = sent(&h)
+        .into_iter()
+        .filter(|c| {
+            matches!(
+                c,
+                SessionCommand::SetShuffle { .. } | SessionCommand::SetRepeat { .. }
+            )
+        })
+        .collect();
+    assert_eq!(
+        toggles,
+        vec![
+            SessionCommand::SetShuffle { enabled: true },
+            SessionCommand::SetShuffle { enabled: false },
+            SessionCommand::SetRepeat {
+                repeat: Repeat::All
+            },
+            SessionCommand::SetRepeat {
+                repeat: Repeat::One
+            },
+            SessionCommand::SetRepeat {
+                repeat: Repeat::Off
+            },
+        ]
+    );
+
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 0,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.audio.loaded_tracks() == vec![Id::from(101)]
+    }));
+    let _ = h.core.dispatch(Command::SeekBy { delta_ms: 10_000 });
+    let _ = h.core.dispatch(Command::SeekBy { delta_ms: 10_000 });
+    assert!(wait_until(Duration::from_secs(3), || {
+        sent(&h)
+            .iter()
+            .filter(|c| matches!(c, SessionCommand::Seek { .. }))
+            .count()
+            == 2
+    }));
+    let last_seek = sent(&h).into_iter().rev().find_map(|c| match c {
+        SessionCommand::Seek { position_ms } => Some(position_ms),
+        _ => None,
+    });
+    assert!(last_seek.is_some_and(|ms| (20_000..21_000).contains(&ms)));
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+fn playlist_fixtures() -> Fixtures {
+    let base = fixtures();
+    let tracks = base.album_details[0].tracks.clone();
+    let mut favorites = playlist(300, "Favorites", &tracks);
+    favorites.entries.insert(
+        1,
+        claveso_core::protocol::PlaylistEntry {
+            position: 1,
+            track_id: Id::from(999),
+            track: None,
+        },
+    );
+    for (position, entry) in favorites.entries.iter_mut().enumerate() {
+        entry.position = position;
+    }
+    Fixtures {
+        playlists: vec![favorites],
+        ..base
+    }
+}
+
+type PlaylistHarness = (
+    claveso_core::CoreHandle,
+    claveso_core::EventSubscription,
+    Arc<FakeServer>,
+    std::path::PathBuf,
+);
+
+fn signed_in_playlist_core() -> Result<PlaylistHarness, CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-playlist-{}", Uuid::new_v4()));
+    let server = FakeServer::new(playlist_fixtures());
+    let config =
+        CoreConfig::builder(ClientFlavor::Tui, root.join("data"), root.join("cache")).build()?;
+    let adapters = PlatformAdapters::builder()
+        .audio(Arc::new(FakeAudioBackend::default()))
+        .secrets(Arc::new(InMemorySecretStore::default()))
+        .gateway_factory(server.factory())
+        .build();
+    let core = Core::start(config, adapters)?;
+    let events = core.subscribe();
+    let _ = core.dispatch(Command::SignIn {
+        profile_id: ProfileId::new("home")?,
+        label: "Home".to_owned(),
+        base_url: "https://music.example.com".to_owned(),
+        username: "alice".to_owned(),
+        password: SecretString::new("password123"),
+        device_name: None,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        core.snapshot().connect.status == ConnectStatus::Connected
+    }));
+    Ok((core, events, server, root))
+}
+
+#[test]
+fn playlist_edits_track_revisions_in_core_and_recover_from_conflicts() -> Result<(), CoreError> {
+    let (core, events, server, root) = signed_in_playlist_core()?;
+    let playlist_id = Id::from(300);
+
+    let add = core.dispatch(Command::AddToPlaylist {
+        id: playlist_id,
+        tracks: vec![Id::from(102)],
+    });
+    let updated = wait_event(
+        &events,
+        |e| matches!(e, Event::PlaylistUpdated { request_id, .. } if *request_id == add),
+    );
+    assert!(matches!(
+        updated,
+        Some(Event::PlaylistUpdated { detail, .. }) if detail.playlist.revision == 2
+    ));
+
+    server.bump_playlist_revision(playlist_id);
+    let rename = core.dispatch(Command::RenamePlaylist {
+        id: playlist_id,
+        name: "Stale".to_owned(),
+    });
+    let reloaded = wait_event(
+        &events,
+        |e| matches!(e, Event::PlaylistLoaded { request_id, .. } if *request_id == rename),
+    );
+    assert!(matches!(
+        reloaded,
+        Some(Event::PlaylistLoaded { detail, .. }) if detail.playlist.revision == 3
+    ));
+    assert!(
+        wait_event(&events, |e| matches!(
+            e,
+            Event::Error { request_id: Some(id), error: CoreError::Conflict } if *id == rename
+        ))
+        .is_some()
+    );
+
+    let retry = core.dispatch(Command::RenamePlaylist {
+        id: playlist_id,
+        name: "Fresh".to_owned(),
+    });
+    assert!(
+        wait_event(&events, |e| matches!(
+            e,
+            Event::PlaylistUpdated { request_id, detail }
+                if *request_id == retry && detail.playlist.name == "Fresh"
+        ))
+        .is_some()
+    );
+
+    let _ = core.dispatch(Command::PlayPlaylist {
+        playlist_id,
+        start_index: 2,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        server.received(&SessionCommand::PlayQueue {
+            tracks: vec![Id::from(101), Id::from(102), Id::from(102)],
+            start_index: 1,
+        })
+    }));
+
+    let unavailable = core.dispatch(Command::PlayPlaylist {
+        playlist_id,
+        start_index: 1,
+    });
+    assert!(
+        wait_event(&events, |e| matches!(
+            e,
+            Event::Error { request_id: Some(id), error: CoreError::NotFound(_) } if *id == unavailable
+        ))
+        .is_some()
+    );
+
+    core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn positional_edits_conflict_when_the_shown_entries_are_stale() -> Result<(), CoreError> {
+    let (core, events, server, root) = signed_in_playlist_core()?;
+    let playlist_id = Id::from(300);
+
+    let unseen = core.dispatch(Command::RemoveFromPlaylist {
+        id: playlist_id,
+        position: 0,
+    });
+    assert!(
+        wait_event(&events, |e| matches!(
+            e,
+            Event::Error { request_id: Some(id), error: CoreError::Conflict } if *id == unseen
+        ))
+        .is_some(),
+        "a positional edit on a playlist the frontend never loaded must not guess the revision"
+    );
+
+    server.bump_playlist_revision(playlist_id);
+    let _ = core.dispatch(Command::PlayPlaylist {
+        playlist_id,
+        start_index: 0,
+    });
+    let stale_remove = core.dispatch(Command::RemoveFromPlaylist {
+        id: playlist_id,
+        position: 0,
+    });
+    assert!(
+        wait_event(&events, |e| matches!(
+            e,
+            Event::Error { request_id: Some(id), error: CoreError::Conflict } if *id == stale_remove
+        ))
+        .is_some()
+    );
+    let fresh_remove = core.dispatch(Command::RemoveFromPlaylist {
+        id: playlist_id,
+        position: 0,
+    });
+    assert!(
+        wait_event(&events, |e| matches!(
+            e,
+            Event::PlaylistUpdated { request_id, .. } if *request_id == fresh_remove
+        ))
+        .is_some()
+    );
+
+    core.shutdown();
     let _ = fs::remove_dir_all(&root);
     Ok(())
 }
