@@ -1,11 +1,11 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use claveso_sdk::protocol::{
-    HistoryKind, Id, Playback, PlaylistDetail, Repeat, ServerInfo, SessionCommand, SessionState,
-    Track, limits::MAX_HISTORY_BATCH,
+    HistoryKind, HistoryReceipt, Id, Lyrics, Playback, PlaylistDetail, Repeat, ServerInfo,
+    SessionCommand, SessionState, Track, limits::MAX_HISTORY_BATCH,
 };
 use claveso_sdk::{ConnectState, ConnectStatus as SdkConnectStatus};
 use tokio::sync::{mpsc, watch};
@@ -26,11 +26,26 @@ use crate::ports::{
     MediaPlaybackState, PlatformAdapters, SecretKey, SecretStore, ServerGateway,
 };
 use crate::snapshot::{AuthState, ConnectSnapshot, ConnectStatus, LocalPosition};
-use crate::storage::LocalStore;
+use crate::storage::{LocalStore, PendingHistoryRow};
 use crate::{Command, CoreError, Event, RequestId};
 
 const HISTORY_FLUSH_INTERVAL: Duration = Duration::from_secs(30);
 const INTERNAL_CHANNEL_CAPACITY: usize = 64;
+
+type Apply = Box<dyn FnOnce(&mut CoreActor) + Send>;
+
+enum Reply {
+    Apply(Apply),
+    Play {
+        request_id: RequestId,
+        result: Result<(Vec<Track>, usize), CoreError>,
+    },
+}
+
+struct QueryDone {
+    epoch: u64,
+    reply: Reply,
+}
 
 pub(crate) struct CoreActor {
     config: CoreConfig,
@@ -50,9 +65,25 @@ pub(crate) struct CoreActor {
     server_info: Option<ServerInfo>,
     active_playback: Option<ActivePlayback>,
     prefetched_track: Option<Id>,
-    playlist_revisions: HashMap<Id, i64>,
+    gateway_epoch: u64,
+    query_tx: mpsc::UnboundedSender<QueryDone>,
+    playlist_tx: Option<mpsc::UnboundedSender<(RequestId, Command)>>,
+    latest_play: Option<RequestId>,
+    history_flushing: bool,
+    history_force_pending: bool,
     last_reported_ms: u64,
     listen_tracker: ListenTracker,
+}
+
+struct Inbox {
+    cmd: mpsc::Receiver<Envelope>,
+    shutdown: watch::Receiver<bool>,
+    connect: mpsc::Receiver<ConnectState>,
+    audio: mpsc::UnboundedReceiver<AudioEvent>,
+    position: watch::Receiver<Option<(Id, u64)>>,
+    media: mpsc::UnboundedReceiver<MediaCommand>,
+    tracks: mpsc::Receiver<Vec<Track>>,
+    queries: mpsc::UnboundedReceiver<QueryDone>,
 }
 
 impl CoreActor {
@@ -65,20 +96,32 @@ impl CoreActor {
         cmd_rx: mpsc::Receiver<Envelope>,
         shutdown_rx: watch::Receiver<bool>,
     ) {
-        let (audio_tx, audio_rx) = mpsc::channel(INTERNAL_CHANNEL_CAPACITY);
-        adapters.audio.set_event_sink(Arc::new(move |event| {
-            let _ = audio_tx.try_send(event);
-        }));
+        let (audio_tx, audio_rx) = mpsc::unbounded_channel();
+        let (position_tx, position_rx) = watch::channel(None);
+        adapters
+            .audio
+            .set_event_sink(Arc::new(move |event| match event {
+                AudioEvent::Position {
+                    track_id,
+                    position_ms,
+                } => {
+                    position_tx.send_replace(Some((track_id, position_ms)));
+                }
+                other => {
+                    let _ = audio_tx.send(other);
+                }
+            }));
 
-        let (media_tx, media_rx) = mpsc::channel(INTERNAL_CHANNEL_CAPACITY);
+        let (media_tx, media_rx) = mpsc::unbounded_channel();
         adapters
             .media_controls
             .set_command_sink(Arc::new(move |cmd| {
-                let _ = media_tx.try_send(cmd);
+                let _ = media_tx.send(cmd);
             }));
 
         let (connect_tx, connect_rx) = mpsc::channel(INTERNAL_CHANNEL_CAPACITY);
         let (tracks_tx, tracks_rx) = mpsc::channel(INTERNAL_CHANNEL_CAPACITY);
+        let (query_tx, query_rx) = mpsc::unbounded_channel();
         let actor = Self {
             config,
             shared,
@@ -97,30 +140,29 @@ impl CoreActor {
             server_info: None,
             active_playback: None,
             prefetched_track: None,
-            playlist_revisions: HashMap::new(),
+            gateway_epoch: 0,
+            query_tx,
+            playlist_tx: None,
+            latest_play: None,
+            history_flushing: false,
+            history_force_pending: false,
             last_reported_ms: 0,
             listen_tracker: ListenTracker::default(),
         };
 
-        runtime.spawn(actor.run(
-            cmd_rx,
-            shutdown_rx,
-            connect_rx,
-            audio_rx,
-            media_rx,
-            tracks_rx,
-        ));
+        runtime.spawn(actor.run(Inbox {
+            cmd: cmd_rx,
+            shutdown: shutdown_rx,
+            connect: connect_rx,
+            audio: audio_rx,
+            position: position_rx,
+            media: media_rx,
+            tracks: tracks_rx,
+            queries: query_rx,
+        }));
     }
 
-    async fn run(
-        mut self,
-        mut cmd_rx: mpsc::Receiver<Envelope>,
-        mut shutdown_rx: watch::Receiver<bool>,
-        mut connect_rx: mpsc::Receiver<ConnectState>,
-        mut audio_rx: mpsc::Receiver<AudioEvent>,
-        mut media_rx: mpsc::Receiver<MediaCommand>,
-        mut tracks_rx: mpsc::Receiver<Vec<Track>>,
-    ) {
+    async fn run(mut self, mut inbox: Inbox) {
         self.restore_initial_profiles().await;
         let mut history_tick = tokio::time::interval(HISTORY_FLUSH_INTERVAL);
         history_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -129,36 +171,110 @@ impl CoreActor {
         loop {
             tokio::select! {
                 biased;
-                changed = shutdown_rx.changed() => {
-                    if changed.is_err() || *shutdown_rx.borrow() {
+                changed = inbox.shutdown.changed() => {
+                    if changed.is_err() || *inbox.shutdown.borrow() {
                         break;
                     }
                 }
-                envelope = cmd_rx.recv() => {
+                envelope = inbox.cmd.recv() => {
                     let Some(Envelope { request_id, command }) = envelope else {
                         break;
                     };
                     debug!(?request_id, ?command, "dispatching command");
                     self.handle_command(request_id, command).await;
                 }
-                Some(connect_state) = connect_rx.recv() => {
+                Some(connect_state) = inbox.connect.recv() => {
                     self.on_connect_state(connect_state).await;
                 }
-                Some(audio_event) = audio_rx.recv() => {
+                Some(audio_event) = inbox.audio.recv() => {
                     self.on_audio_event(audio_event).await;
                 }
-                Some(media_cmd) = media_rx.recv() => {
+                Some(media_cmd) = inbox.media.recv() => {
                     self.on_media_command(media_cmd).await;
                 }
-                Some(tracks) = tracks_rx.recv() => {
+                Some(done) = inbox.queries.recv() => {
+                    self.on_query_done(done).await;
+                }
+                Ok(()) = inbox.position.changed() => {
+                    let latest = *inbox.position.borrow_and_update();
+                    if let Some((track_id, position_ms)) = latest {
+                        self.on_audio_event(AudioEvent::Position { track_id, position_ms }).await;
+                    }
+                }
+                Some(tracks) = inbox.tracks.recv() => {
                     self.cache_tracks(&tracks);
                 }
                 _ = history_tick.tick() => {
-                    self.flush_history(false).await;
+                    self.flush_history(false);
                 }
             }
         }
         self.teardown();
+    }
+
+    async fn on_query_done(&mut self, done: QueryDone) {
+        if done.epoch != self.gateway_epoch {
+            debug!("dropping reply from a previous sign-in");
+            return;
+        }
+        match done.reply {
+            Reply::Apply(apply) => apply(self),
+            Reply::Play { request_id, .. } if self.latest_play != Some(request_id) => {
+                debug!(?request_id, "dropping play superseded by a newer one");
+            }
+            Reply::Play { request_id, result } => match result {
+                Ok((tracks, start_index)) => {
+                    self.cache_tracks(&tracks);
+                    let tracks = tracks.iter().map(|t| t.id).collect();
+                    self.send_connect(
+                        Some(request_id),
+                        SessionCommand::PlayQueue {
+                            tracks,
+                            start_index,
+                        },
+                    )
+                    .await;
+                }
+                Err(err) => self.emit_error(Some(request_id), err),
+            },
+        }
+    }
+
+    fn spawn_reply(&self, reply: impl Future<Output = Reply> + Send + 'static) {
+        let tx = self.query_tx.clone();
+        let epoch = self.gateway_epoch;
+        tokio::spawn(async move {
+            let reply = reply.await;
+            let _ = tx.send(QueryDone { epoch, reply });
+        });
+    }
+
+    fn spawn_query<T: Send + 'static>(
+        &self,
+        request_id: RequestId,
+        query: impl Future<Output = Result<T, CoreError>> + Send + 'static,
+        on_ok: impl FnOnce(&mut Self, T) + Send + 'static,
+    ) {
+        self.spawn_reply(async move { Reply::Apply(reply(request_id, query.await, on_ok)) });
+    }
+
+    fn set_gateway(
+        &mut self,
+        gateway: Option<Arc<dyn ServerGateway>>,
+    ) -> Option<Arc<dyn ServerGateway>> {
+        self.gateway_epoch += 1;
+        self.history_flushing = false;
+        self.history_force_pending = false;
+        self.playlist_tx = gateway.as_ref().map(|gateway| {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let lane = PlaylistLane {
+                gateway: Arc::clone(gateway),
+                revisions: HashMap::new(),
+            };
+            tokio::spawn(lane.run(rx, self.query_tx.clone(), self.gateway_epoch));
+            tx
+        });
+        std::mem::replace(&mut self.active_gateway, gateway)
     }
 
     async fn restore_initial_profiles(&mut self) {
@@ -225,7 +341,7 @@ impl CoreActor {
             Command::SetReplayGain { mode, preamp_db } => {
                 self.handle_set_replay_gain(request_id, mode, preamp_db);
             }
-            Command::FlushHistory => self.flush_history(true).await,
+            Command::FlushHistory => self.flush_history(true),
             other => {
                 self.handle_authed_command(request_id, other).await;
             }
@@ -314,8 +430,7 @@ impl CoreActor {
         }
 
         self.active_profile = Some(profile);
-        self.active_gateway = Some(authed_gateway);
-        self.playlist_revisions.clear();
+        self.set_gateway(Some(authed_gateway));
         self.server_info = Some(server_info.clone());
 
         let (profiles, _) = self.store.list_profiles().unwrap_or_default();
@@ -337,7 +452,7 @@ impl CoreActor {
 
         self.shared.emit(&Event::SignedIn { request_id });
         self.handle_connect(Some(request_id)).await;
-        self.flush_history(false).await;
+        self.flush_history(false);
     }
 
     async fn activate_profile(&mut self, request_id: Option<RequestId>, profile_id: &ProfileId) {
@@ -401,8 +516,7 @@ impl CoreActor {
         };
 
         self.active_profile = Some(profile);
-        self.active_gateway = Some(gateway);
-        self.playlist_revisions.clear();
+        self.set_gateway(Some(gateway));
         self.server_info = Some(server_info.clone());
 
         self.shared.update_snapshot(|snapshot| {
@@ -415,12 +529,12 @@ impl CoreActor {
         });
 
         self.handle_connect(request_id).await;
-        self.flush_history(false).await;
+        self.flush_history(false);
     }
 
     async fn handle_sign_out(&mut self, request_id: RequestId) {
         self.disconnect_session();
-        if let Some(gateway) = self.active_gateway.take()
+        if let Some(gateway) = self.set_gateway(None)
             && let Err(err) = gateway.sign_out().await
         {
             warn!(%err, "server sign-out failed; clearing local token anyway");
@@ -432,7 +546,6 @@ impl CoreActor {
             }
         }
         self.server_info = None;
-        self.playlist_revisions.clear();
         self.reset_signed_out();
     }
 
@@ -559,6 +672,12 @@ impl CoreActor {
             return;
         };
 
+        if matches!(
+            command,
+            Command::PlayAlbum { .. } | Command::PlayPlaylist { .. } | Command::PlayQueue { .. }
+        ) {
+            self.latest_play = Some(request_id);
+        }
         if let Some(session_cmd) = self.to_session_command(&command) {
             self.send_connect(Some(request_id), session_cmd).await;
             return;
@@ -568,60 +687,23 @@ impl CoreActor {
             Command::PlayAlbum {
                 album_id,
                 start_index,
-            } => match gateway.album(album_id).await {
-                Ok(detail) => {
-                    self.cache_tracks(&detail.tracks);
-                    let tracks = detail.tracks.iter().map(|t| t.id).collect();
-                    self.send_connect(
-                        Some(request_id),
-                        SessionCommand::PlayQueue {
-                            tracks,
-                            start_index,
-                        },
-                    )
-                    .await;
-                }
-                Err(err) => self.emit_error(Some(request_id), err),
-            },
+            } => self.spawn_reply(async move {
+                let result = gateway
+                    .album(album_id)
+                    .await
+                    .map(|detail| (detail.tracks, start_index));
+                Reply::Play { request_id, result }
+            }),
             Command::PlayPlaylist {
                 playlist_id,
                 start_index,
-            } => match gateway.playlist(playlist_id).await {
-                Ok(detail) => {
-                    let playable = detail
-                        .entries
-                        .get(start_index)
-                        .is_some_and(|entry| entry.track.is_some());
-                    if !playable {
-                        self.emit_error(
-                            Some(request_id),
-                            CoreError::NotFound("playlist entry is unavailable".to_owned()),
-                        );
-                        return;
-                    }
-                    // Unavailable entries are skipped, so the queue index counts only playable ones.
-                    let start_index = detail.entries[..start_index]
-                        .iter()
-                        .filter(|entry| entry.track.is_some())
-                        .count();
-                    let tracks_meta: Vec<Track> = detail
-                        .entries
-                        .iter()
-                        .filter_map(|entry| entry.track.clone())
-                        .collect();
-                    self.cache_tracks(&tracks_meta);
-                    let tracks = tracks_meta.iter().map(|t| t.id).collect();
-                    self.send_connect(
-                        Some(request_id),
-                        SessionCommand::PlayQueue {
-                            tracks,
-                            start_index,
-                        },
-                    )
-                    .await;
-                }
-                Err(err) => self.emit_error(Some(request_id), err),
-            },
+            } => self.spawn_reply(async move {
+                let result = gateway
+                    .playlist(playlist_id)
+                    .await
+                    .and_then(|detail| playable_queue(&detail, start_index));
+                Reply::Play { request_id, result }
+            }),
             Command::LoadPlaylists { .. }
             | Command::LoadPlaylist { .. }
             | Command::CreatePlaylist { .. }
@@ -630,13 +712,11 @@ impl CoreActor {
             | Command::AddToPlaylist { .. }
             | Command::RemoveFromPlaylist { .. }
             | Command::MoveInPlaylist { .. } => {
-                self.handle_playlist_command(request_id, &gateway, command)
-                    .await;
+                if let Some(lane) = &self.playlist_tx {
+                    let _ = lane.send((request_id, command));
+                }
             }
-            other => {
-                self.handle_catalog_command(request_id, &gateway, other)
-                    .await;
-            }
+            other => self.handle_catalog_command(request_id, gateway, other),
         }
     }
 
@@ -721,189 +801,174 @@ impl CoreActor {
         }
     }
 
-    async fn handle_catalog_command(
+    fn handle_catalog_command(
         &mut self,
         request_id: RequestId,
-        gateway: &Arc<dyn ServerGateway>,
+        gateway: Arc<dyn ServerGateway>,
         command: Command,
     ) {
         match command {
-            Command::LoadArtists { query } => match gateway.artists(&query).await {
-                Ok(page) => self.shared.emit(&Event::ArtistsLoaded { request_id, page }),
-                Err(err) => self.emit_error(Some(request_id), err),
-            },
-            Command::LoadArtist { id } => match gateway.artist(id).await {
-                Ok(detail) => {
-                    self.store_cached("artist", &id.to_string(), &detail);
-                    self.shared.emit(&Event::ArtistLoaded {
+            Command::LoadArtists { query } => self.spawn_query(
+                request_id,
+                async move { gateway.artists(&query).await },
+                move |actor, page| {
+                    actor
+                        .shared
+                        .emit(&Event::ArtistsLoaded { request_id, page });
+                },
+            ),
+            Command::LoadArtist { id } => self.spawn_query(
+                request_id,
+                async move { gateway.artist(id).await },
+                move |actor, detail| {
+                    actor.store_cached("artist", &id.to_string(), &detail);
+                    actor.shared.emit(&Event::ArtistLoaded {
                         request_id,
                         detail: Box::new(detail),
                     });
-                }
-                Err(err) => self.emit_error(Some(request_id), err),
-            },
-            Command::LoadAlbums { query } => match gateway.albums(&query).await {
-                Ok(page) => self.shared.emit(&Event::AlbumsLoaded { request_id, page }),
-                Err(err) => self.emit_error(Some(request_id), err),
-            },
-            Command::LoadAlbum { id } => match gateway.album(id).await {
-                Ok(detail) => {
-                    self.cache_tracks(&detail.tracks);
-                    self.store_cached("album", &id.to_string(), &detail);
-                    self.shared.emit(&Event::AlbumLoaded {
+                },
+            ),
+            Command::LoadAlbums { query } => self.spawn_query(
+                request_id,
+                async move { gateway.albums(&query).await },
+                move |actor, page| actor.shared.emit(&Event::AlbumsLoaded { request_id, page }),
+            ),
+            Command::LoadAlbum { id } => self.spawn_query(
+                request_id,
+                async move { gateway.album(id).await },
+                move |actor, detail| {
+                    actor.cache_tracks(&detail.tracks);
+                    actor.store_cached("album", &id.to_string(), &detail);
+                    actor.shared.emit(&Event::AlbumLoaded {
                         request_id,
                         detail: Box::new(detail),
                     });
-                }
-                Err(err) => self.emit_error(Some(request_id), err),
-            },
-            Command::LoadTrack { id } => match gateway.track(id).await {
-                Ok(track) => {
-                    self.cache_tracks(std::slice::from_ref(&track));
-                    self.shared.emit(&Event::TrackLoaded {
+                },
+            ),
+            Command::LoadTrack { id } => self.spawn_query(
+                request_id,
+                async move { gateway.track(id).await },
+                move |actor, track| {
+                    actor.cache_tracks(std::slice::from_ref(&track));
+                    actor.shared.emit(&Event::TrackLoaded {
                         request_id,
                         track: Box::new(track),
                     });
-                }
-                Err(err) => self.emit_error(Some(request_id), err),
-            },
-            Command::Search { query } => {
-                let query_text = query.q.clone();
-                match gateway.search(&query).await {
-                    Ok(results) => {
-                        self.cache_tracks(&results.tracks);
-                        self.shared.emit(&Event::SearchCompleted {
-                            request_id,
-                            query: query_text,
-                            results: Box::new(results),
-                        });
-                    }
-                    Err(err) => self.emit_error(Some(request_id), err),
-                }
-            }
-            Command::LoadCover { album_id, size } => {
-                match self.resolve_cover(gateway, album_id, size).await {
-                    Ok(path) => self.shared.emit(&Event::CoverReady {
+                },
+            ),
+            Command::Search { query } => self.spawn_query(
+                request_id,
+                async move {
+                    let results = gateway.search(&query).await?;
+                    Ok((query.q, results))
+                },
+                move |actor, (query, results)| {
+                    actor.cache_tracks(&results.tracks);
+                    actor.shared.emit(&Event::SearchCompleted {
                         request_id,
-                        album_id,
-                        size,
-                        path,
-                    }),
-                    Err(err) => self.emit_error(Some(request_id), err),
-                }
+                        query,
+                        results: Box::new(results),
+                    });
+                },
+            ),
+            Command::LoadCover { album_id, size } => {
+                self.handle_load_cover(request_id, gateway, album_id, size);
             }
-            Command::LoadLyrics { track_id } => match gateway.lyrics(track_id).await {
-                Ok(lyrics) => {
-                    let is_current = self
-                        .shared
-                        .snapshot_arc()
-                        .now_playing
-                        .track
-                        .as_ref()
-                        .is_some_and(|t| t.id == track_id);
-                    if is_current {
-                        self.shared.update_snapshot(|snapshot| {
-                            snapshot.now_playing.lyrics.clone_from(&lyrics);
-                        });
-                    }
-                    self.shared.emit(&Event::LyricsLoaded {
+            Command::LoadLyrics { track_id } => self.spawn_query(
+                request_id,
+                async move { gateway.lyrics(track_id).await },
+                move |actor, lyrics| {
+                    actor.set_lyrics_if_current(track_id, lyrics.as_ref());
+                    actor.shared.emit(&Event::LyricsLoaded {
                         request_id,
                         track_id,
                         lyrics,
                     });
-                }
-                Err(err) => self.emit_error(Some(request_id), err),
-            },
-            Command::LoadHistory { query } => match gateway.history(&query).await {
-                Ok(page) => self.shared.emit(&Event::HistoryLoaded { request_id, page }),
-                Err(err) => self.emit_error(Some(request_id), err),
-            },
+                },
+            ),
+            Command::LoadHistory { query } => self.spawn_query(
+                request_id,
+                async move { gateway.history(&query).await },
+                move |actor, page| {
+                    actor
+                        .shared
+                        .emit(&Event::HistoryLoaded { request_id, page });
+                },
+            ),
             _ => {}
         }
     }
 
-    async fn handle_playlist_command(
-        &mut self,
+    fn handle_load_cover(
+        &self,
         request_id: RequestId,
-        gateway: &Arc<dyn ServerGateway>,
-        command: Command,
+        gateway: Arc<dyn ServerGateway>,
+        album_id: Id,
+        size: Option<u32>,
     ) {
-        let command_playlist_id = match &command {
-            Command::RenamePlaylist { id, .. }
-            | Command::AddToPlaylist { id, .. }
-            | Command::RemoveFromPlaylist { id, .. }
-            | Command::MoveInPlaylist { id, .. } => Some(*id),
-            _ => None,
+        let Some(profile) = &self.active_profile else {
+            self.emit_error(Some(request_id), CoreError::AuthRequired);
+            return;
         };
-        let result = match command {
-            Command::LoadPlaylists { query } => match gateway.playlists(&query).await {
-                Ok(page) => {
-                    self.shared
-                        .emit(&Event::PlaylistsLoaded { request_id, page });
-                    return;
-                }
-                Err(err) => Err(err),
-            },
-            Command::LoadPlaylist { id } => match gateway.playlist(id).await {
-                Ok(detail) => {
-                    self.emit_playlist_loaded(request_id, detail);
-                    return;
-                }
-                Err(err) => Err(err),
-            },
-            Command::CreatePlaylist { name, tracks } => {
-                gateway.create_playlist(&name, &tracks).await
-            }
-            Command::DeletePlaylist { id } => match gateway.delete_playlist(id).await {
-                Ok(()) => {
-                    self.playlist_revisions.remove(&id);
-                    self.shared.emit(&Event::PlaylistDeleted { request_id, id });
-                    return;
-                }
-                Err(err) => Err(err),
-            },
-            Command::RenamePlaylist { id, name } => {
-                self.edit_playlist(gateway, id, PlaylistEdit::Rename(name))
-                    .await
-            }
-            Command::AddToPlaylist { id, tracks } => {
-                self.edit_playlist(gateway, id, PlaylistEdit::Add(tracks))
-                    .await
-            }
-            Command::RemoveFromPlaylist { id, position } => {
-                self.edit_playlist(gateway, id, PlaylistEdit::Remove(position))
-                    .await
-            }
-            Command::MoveInPlaylist { id, from, to } => {
-                self.edit_playlist(gateway, id, PlaylistEdit::Move { from, to })
-                    .await
-            }
-            _ => return,
-        };
-        match result {
-            Ok(detail) => {
-                self.playlist_revisions
-                    .insert(detail.playlist.id, detail.playlist.revision);
-                self.shared.emit(&Event::PlaylistUpdated {
-                    request_id,
-                    detail: Box::new(detail),
-                });
-            }
-            Err(CoreError::Conflict) => {
-                if let Some(id) = command_playlist_id
-                    && let Ok(detail) = gateway.playlist(id).await
-                {
-                    self.emit_playlist_loaded(request_id, detail);
-                }
-                self.emit_error(Some(request_id), CoreError::Conflict);
-            }
+        match self
+            .store
+            .get_cover(&profile.id, album_id, size, now_unix_ms())
+        {
+            Ok(Some(path)) => self.shared.emit(&Event::CoverReady {
+                request_id,
+                album_id,
+                size,
+                path,
+            }),
             Err(err) => self.emit_error(Some(request_id), err),
+            Ok(None) => self.spawn_query(
+                request_id,
+                async move { gateway.album_cover(album_id, size).await },
+                move |actor, payload| {
+                    let stored = actor
+                        .active_profile
+                        .as_ref()
+                        .ok_or(CoreError::AuthRequired)
+                        .and_then(|profile| {
+                            actor.store.put_cover(
+                                &profile.id,
+                                album_id,
+                                size,
+                                &payload.content_type,
+                                &payload.bytes,
+                                now_unix_ms(),
+                            )
+                        });
+                    match stored {
+                        Ok(path) => actor.shared.emit(&Event::CoverReady {
+                            request_id,
+                            album_id,
+                            size,
+                            path,
+                        }),
+                        Err(err) => actor.emit_error(Some(request_id), err),
+                    }
+                },
+            ),
+        }
+    }
+
+    fn set_lyrics_if_current(&self, track_id: Id, lyrics: Option<&Lyrics>) {
+        let is_current = self
+            .shared
+            .snapshot_arc()
+            .now_playing
+            .track
+            .as_ref()
+            .is_some_and(|t| t.id == track_id);
+        if is_current {
+            self.shared.update_snapshot(|snapshot| {
+                snapshot.now_playing.lyrics = lyrics.cloned();
+            });
         }
     }
 
     fn emit_playlist_loaded(&mut self, request_id: RequestId, detail: PlaylistDetail) {
-        self.playlist_revisions
-            .insert(detail.playlist.id, detail.playlist.revision);
         let tracks: Vec<Track> = detail
             .entries
             .iter()
@@ -914,34 +979,6 @@ impl CoreActor {
             request_id,
             detail: Box::new(detail),
         });
-    }
-
-    // Only revisions whose entries reached the frontend are kept, so positional edits match what the user saw.
-    async fn edit_playlist(
-        &self,
-        gateway: &Arc<dyn ServerGateway>,
-        id: Id,
-        edit: PlaylistEdit,
-    ) -> Result<PlaylistDetail, CoreError> {
-        let revision = match (self.playlist_revisions.get(&id), &edit) {
-            (Some(&revision), _) => revision,
-            (None, PlaylistEdit::Rename(_) | PlaylistEdit::Add(_)) => {
-                gateway.playlist(id).await?.playlist.revision
-            }
-            (None, PlaylistEdit::Remove(_) | PlaylistEdit::Move { .. }) => {
-                return Err(CoreError::Conflict);
-            }
-        };
-        match edit {
-            PlaylistEdit::Rename(name) => gateway.rename_playlist(id, revision, &name).await,
-            PlaylistEdit::Add(tracks) => gateway.add_to_playlist(id, revision, &tracks).await,
-            PlaylistEdit::Remove(position) => {
-                gateway.remove_from_playlist(id, revision, position).await
-            }
-            PlaylistEdit::Move { from, to } => {
-                gateway.move_in_playlist(id, revision, from, to).await
-            }
-        }
     }
 
     async fn on_connect_state(&mut self, state: ConnectState) {
@@ -975,7 +1012,7 @@ impl CoreActor {
         self.resolve_priority_tracks(&state.session, current_track_id)
             .await;
         if let Some(track_id) = current_track_id {
-            self.sync_now_playing(track_id).await;
+            self.sync_now_playing(track_id);
         } else {
             self.shared.update_snapshot(|snapshot| {
                 snapshot.now_playing.track = None;
@@ -1141,7 +1178,7 @@ impl CoreActor {
         if !is_seek_reload
             && let Some(prior) = self.listen_tracker.start_track(track_id, now, !paused)
         {
-            self.record_completed_history(prior).await;
+            self.record_completed_history(&prior);
         } else if is_seek_reload {
             if paused {
                 self.listen_tracker.mark_paused(now);
@@ -1284,7 +1321,7 @@ impl CoreActor {
                     return;
                 }
                 if let Some(entry) = self.listen_tracker.finish(HistoryKind::Play, now_unix_ms()) {
-                    self.record_completed_history(entry).await;
+                    self.record_completed_history(&entry);
                 }
                 self.send_connect(
                     None,
@@ -1342,23 +1379,28 @@ impl CoreActor {
         self.emit_error(None, err);
     }
 
-    async fn record_completed_history(&mut self, entry: claveso_sdk::protocol::NewHistoryEntry) {
+    fn record_completed_history(&mut self, entry: &claveso_sdk::protocol::NewHistoryEntry) {
         let Some(profile_id) = self.active_profile.as_ref().map(|p| p.id.clone()) else {
             return;
         };
-        if let Err(err) = self.store.enqueue_history(&profile_id, &entry) {
+        if let Err(err) = self.store.enqueue_history(&profile_id, entry) {
             warn!(%err, "failed to persist history entry");
             return;
         }
         self.refresh_pending_history_count(&profile_id);
-        self.flush_history(false).await;
+        self.flush_history(false);
     }
 
-    async fn flush_history(&mut self, force: bool) {
+    fn flush_history(&mut self, force: bool) {
+        if self.history_flushing {
+            self.history_force_pending |= force;
+            return;
+        }
         let (Some(profile), Some(gateway)) = (&self.active_profile, &self.active_gateway) else {
             return;
         };
         let profile_id = profile.id.clone();
+        let gateway = Arc::clone(gateway);
         let now = now_unix_ms();
         let batch =
             match self
@@ -1369,8 +1411,25 @@ impl CoreActor {
                 _ => return,
             };
 
+        self.history_flushing = true;
         let entries: Vec<_> = batch.iter().map(|row| row.entry.clone()).collect();
-        match gateway.record_history(&entries).await {
+        self.spawn_reply(async move {
+            let result = gateway.record_history(&entries).await;
+            Reply::Apply(Box::new(move |actor: &mut Self| {
+                actor.finish_history_flush(&profile_id, batch, result, now);
+            }))
+        });
+    }
+
+    fn finish_history_flush(
+        &mut self,
+        profile_id: &ProfileId,
+        batch: Vec<PendingHistoryRow>,
+        result: Result<HistoryReceipt, CoreError>,
+        now: i64,
+    ) {
+        self.history_flushing = false;
+        match result {
             Ok(_) => {
                 let ids: Vec<String> = batch.into_iter().map(|r| r.entry.client_id).collect();
                 let _ = self.store.delete_history(&ids);
@@ -1385,7 +1444,10 @@ impl CoreActor {
                 let _ = self.store.record_history_failure(&batch, now);
             }
         }
-        self.refresh_pending_history_count(&profile_id);
+        self.refresh_pending_history_count(profile_id);
+        if std::mem::take(&mut self.history_force_pending) {
+            self.flush_history(true);
+        }
     }
 
     fn refresh_pending_history_count(&self, profile_id: &ProfileId) {
@@ -1479,7 +1541,7 @@ impl CoreActor {
         }));
     }
 
-    async fn sync_now_playing(&mut self, track_id: Id) {
+    fn sync_now_playing(&self, track_id: Id) {
         let snapshot = self.shared.snapshot_arc();
         let already_loaded = snapshot
             .now_playing
@@ -1490,19 +1552,21 @@ impl CoreActor {
         if already_loaded && track.is_some() {
             return;
         }
-        let lyrics = if let Some(gateway) = &self.active_gateway {
-            if track.as_ref().is_some_and(|t| t.has_lyrics) {
-                gateway.lyrics(track_id).await.ok().flatten()
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let has_lyrics = track.as_ref().is_some_and(|t| t.has_lyrics);
         self.shared.update_snapshot(|snap| {
             snap.now_playing.track = track;
-            snap.now_playing.lyrics = lyrics;
+            snap.now_playing.lyrics = None;
         });
+        if let Some(gateway) = self.active_gateway.clone().filter(|_| has_lyrics) {
+            self.spawn_reply(async move {
+                let lyrics = gateway.lyrics(track_id).await;
+                Reply::Apply(Box::new(move |actor: &mut Self| {
+                    if let Ok(lyrics) = lyrics {
+                        actor.set_lyrics_if_current(track_id, lyrics.as_ref());
+                    }
+                }))
+            });
+        }
     }
 
     fn sync_media_controls(&self) {
@@ -1541,30 +1605,6 @@ impl CoreActor {
             }
         };
         let _ = self.media_controls.set_playback(playback_state);
-    }
-
-    async fn resolve_cover(
-        &self,
-        gateway: &Arc<dyn ServerGateway>,
-        album_id: Id,
-        size: Option<u32>,
-    ) -> Result<PathBuf, CoreError> {
-        let Some(profile) = &self.active_profile else {
-            return Err(CoreError::AuthRequired);
-        };
-        let now = now_unix_ms();
-        if let Some(path) = self.store.get_cover(&profile.id, album_id, size, now)? {
-            return Ok(path);
-        }
-        let payload = gateway.album_cover(album_id, size).await?;
-        self.store.put_cover(
-            &profile.id,
-            album_id,
-            size,
-            &payload.content_type,
-            &payload.bytes,
-            now,
-        )
     }
 
     fn cache_tracks(&self, tracks: &[Track]) {
@@ -1631,6 +1671,179 @@ impl CoreActor {
 
     fn emit_error(&self, request_id: Option<RequestId>, error: CoreError) {
         self.shared.emit(&Event::Error { request_id, error });
+    }
+}
+
+fn reply<T: Send + 'static>(
+    request_id: RequestId,
+    result: Result<T, CoreError>,
+    on_ok: impl FnOnce(&mut CoreActor, T) + Send + 'static,
+) -> Apply {
+    Box::new(move |actor| match result {
+        Ok(value) => on_ok(actor, value),
+        Err(err) => actor.emit_error(Some(request_id), err),
+    })
+}
+
+fn playable_queue(
+    detail: &PlaylistDetail,
+    start_index: usize,
+) -> Result<(Vec<Track>, usize), CoreError> {
+    let playable = detail
+        .entries
+        .get(start_index)
+        .is_some_and(|entry| entry.track.is_some());
+    if !playable {
+        return Err(CoreError::NotFound(
+            "playlist entry is unavailable".to_owned(),
+        ));
+    }
+    let start = detail.entries[..start_index]
+        .iter()
+        .filter(|entry| entry.track.is_some())
+        .count();
+    let tracks = detail
+        .entries
+        .iter()
+        .filter_map(|entry| entry.track.clone())
+        .collect();
+    Ok((tracks, start))
+}
+
+struct PlaylistLane {
+    gateway: Arc<dyn ServerGateway>,
+    revisions: HashMap<Id, i64>,
+}
+
+impl PlaylistLane {
+    async fn run(
+        mut self,
+        mut rx: mpsc::UnboundedReceiver<(RequestId, Command)>,
+        tx: mpsc::UnboundedSender<QueryDone>,
+        epoch: u64,
+    ) {
+        while let Some((request_id, command)) = rx.recv().await {
+            let apply = self.handle(request_id, command).await;
+            if tx
+                .send(QueryDone {
+                    epoch,
+                    reply: Reply::Apply(apply),
+                })
+                .is_err()
+            {
+                return;
+            }
+        }
+    }
+
+    async fn handle(&mut self, request_id: RequestId, command: Command) -> Apply {
+        let edited_id = match &command {
+            Command::RenamePlaylist { id, .. }
+            | Command::AddToPlaylist { id, .. }
+            | Command::RemoveFromPlaylist { id, .. }
+            | Command::MoveInPlaylist { id, .. } => Some(*id),
+            _ => None,
+        };
+        let result = match command {
+            Command::LoadPlaylists { query } => {
+                return reply(
+                    request_id,
+                    self.gateway.playlists(&query).await,
+                    move |actor, page| {
+                        actor
+                            .shared
+                            .emit(&Event::PlaylistsLoaded { request_id, page });
+                    },
+                );
+            }
+            Command::LoadPlaylist { id } => {
+                let result = self.gateway.playlist(id).await;
+                if let Ok(detail) = &result {
+                    self.remember(detail);
+                }
+                return reply(request_id, result, move |actor, detail| {
+                    actor.emit_playlist_loaded(request_id, detail);
+                });
+            }
+            Command::DeletePlaylist { id } => {
+                let result = self.gateway.delete_playlist(id).await;
+                if result.is_ok() {
+                    self.revisions.remove(&id);
+                }
+                return reply(request_id, result, move |actor, ()| {
+                    actor
+                        .shared
+                        .emit(&Event::PlaylistDeleted { request_id, id });
+                });
+            }
+            Command::CreatePlaylist { name, tracks } => {
+                self.gateway.create_playlist(&name, &tracks).await
+            }
+            Command::RenamePlaylist { id, name } => self.edit(id, PlaylistEdit::Rename(name)).await,
+            Command::AddToPlaylist { id, tracks } => self.edit(id, PlaylistEdit::Add(tracks)).await,
+            Command::RemoveFromPlaylist { id, position } => {
+                self.edit(id, PlaylistEdit::Remove(position)).await
+            }
+            Command::MoveInPlaylist { id, from, to } => {
+                self.edit(id, PlaylistEdit::Move { from, to }).await
+            }
+            _ => return Box::new(|_| {}),
+        };
+        match result {
+            Ok(detail) => {
+                self.remember(&detail);
+                Box::new(move |actor| {
+                    actor.shared.emit(&Event::PlaylistUpdated {
+                        request_id,
+                        detail: Box::new(detail),
+                    });
+                })
+            }
+            Err(CoreError::Conflict) => {
+                let reloaded = match edited_id {
+                    Some(id) => self.gateway.playlist(id).await.ok(),
+                    None => None,
+                };
+                if let Some(detail) = &reloaded {
+                    self.remember(detail);
+                }
+                Box::new(move |actor| {
+                    if let Some(detail) = reloaded {
+                        actor.emit_playlist_loaded(request_id, detail);
+                    }
+                    actor.emit_error(Some(request_id), CoreError::Conflict);
+                })
+            }
+            Err(err) => Box::new(move |actor| actor.emit_error(Some(request_id), err)),
+        }
+    }
+
+    fn remember(&mut self, detail: &PlaylistDetail) {
+        self.revisions
+            .insert(detail.playlist.id, detail.playlist.revision);
+    }
+
+    async fn edit(&self, id: Id, edit: PlaylistEdit) -> Result<PlaylistDetail, CoreError> {
+        let gateway = &self.gateway;
+        let revision = match (self.revisions.get(&id), &edit) {
+            (Some(&revision), _) => revision,
+            (None, PlaylistEdit::Rename(_) | PlaylistEdit::Add(_)) => {
+                gateway.playlist(id).await?.playlist.revision
+            }
+            (None, PlaylistEdit::Remove(_) | PlaylistEdit::Move { .. }) => {
+                return Err(CoreError::Conflict);
+            }
+        };
+        match edit {
+            PlaylistEdit::Rename(name) => gateway.rename_playlist(id, revision, &name).await,
+            PlaylistEdit::Add(tracks) => gateway.add_to_playlist(id, revision, &tracks).await,
+            PlaylistEdit::Remove(position) => {
+                gateway.remove_from_playlist(id, revision, position).await
+            }
+            PlaylistEdit::Move { from, to } => {
+                gateway.move_in_playlist(id, revision, from, to).await
+            }
+        }
     }
 }
 

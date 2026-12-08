@@ -1,5 +1,6 @@
 //! Offline orchestration tests for `claveso-core`.
 
+use std::collections::HashMap;
 use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -383,6 +384,54 @@ fn flush_history_ignores_backoff_and_drops_422_poison_batch() -> Result<(), Core
     Ok(())
 }
 
+#[test]
+fn manual_flush_during_a_running_flush_still_runs() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-flush-race-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+    let recorded = || h.server.recorded_history.lock().map_or(0, |g| g.len());
+
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 0,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.audio.loaded_tracks() == vec![Id::from(101)]
+    }));
+
+    h.server.hold_history.store(true, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(25));
+    h.audio.emit(AudioEvent::TrackEnded {
+        track_id: Id::from(101),
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.audio.loaded_tracks() == vec![Id::from(101), Id::from(102)]
+    }));
+    std::thread::sleep(Duration::from_millis(25));
+    h.audio.emit(AudioEvent::TrackEnded {
+        track_id: Id::from(102),
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.core.snapshot().pending_history_count == 2
+    }));
+
+    let _ = h.core.dispatch(Command::FlushHistory);
+    let marker = AudioQuality::Transcode {
+        profile: "marker".to_owned(),
+    };
+    let _ = h.core.dispatch(Command::SetAudioQuality {
+        quality: marker.clone(),
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.core.snapshot().playback.audio_quality == marker
+    }));
+    h.server.release_history.add_permits(2);
+    assert!(wait_until(Duration::from_secs(3), || recorded() == 2));
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
 fn wait_event(
     events: &claveso_core::EventSubscription,
     mut pred: impl FnMut(&Event) -> bool,
@@ -435,6 +484,116 @@ fn snapshot_churn_never_drops_request_results_for_slow_subscribers() -> Result<(
         ))
         .is_some()
     );
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn stalled_catalog_query_never_blocks_playback_or_drops_track_end() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-stall-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+    let events = h.core.subscribe();
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 0,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.audio.loaded_tracks() == vec![Id::from(101)]
+    }));
+
+    h.server.hold_album.store(true, Ordering::SeqCst);
+    let stalled = h.core.dispatch(Command::LoadAlbum { id: Id::from(55) });
+    for step in 0..200 {
+        h.audio.emit(AudioEvent::Position {
+            track_id: Id::from(101),
+            position_ms: step * 200,
+        });
+    }
+    h.audio.emit(AudioEvent::TrackEnded {
+        track_id: Id::from(101),
+    });
+    let _ = h.core.dispatch(Command::Pause);
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.server.received(&SessionCommand::TrackEnded { index: 0 })
+            && h.server.received(&SessionCommand::Pause)
+    }));
+
+    h.server.release_album.add_permits(1);
+    assert!(
+        wait_event(&events, |e| matches!(
+            e,
+            Event::AlbumLoaded { request_id, .. } if *request_id == stalled
+        ))
+        .is_some()
+    );
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn slow_play_album_never_overrides_a_newer_play() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-play-race-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+
+    h.server.hold_album.store(true, Ordering::SeqCst);
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 0,
+    });
+    let _ = h.core.dispatch(Command::PlayQueue {
+        tracks: vec![Id::from(102)],
+        start_index: 0,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.audio.loaded_tracks() == vec![Id::from(102)]
+    }));
+    h.server.release_album.add_permits(1);
+    std::thread::sleep(Duration::from_millis(300));
+
+    let plays: Vec<SessionCommand> = sent(&h)
+        .into_iter()
+        .filter(|c| matches!(c, SessionCommand::PlayQueue { .. }))
+        .collect();
+    assert_eq!(
+        plays,
+        vec![SessionCommand::PlayQueue {
+            tracks: vec![Id::from(102)],
+            start_index: 0,
+        }]
+    );
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn query_results_from_a_previous_sign_in_are_dropped() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-stale-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+    let events = h.core.subscribe();
+
+    h.server.hold_album.store(true, Ordering::SeqCst);
+    let stale = h.core.dispatch(Command::LoadAlbum { id: Id::from(55) });
+    let _ = h.core.dispatch(Command::SignOut);
+    assert!(wait_until(Duration::from_secs(3), || {
+        matches!(h.core.snapshot().auth, AuthState::SignedOut)
+    }));
+    h.server.release_album.add_permits(1);
+
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < deadline {
+        if let Some(event) = events.recv_timeout(Duration::from_millis(20)) {
+            assert!(
+                !matches!(event, Event::AlbumLoaded { request_id, .. } if request_id == stale),
+                "stale album reply reached the frontend"
+            );
+        }
+    }
 
     h.core.shutdown();
     let _ = fs::remove_dir_all(&root);
@@ -580,6 +739,43 @@ fn signed_in_playlist_core() -> Result<PlaylistHarness, CoreError> {
         core.snapshot().connect.status == ConnectStatus::Connected
     }));
     Ok((core, events, server, root))
+}
+
+#[test]
+fn back_to_back_playlist_edits_both_apply() -> Result<(), CoreError> {
+    let (core, events, _server, root) = signed_in_playlist_core()?;
+    let playlist_id = Id::from(300);
+
+    let first = core.dispatch(Command::AddToPlaylist {
+        id: playlist_id,
+        tracks: vec![Id::from(101)],
+    });
+    let second = core.dispatch(Command::AddToPlaylist {
+        id: playlist_id,
+        tracks: vec![Id::from(102)],
+    });
+
+    let mut revisions = HashMap::new();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while revisions.len() < 2 && Instant::now() < deadline {
+        match events.recv_timeout(Duration::from_millis(50)) {
+            Some(Event::PlaylistUpdated { request_id, detail }) => {
+                revisions.insert(request_id, detail.playlist.revision);
+            }
+            Some(Event::Error { request_id, error }) => {
+                return Err(CoreError::Validation(format!(
+                    "edit {request_id:?} failed: {error}"
+                )));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(revisions.get(&first), Some(&2));
+    assert_eq!(revisions.get(&second), Some(&3));
+
+    core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
 }
 
 #[test]

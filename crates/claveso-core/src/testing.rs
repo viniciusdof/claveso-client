@@ -261,6 +261,14 @@ pub struct FakeServer {
     pub fail_history: AtomicBool,
     /// Makes `record_history` reject the batch as invalid.
     pub reject_history: AtomicBool,
+    /// Makes `album` block until `release_album` grants a permit.
+    pub hold_album: AtomicBool,
+    /// Permits for held `album` calls.
+    pub release_album: tokio::sync::Semaphore,
+    /// Makes `record_history` block until `release_history` grants a permit.
+    pub hold_history: AtomicBool,
+    /// Permits for held `record_history` calls.
+    pub release_history: tokio::sync::Semaphore,
 }
 
 impl FakeServer {
@@ -285,6 +293,10 @@ impl FakeServer {
             signed_out: AtomicBool::new(false),
             fail_history: AtomicBool::new(false),
             reject_history: AtomicBool::new(false),
+            hold_album: AtomicBool::new(false),
+            release_album: tokio::sync::Semaphore::new(0),
+            hold_history: AtomicBool::new(false),
+            release_history: tokio::sync::Semaphore::new(0),
         })
     }
 
@@ -485,6 +497,14 @@ impl ServerGateway for FakeGateway {
     }
 
     async fn album(&self, id: Id) -> Result<AlbumDetail, CoreError> {
+        if self.0.hold_album.load(Ordering::SeqCst) {
+            self.0
+                .release_album
+                .acquire()
+                .await
+                .map_err(|_| CoreError::Shutdown)?
+                .forget();
+        }
         self.0
             .fixtures
             .album_details
@@ -620,6 +640,14 @@ impl ServerGateway for FakeGateway {
         &self,
         entries: &[NewHistoryEntry],
     ) -> Result<HistoryReceipt, CoreError> {
+        if self.0.hold_history.load(Ordering::SeqCst) {
+            self.0
+                .release_history
+                .acquire()
+                .await
+                .map_err(|_| CoreError::Shutdown)?
+                .forget();
+        }
         if self.0.reject_history.load(Ordering::SeqCst) {
             return Err(CoreError::Validation("bad entry".to_owned()));
         }
