@@ -549,7 +549,7 @@ fn stop_cancels_and_drops_active_stream_reader() -> Result<(), CoreError> {
     });
     engine.load(AudioSource {
         track_id: Id::from(30),
-        content_type: Some("audio/wav".to_owned()),
+        content_type: Some("audio/ogg; codecs=opus".to_owned()),
         content_length: None,
         start_ms: 0,
         replay_gain: None,
@@ -579,6 +579,84 @@ impl AudioStreamReader for StalledReader {
         let _ = self.rx.recv_timeout(Duration::from_secs(10));
         Ok(None)
     }
+}
+
+struct StallAfterReader {
+    first: Option<Bytes>,
+    rx: std::sync::mpsc::Receiver<()>,
+}
+
+impl AudioStreamReader for StallAfterReader {
+    fn next_chunk(&mut self) -> Result<Option<Bytes>, CoreError> {
+        if let Some(first) = self.first.take() {
+            return Ok(Some(first));
+        }
+        let _ = self.rx.recv_timeout(Duration::from_secs(10));
+        Ok(None)
+    }
+}
+
+#[test]
+fn stop_during_a_stalled_packet_read_returns_promptly() -> Result<(), CoreError> {
+    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
+    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
+    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    engine.set_event_sink(Arc::new(move |ev| {
+        if let Ok(mut guard) = sink_events.lock() {
+            guard.push(ev);
+        }
+    }));
+
+    let mut ogg = build_ogg_opus_fixture();
+    let packet = [0xFC_u8, 0xFF, 0xFE];
+    for seq in 3..12 {
+        push_ogg_page(
+            &mut ogg,
+            0x00,
+            2_880 * u64::from(seq),
+            1,
+            seq,
+            &[&packet, &packet, &packet],
+        );
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    engine.load(AudioSource {
+        track_id: Id::from(41),
+        content_type: Some("audio/ogg; codecs=opus".to_owned()),
+        content_length: None,
+        start_ms: 0,
+        replay_gain: None,
+        reader: Box::new(StallAfterReader {
+            first: Some(Bytes::copy_from_slice(&ogg[..ogg.len() - 2])),
+            rx,
+        }),
+    })?;
+    let deadline = Instant::now() + Duration::from_millis(200);
+    while Instant::now() < deadline {
+        let _ = factory.pump_samples(1_024);
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!factory.total_rendered().is_empty(), "probe did not finish");
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = engine.stop();
+        drop(engine);
+        let _ = done_tx.send(());
+    });
+    let finished = done_rx.recv_timeout(Duration::from_millis(500)).is_ok();
+    let _ = tx.send(());
+
+    assert!(finished, "stop+drop hung on a stalled packet read");
+    let recorded = events.lock().map_or_default(|g| g.clone());
+    assert!(
+        !recorded
+            .iter()
+            .any(|ev| matches!(ev, AudioEvent::Error { .. })),
+        "intentional cancel must not emit AudioEvent::Error: {recorded:?}"
+    );
+    Ok(())
 }
 
 #[test]

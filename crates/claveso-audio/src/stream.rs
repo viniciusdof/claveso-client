@@ -261,7 +261,7 @@ impl Read for ProgressiveMediaSource {
             if state.cancelled {
                 self.shared.buffering.store(false, Ordering::Release);
                 return Err(io::Error::new(
-                    io::ErrorKind::Interrupted,
+                    io::ErrorKind::ConnectionAborted,
                     "audio stream cancelled",
                 ));
             }

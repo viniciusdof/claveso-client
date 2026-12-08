@@ -146,11 +146,6 @@ impl TrackDecoder {
                 {
                     return Ok(None);
                 }
-                Err(SymphoniaError::IoError(err))
-                    if err.kind() == std::io::ErrorKind::Interrupted =>
-                {
-                    return Ok(None);
-                }
                 Err(SymphoniaError::ResetRequired) => {
                     self.decoder.reset();
                     continue;
