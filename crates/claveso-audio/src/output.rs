@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use claveso_core::CoreError;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -41,18 +41,14 @@ pub(crate) fn volume_percent_to_linear(volume: u8) -> f32 {
 }
 
 pub(crate) struct GainAtomics {
-    volume_pct: AtomicU8,
-    replay_gain_bits: AtomicU32,
-    combined_bits: AtomicU32,
+    volume_bits: AtomicU32,
     user_paused: AtomicBool,
 }
 
 impl Default for GainAtomics {
     fn default() -> Self {
         Self {
-            volume_pct: AtomicU8::new(100),
-            replay_gain_bits: AtomicU32::new(1.0_f32.to_bits()),
-            combined_bits: AtomicU32::new(1.0_f32.to_bits()),
+            volume_bits: AtomicU32::new(1.0_f32.to_bits()),
             user_paused: AtomicBool::new(false),
         }
     }
@@ -68,31 +64,15 @@ impl GainAtomics {
     }
 
     pub(crate) fn set_volume(&self, volume: u8) {
-        self.volume_pct.store(volume.min(100), Ordering::Release);
-        self.recompute();
-    }
-
-    pub(crate) fn set_replay_gain(&self, gain: f32) {
-        let safe = if gain.is_finite() && gain >= 0.0 {
-            gain
-        } else {
-            1.0
-        };
-        self.replay_gain_bits
-            .store(safe.to_bits(), Ordering::Release);
-        self.recompute();
+        self.volume_bits.store(
+            volume_percent_to_linear(volume.min(100)).to_bits(),
+            Ordering::Release,
+        );
     }
 
     #[inline]
-    pub(crate) fn combined_linear(&self) -> f32 {
-        f32::from_bits(self.combined_bits.load(Ordering::Relaxed))
-    }
-
-    fn recompute(&self) {
-        let vol = volume_percent_to_linear(self.volume_pct.load(Ordering::Acquire));
-        let rg = f32::from_bits(self.replay_gain_bits.load(Ordering::Acquire));
-        self.combined_bits
-            .store((vol * rg).to_bits(), Ordering::Release);
+    pub(crate) fn volume_linear(&self) -> f32 {
+        f32::from_bits(self.volume_bits.load(Ordering::Relaxed))
     }
 }
 
@@ -240,7 +220,7 @@ where
 {
     let data_shared = Arc::clone(shared);
     let err_shared = Arc::clone(shared);
-    let mut current_gain = data_shared.gain.combined_linear();
+    let mut current_gain = data_shared.gain.volume_linear();
 
     device
         .build_output_stream(
@@ -298,7 +278,7 @@ pub(crate) fn render_output_callback<T>(
         return;
     }
 
-    let target_gain = shared.gain.combined_linear();
+    let target_gain = shared.gain.volume_linear();
     let mut written = 0;
     while written < data.len() {
         let remaining = data.len() - written;
@@ -334,7 +314,7 @@ pub(crate) fn render_output_callback<T>(
 }
 
 #[inline]
-fn step_gain(current: f32, target: f32) -> f32 {
+pub(crate) fn step_gain(current: f32, target: f32) -> f32 {
     let diff = target - current;
     if diff.abs() <= GAIN_RAMP_STEP {
         target
@@ -407,7 +387,7 @@ pub(crate) mod test_support {
         ) -> Result<ActiveOutput, CoreError> {
             let (producer, consumer) = RingBuffer::<f32>::new(self.config.ring_capacity());
             let shared = Arc::new(OutputShared::new(gain));
-            let current_gain = shared.gain.combined_linear();
+            let current_gain = shared.gain.volume_linear();
             if let Ok(mut guard) = self.sessions.lock() {
                 guard.push(CaptureSession {
                     consumer,

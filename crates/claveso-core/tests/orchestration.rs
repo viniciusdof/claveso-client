@@ -14,7 +14,7 @@ use claveso_core::testing::{
 use claveso_core::{
     AudioBackend, AudioEvent, AudioQuality, AuthState, ClientFlavor, Command, ConnectStatus, Core,
     CoreConfig, CoreError, Event, InMemorySecretStore, MediaCommand, MediaControls,
-    PlatformAdapters, ProfileId, SecretKey, SecretStore, SecretString,
+    PlatformAdapters, ProfileId, ReplayGainMode, SecretKey, SecretStore, SecretString,
 };
 use uuid::Uuid;
 
@@ -148,8 +148,13 @@ fn sign_in_playback_transfer_and_sign_out_flow() -> Result<(), CoreError> {
             && h.audio.prefetched_tracks() == vec![Id::from(102)]
             && h.core.snapshot().now_playing.lyrics.is_some()
     }));
-    let gain = h.audio.last_gain().unwrap_or(0.0);
-    assert!((gain - 1.25).abs() < 1e-3);
+    let gains = h.audio.source_gains();
+    assert!(
+        matches!(gains.first(), Some((id, gain)) if *id == Id::from(101) && (gain - 1.25).abs() < 1e-3)
+    );
+    assert!(
+        matches!(gains.get(1), Some((id, gain)) if *id == Id::from(102) && (gain - 1.0).abs() < 1e-3)
+    );
 
     let stops_before = h.audio.stop_count();
     let _ = h.core.dispatch(Command::TransferTo {
@@ -205,7 +210,7 @@ fn cover_cache_deduplicates_and_offline_history_queues() -> Result<(), CoreError
         track_id: Id::from(101),
     });
     assert!(wait_until(Duration::from_secs(3), || {
-        h.audio.loaded_tracks() == vec![Id::from(101), Id::from(102)]
+        h.audio.adopted_tracks() == vec![Id::from(102)]
             && h.core.snapshot().pending_history_count == 1
     }));
 
@@ -404,7 +409,7 @@ fn manual_flush_during_a_running_flush_still_runs() -> Result<(), CoreError> {
         track_id: Id::from(101),
     });
     assert!(wait_until(Duration::from_secs(3), || {
-        h.audio.loaded_tracks() == vec![Id::from(101), Id::from(102)]
+        h.audio.adopted_tracks() == vec![Id::from(102)]
     }));
     std::thread::sleep(Duration::from_millis(25));
     h.audio.emit(AudioEvent::TrackEnded {
@@ -528,6 +533,67 @@ fn stalled_catalog_query_never_blocks_playback_or_drops_track_end() -> Result<()
         ))
         .is_some()
     );
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn replay_gain_change_updates_playing_and_prefetched_tracks() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-rg-change-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 0,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.audio.loaded_tracks() == vec![Id::from(101)]
+            && h.audio.prefetched_tracks() == vec![Id::from(102)]
+    }));
+
+    let _ = h.core.dispatch(Command::SetReplayGain {
+        mode: ReplayGainMode::Off,
+        preamp_db: 0.0,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.audio.gain_updates() == vec![(Id::from(101), 1.0), (Id::from(102), 1.0)]
+    }));
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn gapless_next_track_is_adopted_without_opening_a_new_stream() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-adopt-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 0,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.audio.loaded_tracks() == vec![Id::from(101)]
+            && h.audio.prefetched_tracks() == vec![Id::from(102)]
+    }));
+
+    h.audio.emit(AudioEvent::TrackEnded {
+        track_id: Id::from(101),
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.audio.adopted_tracks() == vec![Id::from(102)]
+            && h.audio.gain_updates() == vec![(Id::from(102), 1.0)]
+    }));
+    h.audio.emit(AudioEvent::TrackEnded {
+        track_id: Id::from(102),
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.server.received(&SessionCommand::TrackEnded { index: 1 })
+    }));
+    assert_eq!(h.audio.loaded_tracks(), vec![Id::from(101)]);
 
     h.core.shutdown();
     let _ = fs::remove_dir_all(&root);

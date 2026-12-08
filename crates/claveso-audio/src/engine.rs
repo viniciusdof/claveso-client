@@ -12,7 +12,7 @@ use symphonia::core::io::MediaSource;
 use tracing::{debug, warn};
 
 use crate::decode::{TrackDecoder, hint_from_content_type};
-use crate::output::{ActiveOutput, GainAtomics, OutputConfig, OutputFactory};
+use crate::output::{ActiveOutput, GainAtomics, OutputConfig, OutputFactory, step_gain};
 use crate::resample::AudioConverter;
 use crate::stream::{ProgressiveMediaSource, StallHook, StreamCancelHandle};
 
@@ -25,6 +25,8 @@ pub(crate) enum EngineCommand {
         generation: u64,
     },
     Prefetch(AudioSource),
+    Adopt(Id),
+    SetGain(Id, f32),
     Pause,
     Resume,
     Seek(u64),
@@ -106,10 +108,7 @@ impl EngineController {
         self.gain.set_user_paused(false);
         let generation = self.command_gen.fetch_add(1, Ordering::AcqRel) + 1;
         if let Ok(mut reg) = self.cancels.lock() {
-            let adopting = reg.adoption_candidate == Some(source.track_id) && source.start_ms == 0;
-            if !adopting {
-                reg.cancel_all();
-            }
+            reg.cancel_all();
         }
         self.send(EngineCommand::Load { source, generation })
     }
@@ -141,8 +140,20 @@ impl EngineController {
         self.gain.set_volume(volume);
     }
 
-    pub(crate) fn set_gain_linear(&self, gain: f32) {
-        self.gain.set_replay_gain(gain);
+    pub(crate) fn adopt(&self, track_id: Id) -> bool {
+        let adoptable = self.cancels.lock().is_ok_and(|mut reg| {
+            reg.adoption_candidate
+                .take_if(|candidate| *candidate == track_id)
+                .is_some()
+        });
+        if adoptable {
+            self.gain.set_user_paused(false);
+        }
+        adoptable && self.send(EngineCommand::Adopt(track_id)).is_ok()
+    }
+
+    pub(crate) fn set_gain_linear(&self, track_id: Id, gain: f32) -> Result<(), CoreError> {
+        self.send(EngineCommand::SetGain(track_id, gain))
     }
 }
 
@@ -166,11 +177,14 @@ struct ActiveTrack {
     decoder: TrackDecoder,
     converter: AudioConverter,
     cancel: StreamCancelHandle,
+    gain: f32,
+    applied_gain: f32,
 }
 
 struct PrefetchedSource {
     track_id: Id,
     start_ms: u64,
+    gain: f32,
     hint: Hint,
     seekable: bool,
     media: ProgressiveMediaSource,
@@ -286,6 +300,8 @@ impl AudioWorker {
         match cmd {
             EngineCommand::Load { source, generation } => self.handle_load(source, generation),
             EngineCommand::Prefetch(source) => self.handle_prefetch(source),
+            EngineCommand::Adopt(track_id) => self.handle_adopt(track_id),
+            EngineCommand::SetGain(track_id, gain) => self.handle_set_gain(track_id, gain),
             EngineCommand::Pause => self.handle_pause(true),
             EngineCommand::Resume => self.handle_pause(false),
             EngineCommand::Seek(position_ms) => self.handle_seek(position_ms),
@@ -298,25 +314,36 @@ impl AudioWorker {
         true
     }
 
-    fn handle_load(&mut self, source: AudioSource, generation: u64) {
+    fn handle_set_gain(&mut self, track_id: Id, gain: f32) {
+        let gain = safe_gain(gain);
+        if let Some(active) = self.active.as_mut().filter(|a| a.track_id == track_id) {
+            active.gain = gain;
+        }
+        if let Some(next) = self.prefetched.as_mut().filter(|p| p.track_id == track_id) {
+            next.gain = gain;
+        }
+    }
+
+    fn handle_adopt(&mut self, track_id: Id) {
         if let Some(front) = self.segments.front_mut()
             && front.promoted_from_prefetch
-            && front.track_id == source.track_id
-            && source.start_ms == 0
+            && front.track_id == track_id
         {
-            debug!(track_id = %source.track_id, "adopting seamlessly prefetched track");
+            debug!(%track_id, "adopting seamlessly prefetched track");
             front.promoted_from_prefetch = false;
             self.update_adoption_candidate();
             self.handle_pause(false);
-            return;
         }
+    }
 
+    fn handle_load(&mut self, source: AudioSource, generation: u64) {
         if generation != self.command_gen.load(Ordering::Acquire) {
             return;
         }
 
         let track_id = source.track_id;
         let start_ms = source.start_ms;
+        let gain = safe_gain(source.gain_linear);
         self.clear_streams();
 
         let hint = hint_from_content_type(source.content_type.as_deref());
@@ -383,6 +410,8 @@ impl AudioWorker {
                 out_cfg.sample_rate,
             ),
             cancel,
+            gain,
+            applied_gain: gain,
         });
         self.segments.clear();
         self.segments.push_back(TrackSegment {
@@ -410,6 +439,7 @@ impl AudioWorker {
         self.prefetched = Some(PrefetchedSource {
             track_id: source.track_id,
             start_ms: source.start_ms,
+            gain: safe_gain(source.gain_linear),
             hint,
             seekable,
             media,
@@ -544,6 +574,10 @@ impl AudioWorker {
                 active
                     .converter
                     .process(chunk.samples, &mut self.pending_pcm);
+                for sample in &mut self.pending_pcm {
+                    active.applied_gain = step_gain(active.applied_gain, active.gain);
+                    *sample *= active.applied_gain;
+                }
                 self.push_pending_pcm();
             }
             Ok(None) => {
@@ -615,6 +649,8 @@ impl AudioWorker {
                         out_cfg.sample_rate,
                     ),
                     cancel: next.cancel,
+                    gain: next.gain,
+                    applied_gain: next.gain,
                 });
                 self.segments.push_back(TrackSegment {
                     track_id: next_id,
@@ -784,6 +820,14 @@ impl AudioWorker {
                 },
             );
         })
+    }
+}
+
+fn safe_gain(gain: f32) -> f32 {
+    if gain.is_finite() && gain >= 0.0 {
+        gain
+    } else {
+        1.0
     }
 }
 

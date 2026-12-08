@@ -669,7 +669,7 @@ impl ServerGateway for FakeGateway {
             content_type: Some("audio/flac".to_owned()),
             content_length: Some(0),
             start_ms: 0,
-            replay_gain: None,
+            gain_linear: 1.0,
             reader: Box::new(EmptyReader),
         })
     }
@@ -688,7 +688,7 @@ impl ServerGateway for FakeGateway {
             content_type: Some("audio/ogg; codecs=opus".to_owned()),
             content_length: None,
             start_ms,
-            replay_gain: None,
+            gain_linear: 1.0,
             reader: Box::new(EmptyReader),
         })
     }
@@ -802,13 +802,21 @@ pub struct FakeAudioBackend {
     sink: Mutex<Option<AudioEventSink>>,
     loaded: Mutex<Vec<Id>>,
     prefetched: Mutex<Vec<Id>>,
-    last_gain: Mutex<Option<f32>>,
+    source_gains: Mutex<Vec<(Id, f32)>>,
+    adoptable: Mutex<Option<Id>>,
+    adopted: Mutex<Vec<Id>>,
+    gain_updates: Mutex<Vec<(Id, f32)>>,
     stops: AtomicUsize,
 }
 
 impl FakeAudioBackend {
-    /// Delivers `event` to the core as if the audio thread produced it.
+    /// Delivers `event` to the core as if the audio thread produced it; `TrackEnded` makes the last prefetch adoptable.
     pub fn emit(&self, event: AudioEvent) {
+        if matches!(event, AudioEvent::TrackEnded { .. })
+            && let Ok(mut adoptable) = self.adoptable.lock()
+        {
+            *adoptable = self.prefetched_tracks().last().copied();
+        }
         if let Ok(guard) = self.sink.lock()
             && let Some(sink) = guard.as_ref()
         {
@@ -832,10 +840,28 @@ impl FakeAudioBackend {
             .map_or_else(|_| Vec::new(), |g| g.clone())
     }
 
-    /// Last linear gain applied.
+    /// `(track_id, gain_linear)` of every source passed to `load` or `prefetch`, in order.
     #[must_use]
-    pub fn last_gain(&self) -> Option<f32> {
-        self.last_gain.lock().ok().and_then(|g| *g)
+    pub fn source_gains(&self) -> Vec<(Id, f32)> {
+        self.source_gains
+            .lock()
+            .map_or_else(|_| Vec::new(), |g| g.clone())
+    }
+
+    /// Track ids taken over through `adopt`, in order.
+    #[must_use]
+    pub fn adopted_tracks(&self) -> Vec<Id> {
+        self.adopted
+            .lock()
+            .map_or_else(|_| Vec::new(), |g| g.clone())
+    }
+
+    /// `(track_id, gain)` of every `set_gain_linear` call, in order.
+    #[must_use]
+    pub fn gain_updates(&self) -> Vec<(Id, f32)> {
+        self.gain_updates
+            .lock()
+            .map_or_else(|_| Vec::new(), |g| g.clone())
     }
 
     /// Number of `stop` calls.
@@ -860,11 +886,24 @@ impl AudioBackend for FakeAudioBackend {
 
     fn load(&self, source: AudioSource) -> Result<(), CoreError> {
         record(&self.loaded, source.track_id);
+        record(&self.source_gains, (source.track_id, source.gain_linear));
         Ok(())
+    }
+
+    fn adopt(&self, track_id: Id) -> bool {
+        let adopted = self
+            .adoptable
+            .lock()
+            .is_ok_and(|mut slot| slot.take_if(|id| *id == track_id).is_some());
+        if adopted {
+            record(&self.adopted, track_id);
+        }
+        adopted
     }
 
     fn prefetch(&self, source: AudioSource) -> Result<(), CoreError> {
         record(&self.prefetched, source.track_id);
+        record(&self.source_gains, (source.track_id, source.gain_linear));
         Ok(())
     }
 
@@ -884,10 +923,8 @@ impl AudioBackend for FakeAudioBackend {
         Ok(())
     }
 
-    fn set_gain_linear(&self, gain: f32) -> Result<(), CoreError> {
-        if let Ok(mut guard) = self.last_gain.lock() {
-            *guard = Some(gain);
-        }
+    fn set_gain_linear(&self, track_id: Id, gain: f32) -> Result<(), CoreError> {
+        record(&self.gain_updates, (track_id, gain));
         Ok(())
     }
 

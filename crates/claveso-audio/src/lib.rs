@@ -10,6 +10,7 @@ mod tests;
 
 use std::sync::Arc;
 
+use claveso_core::protocol::Id;
 use claveso_core::{AudioBackend, AudioEventSink, AudioSource, CoreError};
 use tracing::debug;
 
@@ -57,6 +58,12 @@ impl AudioBackend for AudioEngine {
         self.controller.load(source)
     }
 
+    fn adopt(&self, track_id: Id) -> bool {
+        let adopted = self.controller.adopt(track_id);
+        debug!(%track_id, adopted, "audio adopt requested");
+        adopted
+    }
+
     fn prefetch(&self, source: AudioSource) -> Result<(), CoreError> {
         debug!(track_id = %source.track_id, "audio prefetch requested");
         self.controller.send(EngineCommand::Prefetch(source))
@@ -83,10 +90,9 @@ impl AudioBackend for AudioEngine {
         Ok(())
     }
 
-    fn set_gain_linear(&self, gain: f32) -> Result<(), CoreError> {
-        debug!(gain, "audio ReplayGain multiplier updated");
-        self.controller.set_gain_linear(gain);
-        Ok(())
+    fn set_gain_linear(&self, track_id: Id, gain: f32) -> Result<(), CoreError> {
+        debug!(%track_id, gain, "audio ReplayGain multiplier updated");
+        self.controller.set_gain_linear(track_id, gain)
     }
 
     fn stop(&self) -> Result<(), CoreError> {

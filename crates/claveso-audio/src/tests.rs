@@ -197,7 +197,7 @@ fn make_source(
         content_type: Some(content_type.to_owned()),
         content_length: seekable.then_some(bytes.len() as u64),
         start_ms,
-        replay_gain: None,
+        gain_linear: 1.0,
         reader: ChunkedReader::from_bytes(bytes, 1_024),
     }
 }
@@ -223,7 +223,7 @@ fn pump_until(
 fn audio_engine_constructs_and_stops_cleanly() -> Result<(), CoreError> {
     let engine = AudioEngine::new();
     engine.set_volume(80)?;
-    engine.set_gain_linear(1.0)?;
+    engine.set_gain_linear(Id::from(1), 1.0)?;
     engine.stop()?;
     Ok(())
 }
@@ -307,10 +307,12 @@ fn wav_fixture_decodes_resamples_and_applies_replay_gain() -> Result<(), CoreErr
     }));
 
     engine.set_volume(100)?;
-    engine.set_gain_linear(0.5)?;
 
     let wav = build_wav_pcm16(44_100, 2, &vec![16_384_i16; 4_410 * 2]);
-    engine.load(make_source(1, "audio/wav", &wav, true, 0))?;
+    engine.load(AudioSource {
+        gain_linear: 0.5,
+        ..make_source(1, "audio/wav", &wav, true, 0)
+    })?;
 
     assert!(pump_until(
         &factory,
@@ -418,13 +420,13 @@ fn gapless_prefetch_transitions_without_silence_and_adopts_load() -> Result<(), 
     }));
 
     engine.set_volume(100)?;
-    engine.set_gain_linear(1.0)?;
 
     let wav_a = build_wav_pcm16(48_000, 2, &vec![16_384_i16; 4_800 * 2]);
     let wav_b = build_wav_pcm16(48_000, 2, &vec![-16_384_i16; 4_800 * 2]);
 
     engine.load(make_source(11, "audio/wav", &wav_a, true, 0))?;
     engine.prefetch(make_source(12, "audio/wav", &wav_b, true, 0))?;
+    assert!(!engine.adopt(Id::from(12)));
 
     assert!(pump_until(
         &factory,
@@ -437,7 +439,7 @@ fn gapless_prefetch_transitions_without_silence_and_adopts_load() -> Result<(), 
         }
     ));
 
-    engine.load(make_source(12, "audio/wav", &wav_b, true, 0))?;
+    assert!(engine.adopt(Id::from(12)));
 
     assert!(pump_until(
         &factory,
@@ -461,6 +463,168 @@ fn gapless_prefetch_transitions_without_silence_and_adopts_load() -> Result<(), 
         first_neg,
         last_pos + 1,
         "expected zero gap between track 11 and prefetched track 12 (last_pos={last_pos}, first_neg={first_neg})"
+    );
+    engine.stop()?;
+    Ok(())
+}
+
+#[test]
+fn replay_gain_switches_exactly_at_the_gapless_boundary() -> Result<(), CoreError> {
+    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
+    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
+    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    engine.set_event_sink(Arc::new(move |ev| {
+        if let Ok(mut guard) = sink_events.lock() {
+            guard.push(ev);
+        }
+    }));
+    engine.set_volume(100)?;
+
+    let wav_a = build_wav_pcm16(48_000, 2, &vec![16_384_i16; 4_800 * 2]);
+    let wav_b = build_wav_pcm16(48_000, 2, &vec![-16_384_i16; 4_800 * 2]);
+    engine.load(AudioSource {
+        gain_linear: 0.5,
+        ..make_source(15, "audio/wav", &wav_a, true, 0)
+    })?;
+    engine.prefetch(AudioSource {
+        gain_linear: 1.5,
+        ..make_source(16, "audio/wav", &wav_b, true, 0)
+    })?;
+
+    assert!(pump_until(
+        &factory,
+        &events,
+        Duration::from_secs(3),
+        |ev| {
+            ev.contains(&AudioEvent::TrackEnded {
+                track_id: Id::from(16),
+            })
+        }
+    ));
+
+    let rendered = factory.total_rendered();
+    let first_b = rendered
+        .iter()
+        .position(|&s| s < -0.1)
+        .unwrap_or(rendered.len());
+    assert!(first_b > 0 && first_b < rendered.len());
+    for &sample in rendered[..first_b].iter().filter(|s| s.abs() > 1e-4) {
+        assert!(
+            (sample - 0.25).abs() < 0.01,
+            "track A must keep its own gain up to the boundary, got {sample}"
+        );
+    }
+    for &sample in rendered[first_b..].iter().filter(|s| s.abs() > 1e-4) {
+        assert!(
+            (sample + 0.75).abs() < 0.01,
+            "track B must use its own gain from its first sample, got {sample}"
+        );
+    }
+    engine.stop()?;
+    Ok(())
+}
+
+#[test]
+fn gain_update_reaches_the_prefetched_track_by_id() -> Result<(), CoreError> {
+    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
+    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
+    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    engine.set_event_sink(Arc::new(move |ev| {
+        if let Ok(mut guard) = sink_events.lock() {
+            guard.push(ev);
+        }
+    }));
+    engine.set_volume(100)?;
+
+    let wav_a = build_wav_pcm16(48_000, 2, &vec![16_384_i16; 4_800 * 2]);
+    let wav_b = build_wav_pcm16(48_000, 2, &vec![-16_384_i16; 4_800 * 2]);
+    engine.load(make_source(17, "audio/wav", &wav_a, true, 0))?;
+    engine.prefetch(make_source(18, "audio/wav", &wav_b, true, 0))?;
+    engine.set_gain_linear(Id::from(18), 0.5)?;
+    engine.set_gain_linear(Id::from(99), 0.1)?;
+
+    assert!(pump_until(
+        &factory,
+        &events,
+        Duration::from_secs(3),
+        |ev| {
+            ev.contains(&AudioEvent::TrackEnded {
+                track_id: Id::from(18),
+            })
+        }
+    ));
+
+    let rendered = factory.total_rendered();
+    let first_b = rendered
+        .iter()
+        .position(|&s| s < -0.1)
+        .unwrap_or(rendered.len());
+    assert!(first_b > 0 && first_b < rendered.len());
+    for &sample in rendered[..first_b].iter().filter(|s| s.abs() > 1e-4) {
+        assert!(
+            (sample - 0.5).abs() < 0.01,
+            "playing track must keep its gain, got {sample}"
+        );
+    }
+    for &sample in rendered[first_b..].iter().filter(|s| s.abs() > 1e-4) {
+        assert!(
+            (sample + 0.25).abs() < 0.01,
+            "prefetched track must use the updated gain, got {sample}"
+        );
+    }
+    engine.stop()?;
+    Ok(())
+}
+
+#[test]
+fn mid_track_gain_change_ramps_without_a_jump() -> Result<(), CoreError> {
+    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
+    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
+    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    engine.set_event_sink(Arc::new(move |ev| {
+        if let Ok(mut guard) = sink_events.lock() {
+            guard.push(ev);
+        }
+    }));
+    engine.set_volume(100)?;
+
+    let wav = build_wav_pcm16(48_000, 2, &vec![8_192_i16; 48_000 * 2]);
+    engine.load(make_source(19, "audio/wav", &wav, true, 0))?;
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline && !factory.total_rendered().iter().any(|s| *s > 0.1) {
+        let _ = factory.pump_samples(256);
+        thread::sleep(Duration::from_millis(2));
+    }
+    engine.set_gain_linear(Id::from(19), 2.0)?;
+
+    assert!(pump_until(
+        &factory,
+        &events,
+        Duration::from_secs(3),
+        |ev| {
+            ev.contains(&AudioEvent::TrackEnded {
+                track_id: Id::from(19),
+            })
+        }
+    ));
+
+    let audible: Vec<f32> = factory
+        .total_rendered()
+        .into_iter()
+        .filter(|s| *s > 0.1)
+        .collect();
+    assert!(audible.iter().any(|s| (s - 0.25).abs() < 0.01));
+    assert!(audible.iter().any(|s| (s - 0.5).abs() < 0.01));
+    let max_step = audible
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_step < 0.01,
+        "gain change must ramp, largest jump was {max_step}"
     );
     engine.stop()?;
     Ok(())
@@ -552,7 +716,7 @@ fn stop_cancels_and_drops_active_stream_reader() -> Result<(), CoreError> {
         content_type: Some("audio/ogg; codecs=opus".to_owned()),
         content_length: None,
         start_ms: 0,
-        replay_gain: None,
+        gain_linear: 1.0,
         reader,
     })?;
 
@@ -626,7 +790,7 @@ fn stop_during_a_stalled_packet_read_returns_promptly() -> Result<(), CoreError>
         content_type: Some("audio/ogg; codecs=opus".to_owned()),
         content_length: None,
         start_ms: 0,
-        replay_gain: None,
+        gain_linear: 1.0,
         reader: Box::new(StallAfterReader {
             first: Some(Bytes::copy_from_slice(&ogg[..ogg.len() - 2])),
             rx,
@@ -678,7 +842,7 @@ fn network_stall_reports_buffering_and_pause_is_instant() -> Result<(), CoreErro
         content_type: Some("audio/wav".to_owned()),
         content_length: None,
         start_ms: 0,
-        replay_gain: None,
+        gain_linear: 1.0,
         reader: Box::new(StallAfterReader {
             first: Some(Bytes::copy_from_slice(&wav[..44 + 40_000])),
             rx,
@@ -746,7 +910,7 @@ fn stall_in_a_gaplessly_promoted_track_reports_buffering() -> Result<(), CoreErr
         content_type: Some("audio/wav".to_owned()),
         content_length: None,
         start_ms: 0,
-        replay_gain: None,
+        gain_linear: 1.0,
         reader: Box::new(StallAfterReader {
             first: Some(Bytes::copy_from_slice(&wav_b[..44 + 40_000])),
             rx,
@@ -783,7 +947,7 @@ fn stalled_probe_cancels_immediately_on_stop_and_drop() -> Result<(), CoreError>
         content_type: Some("audio/flac".to_owned()),
         content_length: None,
         start_ms: 0,
-        replay_gain: None,
+        gain_linear: 1.0,
         reader: Box::new(StalledReader { rx }),
     })?;
 

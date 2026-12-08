@@ -27,7 +27,7 @@ use crate::ports::{
 };
 use crate::snapshot::{AuthState, ConnectSnapshot, ConnectStatus, LocalPosition};
 use crate::storage::{LocalStore, PendingHistoryRow};
-use crate::{Command, CoreError, Event, RequestId};
+use crate::{AppSnapshot, Command, CoreError, Event, RequestId};
 
 const HISTORY_FLUSH_INTERVAL: Duration = Duration::from_secs(30);
 const INTERNAL_CHANNEL_CAPACITY: usize = 64;
@@ -655,15 +655,13 @@ impl CoreActor {
             snapshot.playback.replay_gain_mode = mode;
             snapshot.playback.preamp_db = preamp_db;
         });
-        let rg = self
-            .shared
-            .snapshot_arc()
-            .now_playing
-            .track
-            .as_ref()
-            .and_then(|track| track.replay_gain);
-        let gain = compute_replay_gain_linear(mode, preamp_db, rg);
-        let _ = self.audio.set_gain_linear(gain);
+        let snapshot = self.shared.snapshot_arc();
+        let playing = self.active_playback.as_ref().map(|active| active.track_id);
+        for track_id in playing.into_iter().chain(self.prefetched_track) {
+            let _ = self
+                .audio
+                .set_gain_linear(track_id, track_gain(&snapshot, track_id));
+        }
     }
 
     async fn handle_authed_command(&mut self, request_id: RequestId, command: Command) {
@@ -1125,50 +1123,47 @@ impl CoreActor {
             return;
         };
         let snapshot = self.shared.snapshot_arc();
-        let rg = snapshot
-            .queue_tracks
-            .get(&track_id)
-            .and_then(|t| t.replay_gain);
-        let gain = compute_replay_gain_linear(
-            snapshot.playback.replay_gain_mode,
-            snapshot.playback.preamp_db,
-            rg,
-        );
-        let plan = self
-            .server_info
-            .as_ref()
-            .map_or(StreamPlan::Original { offset_bytes: 0 }, |info| {
-                resolve_stream_plan(&snapshot.playback.audio_quality, info, position_ms)
-            });
-
-        let stream_result = match plan {
-            StreamPlan::Original { offset_bytes } => gateway.stream(track_id, offset_bytes).await,
-            StreamPlan::Transcode { profile, start_ms } => {
-                gateway.transcode(track_id, &profile, start_ms).await
-            }
-        };
-        let mut source = match stream_result {
-            Ok(src) => src,
-            Err(err) => {
+        let _ = self.audio.set_volume(state.session.volume);
+        let adopted = !is_seek_reload && self.audio.adopt(track_id);
+        if adopted {
+            let _ = self
+                .audio
+                .set_gain_linear(track_id, track_gain(&snapshot, track_id));
+        } else {
+            let plan = self
+                .server_info
+                .as_ref()
+                .map_or(StreamPlan::Original { offset_bytes: 0 }, |info| {
+                    resolve_stream_plan(&snapshot.playback.audio_quality, info, position_ms)
+                });
+            let stream_result = match plan {
+                StreamPlan::Original { offset_bytes } => {
+                    gateway.stream(track_id, offset_bytes).await
+                }
+                StreamPlan::Transcode { profile, start_ms } => {
+                    gateway.transcode(track_id, &profile, start_ms).await
+                }
+            };
+            let mut source = match stream_result {
+                Ok(src) => src,
+                Err(err) => {
+                    self.record_audio_error(err);
+                    return;
+                }
+            };
+            source.gain_linear = track_gain(&snapshot, track_id);
+            if let Err(err) = self.audio.load(source) {
                 self.record_audio_error(err);
                 return;
             }
-        };
-        source.replay_gain = rg;
-
-        let _ = self.audio.set_volume(state.session.volume);
-        let _ = self.audio.set_gain_linear(gain);
-        if let Err(err) = self.audio.load(source) {
-            self.record_audio_error(err);
-            return;
-        }
-        if position_ms > 0
-            && matches!(
-                snapshot.playback.audio_quality,
-                crate::AudioQuality::Original
-            )
-        {
-            let _ = self.audio.seek(position_ms);
+            if position_ms > 0
+                && matches!(
+                    snapshot.playback.audio_quality,
+                    crate::AudioQuality::Original
+                )
+            {
+                let _ = self.audio.seek(position_ms);
+            }
         }
         if paused {
             let _ = self.audio.pause();
@@ -1234,10 +1229,7 @@ impl CoreActor {
             }
         };
         if let Ok(mut source) = source {
-            source.replay_gain = snapshot
-                .queue_tracks
-                .get(&next_track_id)
-                .and_then(|t| t.replay_gain);
+            source.gain_linear = track_gain(&snapshot, next_track_id);
             if self.audio.prefetch(source).is_ok() {
                 self.prefetched_track = Some(next_track_id);
             }
@@ -1853,6 +1845,17 @@ enum PlaylistEdit {
     Add(Vec<Id>),
     Remove(usize),
     Move { from: usize, to: usize },
+}
+
+fn track_gain(snapshot: &AppSnapshot, track_id: Id) -> f32 {
+    compute_replay_gain_linear(
+        snapshot.playback.replay_gain_mode,
+        snapshot.playback.preamp_db,
+        snapshot
+            .queue_tracks
+            .get(&track_id)
+            .and_then(|t| t.replay_gain),
+    )
 }
 
 const fn toggle_command(playback: Playback) -> SessionCommand {

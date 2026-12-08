@@ -10,8 +10,7 @@ use claveso_sdk::ConnectState;
 use claveso_sdk::protocol::{
     Album, AlbumDetail, Artist, ArtistDetail, ArtistListQuery, CurrentUser, HistoryEntry,
     HistoryReceipt, Id, ListQuery, Lyrics, NewHistoryEntry, Page, PageQuery, Playlist,
-    PlaylistDetail, ReplayGain, SearchQuery, SearchResults, ServerInfo, SessionCommand,
-    SignInResponse, Track,
+    PlaylistDetail, SearchQuery, SearchResults, ServerInfo, SessionCommand, SignInResponse, Track,
 };
 use tokio::sync::watch;
 
@@ -48,8 +47,8 @@ pub struct AudioSource {
     pub content_length: Option<u64>,
     /// Starting timestamp offset in milliseconds (non-zero for live transcode seeks).
     pub start_ms: u64,
-    /// Optional `ReplayGain` 2.0 metadata.
-    pub replay_gain: Option<ReplayGain>,
+    /// Peak-limited `ReplayGain` multiplier applied to this track only.
+    pub gain_linear: f32,
     /// Progressive byte-chunk reader.
     pub reader: Box<dyn AudioStreamReader>,
 }
@@ -61,7 +60,7 @@ impl std::fmt::Debug for AudioSource {
             .field("content_type", &self.content_type)
             .field("content_length", &self.content_length)
             .field("start_ms", &self.start_ms)
-            .field("replay_gain", &self.replay_gain)
+            .field("gain_linear", &self.gain_linear)
             .finish_non_exhaustive()
     }
 }
@@ -109,6 +108,9 @@ pub trait AudioBackend: Send + Sync {
     /// Returns [`CoreError::Audio`] if the backend cannot start playback.
     fn load(&self, source: AudioSource) -> Result<(), CoreError>;
 
+    /// Takes over the prefetched `track_id` once it plays gaplessly; `false` means load it instead.
+    fn adopt(&self, track_id: Id) -> bool;
+
     /// Prefetches the next track for gapless transition.
     ///
     /// # Errors
@@ -144,12 +146,12 @@ pub trait AudioBackend: Send + Sync {
     /// Returns [`CoreError::Audio`] on backend failure.
     fn set_volume(&self, volume: u8) -> Result<(), CoreError>;
 
-    /// Sets linear `ReplayGain` multiplier already clamped for peak protection.
+    /// Replaces the peak-limited `ReplayGain` multiplier of `track_id` if it is playing or prefetched.
     ///
     /// # Errors
     ///
     /// Returns [`CoreError::Audio`] on backend failure.
-    fn set_gain_linear(&self, gain: f32) -> Result<(), CoreError>;
+    fn set_gain_linear(&self, track_id: Id, gain: f32) -> Result<(), CoreError>;
 
     /// Stops output and drops any active or prefetched streams.
     ///
@@ -168,6 +170,10 @@ impl AudioBackend for NoopAudioBackend {
 
     fn load(&self, _source: AudioSource) -> Result<(), CoreError> {
         Ok(())
+    }
+
+    fn adopt(&self, _track_id: Id) -> bool {
+        false
     }
 
     fn prefetch(&self, _source: AudioSource) -> Result<(), CoreError> {
@@ -190,7 +196,7 @@ impl AudioBackend for NoopAudioBackend {
         Ok(())
     }
 
-    fn set_gain_linear(&self, _gain: f32) -> Result<(), CoreError> {
+    fn set_gain_linear(&self, _track_id: Id, _gain: f32) -> Result<(), CoreError> {
         Ok(())
     }
 

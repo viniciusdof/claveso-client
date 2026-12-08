@@ -129,7 +129,7 @@ fn spawn_stream_reader(track_id: Id, start_ms: u64, mut stream: TrackStream) -> 
         content_type,
         content_length,
         start_ms,
-        replay_gain: None,
+        gain_linear: 1.0,
         reader: Box::new(ChannelAudioReader { rx }),
     }
 }
