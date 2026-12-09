@@ -29,7 +29,7 @@ pub(crate) enum EngineCommand {
     SetGain(Id, f32),
     Pause,
     Resume,
-    Seek(u64),
+    Seek(Id, u64),
     Stop,
     Shutdown,
 }
@@ -304,7 +304,7 @@ impl AudioWorker {
             EngineCommand::SetGain(track_id, gain) => self.handle_set_gain(track_id, gain),
             EngineCommand::Pause => self.handle_pause(true),
             EngineCommand::Resume => self.handle_pause(false),
-            EngineCommand::Seek(position_ms) => self.handle_seek(position_ms),
+            EngineCommand::Seek(track_id, position_ms) => self.handle_seek(track_id, position_ms),
             EngineCommand::Stop => self.handle_stop(),
             EngineCommand::Shutdown => {
                 self.handle_stop();
@@ -463,11 +463,17 @@ impl AudioWorker {
         }
     }
 
-    fn handle_seek(&mut self, position_ms: u64) {
-        let Some(active) = &mut self.active else {
+    fn handle_seek(&mut self, track_id: Id, position_ms: u64) {
+        if self.segments.front().map(|s| s.track_id) != Some(track_id) {
+            return;
+        }
+        let Some(active) = self.active.as_mut().filter(|a| a.track_id == track_id) else {
+            self.emit(AudioEvent::ReloadRequired {
+                track_id,
+                position_ms,
+            });
             return;
         };
-        let track_id = active.track_id;
         match active.decoder.seek(position_ms) {
             Ok(actual_ms) => {
                 active.converter.reset();

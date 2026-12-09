@@ -79,9 +79,10 @@ impl AudioBackend for AudioEngine {
         self.controller.set_paused(false)
     }
 
-    fn seek(&self, position_ms: u64) -> Result<(), CoreError> {
-        debug!(position_ms, "audio seek requested");
-        self.controller.send(EngineCommand::Seek(position_ms))
+    fn seek(&self, track_id: Id, position_ms: u64) -> Result<(), CoreError> {
+        debug!(%track_id, position_ms, "audio seek requested");
+        self.controller
+            .send(EngineCommand::Seek(track_id, position_ms))
     }
 
     fn set_volume(&self, volume: u8) -> Result<(), CoreError> {

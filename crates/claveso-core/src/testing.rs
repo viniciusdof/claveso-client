@@ -806,6 +806,7 @@ pub struct FakeAudioBackend {
     adoptable: Mutex<Option<Id>>,
     adopted: Mutex<Vec<Id>>,
     gain_updates: Mutex<Vec<(Id, f32)>>,
+    seeks: Mutex<Vec<(Id, u64)>>,
     stops: AtomicUsize,
 }
 
@@ -864,6 +865,12 @@ impl FakeAudioBackend {
             .map_or_else(|_| Vec::new(), |g| g.clone())
     }
 
+    /// `(track_id, position_ms)` of every `seek` call, in order.
+    #[must_use]
+    pub fn seeks(&self) -> Vec<(Id, u64)> {
+        self.seeks.lock().map_or_else(|_| Vec::new(), |g| g.clone())
+    }
+
     /// Number of `stop` calls.
     #[must_use]
     pub fn stop_count(&self) -> usize {
@@ -915,7 +922,8 @@ impl AudioBackend for FakeAudioBackend {
         Ok(())
     }
 
-    fn seek(&self, _position_ms: u64) -> Result<(), CoreError> {
+    fn seek(&self, track_id: Id, position_ms: u64) -> Result<(), CoreError> {
+        record(&self.seeks, (track_id, position_ms));
         Ok(())
     }
 

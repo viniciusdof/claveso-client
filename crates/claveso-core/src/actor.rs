@@ -1084,7 +1084,7 @@ impl CoreActor {
                             state,
                         )
                         .await;
-                    } else if let Err(err) = self.audio.seek(position_ms) {
+                    } else if let Err(err) = self.audio.seek(active.track_id, position_ms) {
                         self.record_audio_error(err);
                     } else {
                         active.position_ms = position_ms;
@@ -1162,7 +1162,7 @@ impl CoreActor {
                     crate::AudioQuality::Original
                 )
             {
-                let _ = self.audio.seek(position_ms);
+                let _ = self.audio.seek(track_id, position_ms);
             }
         }
         if paused {
@@ -1324,11 +1324,31 @@ impl CoreActor {
                 )
                 .await;
             }
+            AudioEvent::ReloadRequired {
+                track_id,
+                position_ms,
+            } => self.reload_track(track_id, position_ms).await,
             AudioEvent::Error { message, .. } => {
                 self.record_audio_error(CoreError::Audio(message));
             }
         }
         self.sync_media_controls();
+    }
+
+    async fn reload_track(&mut self, track_id: Id, position_ms: u64) {
+        let Some(active) = &self.active_playback else {
+            return;
+        };
+        if active.track_id != track_id {
+            return;
+        }
+        let (queue_index, paused) = (active.queue_index, active.paused);
+        let Some(connect) = self.active_connect.clone() else {
+            return;
+        };
+        let state = connect.state();
+        self.load_track_stream(queue_index, track_id, position_ms, paused, true, &state)
+            .await;
     }
 
     async fn on_media_command(&mut self, command: MediaCommand) {

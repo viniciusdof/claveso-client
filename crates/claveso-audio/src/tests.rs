@@ -630,6 +630,69 @@ fn mid_track_gain_change_ramps_without_a_jump() -> Result<(), CoreError> {
     Ok(())
 }
 
+fn seek_while_the_tail_drains(prefetch: bool) -> Result<Vec<AudioEvent>, CoreError> {
+    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
+    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
+    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    engine.set_event_sink(Arc::new(move |ev| {
+        if let Ok(mut guard) = sink_events.lock() {
+            guard.push(ev);
+        }
+    }));
+
+    let wav_a = build_wav_pcm16(48_000, 2, &vec![8_000; 9_600 * 2]);
+    let wav_b = build_wav_pcm16(48_000, 2, &vec![-8_000; 48_000 * 2]);
+    engine.load(make_source(20, "audio/wav", &wav_a, true, 0))?;
+    if prefetch {
+        engine.prefetch(make_source(21, "audio/wav", &wav_b, true, 0))?;
+    }
+    let reloaded = || {
+        events.lock().is_ok_and(|g| {
+            g.contains(&AudioEvent::ReloadRequired {
+                track_id: Id::from(20),
+                position_ms: 100,
+            })
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && !reloaded() {
+        engine.seek(Id::from(20), 100)?;
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(reloaded(), "seek never reached the reload path");
+    engine.seek(Id::from(21), 100)?;
+    thread::sleep(Duration::from_millis(50));
+    engine.stop()?;
+    Ok(events.lock().map_or_default(|g| g.clone()))
+}
+
+#[test]
+fn seek_during_the_gapless_tail_asks_to_reload_the_draining_track() -> Result<(), CoreError> {
+    let events = seek_while_the_tail_drains(true)?;
+    assert!(
+        !events.iter().any(|ev| matches!(
+            ev,
+            AudioEvent::Position { track_id, .. } | AudioEvent::ReloadRequired { track_id, .. }
+                if *track_id == Id::from(21)
+        )),
+        "the prefetched track must not be sought: {events:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn seek_after_eof_without_prefetch_asks_to_reload() -> Result<(), CoreError> {
+    let events = seek_while_the_tail_drains(false)?;
+    assert!(
+        !events.iter().any(
+            |ev| matches!(ev, AudioEvent::Position { track_id, .. } if *track_id != Id::from(20))
+        ),
+        "no other track may be played: {events:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn seek_jumps_to_target_region_and_pause_outputs_silence() -> Result<(), CoreError> {
     let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
@@ -647,7 +710,7 @@ fn seek_jumps_to_target_region_and_pause_outputs_silence() -> Result<(), CoreErr
     let wav = build_wav_pcm16(48_000, 2, &samples);
 
     engine.load(make_source(20, "audio/wav", &wav, true, 0))?;
-    engine.seek(600)?;
+    engine.seek(Id::from(1), 600)?;
 
     assert!(pump_until(
         &factory,

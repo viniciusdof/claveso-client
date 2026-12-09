@@ -601,6 +601,42 @@ fn gapless_next_track_is_adopted_without_opening_a_new_stream() -> Result<(), Co
 }
 
 #[test]
+fn reload_request_reloads_the_playing_track_and_ignores_others() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-reload-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 0,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.audio.loaded_tracks() == vec![Id::from(101)]
+    }));
+
+    h.audio.emit(AudioEvent::ReloadRequired {
+        track_id: Id::from(999),
+        position_ms: 1_000,
+    });
+    h.audio.emit(AudioEvent::ReloadRequired {
+        track_id: Id::from(101),
+        position_ms: 30_000,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.audio.loaded_tracks() == vec![Id::from(101), Id::from(101)]
+            && h.audio.seeks() == vec![(Id::from(101), 30_000)]
+            && h.core
+                .snapshot()
+                .playback
+                .local_position
+                .is_some_and(|p| p.position_ms == 30_000)
+    }));
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn loading_a_new_track_during_a_stall_clears_buffering() -> Result<(), CoreError> {
     let root = std::env::temp_dir().join(format!("claveso-core-stall-skip-{}", Uuid::new_v4()));
     let h = start_signed_in_core(&root)?;

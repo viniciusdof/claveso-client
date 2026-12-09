@@ -87,6 +87,13 @@ pub enum AudioEvent {
         /// Track identifier that ended.
         track_id: Id,
     },
+    /// The playing track can no longer be sought locally and must be loaded again at `position_ms`.
+    ReloadRequired {
+        /// Track identifier to reload.
+        track_id: Id,
+        /// Target playback position in milliseconds.
+        position_ms: u64,
+    },
     /// Unrecoverable audio pipeline error.
     Error {
         /// Track identifier affected.
@@ -132,12 +139,12 @@ pub trait AudioBackend: Send + Sync {
     /// Returns [`CoreError::Audio`] on backend failure.
     fn resume(&self) -> Result<(), CoreError>;
 
-    /// Seeks within the currently loaded stream when supported locally.
+    /// Seeks `track_id` when it is the track being heard; other ids are ignored.
     ///
     /// # Errors
     ///
     /// Returns [`CoreError::Audio`] if local seeking fails.
-    fn seek(&self, position_ms: u64) -> Result<(), CoreError>;
+    fn seek(&self, track_id: Id, position_ms: u64) -> Result<(), CoreError>;
 
     /// Sets user volume as a percentage from 0 to 100.
     ///
@@ -188,7 +195,7 @@ impl AudioBackend for NoopAudioBackend {
         Ok(())
     }
 
-    fn seek(&self, _position_ms: u64) -> Result<(), CoreError> {
+    fn seek(&self, _track_id: Id, _position_ms: u64) -> Result<(), CoreError> {
         Ok(())
     }
 
