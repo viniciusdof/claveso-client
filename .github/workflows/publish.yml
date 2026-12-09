@@ -127,10 +127,18 @@ jobs:
           pattern: package-*
           path: dist
           merge-multiple: true
+      - name: Describe the desktop bundles
+        run: |
+          set -euo pipefail
+          shopt -s failglob
+          for bundle in dist/*.dmg dist/*.AppImage; do
+            printf '[[artifact]]\npath = "%s"\nvariant = "desktop"\nbin = []\n\n' "$bundle"
+          done >release.toml
       - id: packslip
         uses: jdx/packslip@85105b1b987eb6f1e7c90e8a7bb84ac204370749 # v1.11.6
         with:
-          artifacts: dist/*.tar.gz
+          artifacts: dist/*.tar.gz dist/*.dmg dist/*.AppImage
+          manifest: release.toml
           bin: claveso-tui
           tag: ${{ inputs.tag }}
           commit: ${{ needs.verify.outputs.revision }}

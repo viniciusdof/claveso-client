@@ -184,3 +184,99 @@ package-macos:
         target/aarch64-apple-darwin/release/claveso-tui target/x86_64-apple-darwin/release/claveso-tui
     codesign --force --sign - "$bin"
     scripts/package.sh "$bin" darwin-universal dist
+
+# Render the committed app icons from packaging/icons/claveso.svg (macOS: sips, iconutil).
+icons:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "$(uname)" != "Darwin" ]; then
+        echo "just icons needs macOS (sips, iconutil); the rendered icons are committed" >&2
+        exit 1
+    fi
+    cd packaging/icons
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    sips -s format png -z 1024 1024 claveso.svg --out "$tmp/claveso-1024.png" >/dev/null
+    mkdir "$tmp/claveso.iconset"
+    for size in 16 32 128 256 512; do
+        double=$((size * 2))
+        sips -z "$size" "$size" "$tmp/claveso-1024.png" --out "$tmp/claveso.iconset/icon_${size}x${size}.png" >/dev/null
+        sips -z "$double" "$double" "$tmp/claveso-1024.png" --out "$tmp/claveso.iconset/icon_${size}x${size}@2x.png" >/dev/null
+    done
+    iconutil -c icns "$tmp/claveso.iconset" -o claveso.icns
+    sips -z 512 512 "$tmp/claveso-1024.png" --out claveso.png >/dev/null
+
+[private]
+bundle-licenses dir:
+    mkdir -p "{{dir}}"
+    cp LICENSE THIRD_PARTY_LICENSES.html crates/claveso-app/assets/fonts/*-OFL.txt "{{dir}}/"
+    cp packaging/icons/README.md "{{dir}}/ICON-LICENSE.md"
+
+# macOS: a universal, ad-hoc signed claveso.app in dist/claveso-darwin-universal.dmg.
+bundle-macos:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "$(uname)" != "Darwin" ]; then
+        echo "just bundle-macos needs macOS (lipo, codesign, hdiutil)" >&2
+        exit 1
+    fi
+    version="$(cargo pkgid -p claveso-app | sed 's/.*[#@]//')"
+    export MACOSX_DEPLOYMENT_TARGET=13.0
+    rustup target add aarch64-apple-darwin x86_64-apple-darwin
+    for target in aarch64-apple-darwin x86_64-apple-darwin; do
+        cargo build --release --locked -p claveso-app --target "$target"
+    done
+    stage="$(mktemp -d)"
+    trap 'rm -rf "$stage"' EXIT
+    app="$stage/claveso.app"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+    lipo -create -output "$app/Contents/MacOS/claveso-app" \
+        target/aarch64-apple-darwin/release/claveso-app target/x86_64-apple-darwin/release/claveso-app
+    sed "s/@VERSION@/${version%%-*}/g" packaging/macos/Info.plist >"$app/Contents/Info.plist"
+    cp packaging/icons/claveso.icns "$app/Contents/Resources/"
+    just bundle-licenses "$app/Contents/Resources/licenses"
+    codesign --force --sign - "$app"
+    ln -s /Applications "$stage/Applications"
+    mkdir -p dist
+    hdiutil create -volname claveso -srcfolder "$stage" -ov -format UDZO dist/claveso-darwin-universal.dmg
+    (cd dist && shasum -a 256 claveso-darwin-universal.dmg >claveso-darwin-universal.dmg.sha256)
+
+linuxdeploy_ref := "1-alpha-20251107-1"
+linuxdeploy_sha256_x86_64 := "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d"
+linuxdeploy_sha256_aarch64 := "620095110d693282b8ebeb244a95b5e911cf8f65f76c88b4b47d16ae6346fcff"
+
+# Linux: an AppImage of claveso-app for the host architecture in dist/.
+bundle-linux:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "$(uname)" != "Linux" ]; then
+        echo "just bundle-linux needs Linux" >&2
+        exit 1
+    fi
+    arch="$(uname -m)"
+    case "$arch" in
+        x86_64) platform=linux-amd64 sha256="{{linuxdeploy_sha256_x86_64}}" ;;
+        aarch64) platform=linux-arm64 sha256="{{linuxdeploy_sha256_aarch64}}" ;;
+        *) echo "no linuxdeploy checksum for $arch" >&2; exit 1 ;;
+    esac
+    cargo build --release --locked -p claveso-app
+    tool="target/linuxdeploy/{{linuxdeploy_ref}}/linuxdeploy-$arch.AppImage"
+    if [ ! -x "$tool" ]; then
+        mkdir -p "$(dirname "$tool")"
+        curl -fsSL -o "$tool.part" \
+            "https://github.com/linuxdeploy/linuxdeploy/releases/download/{{linuxdeploy_ref}}/linuxdeploy-$arch.AppImage"
+        echo "$sha256  $tool.part" | sha256sum -c -
+        chmod +x "$tool.part"
+        mv "$tool.part" "$tool"
+    fi
+    appdir="$(mktemp -d)/AppDir"
+    trap 'rm -rf "$(dirname "$appdir")"' EXIT
+    just bundle-licenses "$appdir/usr/share/doc/claveso"
+    mkdir -p dist
+    APPIMAGE_EXTRACT_AND_RUN=1 LDAI_OUTPUT="dist/claveso-$platform.AppImage" \
+        "$tool" --appdir "$appdir" \
+        --executable target/release/claveso-app \
+        --desktop-file packaging/linux/claveso.desktop \
+        --icon-file packaging/icons/claveso.png \
+        --output appimage
+    (cd dist && sha256sum "claveso-$platform.AppImage" >"claveso-$platform.AppImage.sha256")

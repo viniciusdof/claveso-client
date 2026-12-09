@@ -30,6 +30,15 @@ jobs:
           - platform: darwin-universal
             runner: macos-15
             recipe: package-macos
+          - platform: app-linux-amd64
+            runner: ubuntu-24.04
+            recipe: bundle-linux
+          - platform: app-linux-arm64
+            runner: ubuntu-24.04-arm
+            recipe: bundle-linux
+          - platform: app-darwin-universal
+            runner: macos-15
+            recipe: bundle-macos
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
