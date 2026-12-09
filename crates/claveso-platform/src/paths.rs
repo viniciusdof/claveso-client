@@ -13,7 +13,7 @@ pub struct PlatformPaths {
     pub data_dir: PathBuf,
     /// Directory storing disposable cover and metadata caches.
     pub cache_dir: PathBuf,
-    /// Directory storing optional TUI diagnostic log files.
+    /// Directory storing optional client diagnostic log files.
     pub state_dir: PathBuf,
 }
 

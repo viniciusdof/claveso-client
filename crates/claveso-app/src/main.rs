@@ -81,6 +81,9 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
 }
 
 fn main() {
+    if let Err(err) = claveso_platform::init_file_logging(ClientFlavor::Desktop) {
+        eprintln!("claveso-app: file logging disabled: {err}");
+    }
     let titlebar = rune::Titlebar::new(space::LG + size::BAR_H).traffic_lights(
         space::LG + space::XS + space::MD,
         space::LG + (size::BAR_H - rune::Chrome::TRAFFIC_LIGHT) / 2.0,

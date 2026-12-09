@@ -46,6 +46,9 @@ fn parse_args() -> Result<Args, String> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = parse_args()?;
+    if let Err(err) = claveso_platform::init_file_logging(ClientFlavor::Tui) {
+        eprintln!("claveso-tui: file logging disabled: {err}");
+    }
     let dark = Palette::new(ThemeVariant::Dark).to_opentui_theme();
     let light = Palette::new(ThemeVariant::Light).to_opentui_theme();
     let options = match args.theme {
