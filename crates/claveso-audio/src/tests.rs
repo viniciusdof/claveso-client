@@ -710,7 +710,7 @@ fn seek_jumps_to_target_region_and_pause_outputs_silence() -> Result<(), CoreErr
     let wav = build_wav_pcm16(48_000, 2, &samples);
 
     engine.load(make_source(20, "audio/wav", &wav, true, 0))?;
-    engine.seek(Id::from(1), 600)?;
+    engine.seek(Id::from(20), 600)?;
 
     assert!(pump_until(
         &factory,
