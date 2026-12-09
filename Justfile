@@ -162,28 +162,20 @@ package:
     cargo build --release --locked -p claveso-tui
     scripts/package.sh target/release/claveso-tui "$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')" dist
 
-# macOS: a universal, ad-hoc signed claveso-tui archive in dist/.
+# macOS: an ad-hoc signed Apple Silicon claveso-tui archive in dist/.
 package-macos:
     #!/usr/bin/env bash
     set -euo pipefail
     if [ "$(uname)" != "Darwin" ]; then
-        echo "just package-macos needs macOS (lipo, codesign)" >&2
+        echo "just package-macos needs macOS (codesign)" >&2
         exit 1
     fi
     # OpenTUI's native archives target macOS 13.
     export MACOSX_DEPLOYMENT_TARGET=13.0
-    rustup target add aarch64-apple-darwin x86_64-apple-darwin
-    x64="{{justfile_directory()}}/target/opentui-x64"
-    MISE_DATA_DIR="$x64" MISE_ARCH=x64 mise install github:anomalyco/opentui
-    OPENTUI_LIB_DIR="$(MISE_DATA_DIR="$x64" MISE_ARCH=x64 mise where github:anomalyco/opentui)" \
-        cargo build --release --locked -p claveso-tui --target x86_64-apple-darwin
     cargo build --release --locked -p claveso-tui --target aarch64-apple-darwin
-    bin=target/universal-apple-darwin/release/claveso-tui
-    mkdir -p "$(dirname "$bin")"
-    lipo -create -output "$bin" \
-        target/aarch64-apple-darwin/release/claveso-tui target/x86_64-apple-darwin/release/claveso-tui
+    bin=target/aarch64-apple-darwin/release/claveso-tui
     codesign --force --sign - "$bin"
-    scripts/package.sh "$bin" darwin-universal dist
+    scripts/package.sh "$bin" darwin-arm64 dist
 
 # Render the committed app icons from packaging/icons/claveso.svg (macOS: sips, iconutil).
 icons:
@@ -212,34 +204,30 @@ bundle-licenses dir:
     cp LICENSE THIRD_PARTY_LICENSES.html crates/claveso-app/assets/fonts/*-OFL.txt "{{dir}}/"
     cp packaging/icons/README.md "{{dir}}/ICON-LICENSE.md"
 
-# macOS: a universal, ad-hoc signed claveso.app in dist/claveso-darwin-universal.dmg.
+# macOS: an ad-hoc signed Apple Silicon claveso.app in dist/claveso-darwin-arm64.dmg.
 bundle-macos:
     #!/usr/bin/env bash
     set -euo pipefail
     if [ "$(uname)" != "Darwin" ]; then
-        echo "just bundle-macos needs macOS (lipo, codesign, hdiutil)" >&2
+        echo "just bundle-macos needs macOS (codesign, hdiutil)" >&2
         exit 1
     fi
     version="$(cargo pkgid -p claveso-app | sed 's/.*[#@]//')"
     export MACOSX_DEPLOYMENT_TARGET=13.0
-    rustup target add aarch64-apple-darwin x86_64-apple-darwin
-    for target in aarch64-apple-darwin x86_64-apple-darwin; do
-        cargo build --release --locked -p claveso-app --target "$target"
-    done
+    cargo build --release --locked -p claveso-app --target aarch64-apple-darwin
     stage="$(mktemp -d)"
     trap 'rm -rf "$stage"' EXIT
     app="$stage/claveso.app"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-    lipo -create -output "$app/Contents/MacOS/claveso-app" \
-        target/aarch64-apple-darwin/release/claveso-app target/x86_64-apple-darwin/release/claveso-app
+    cp target/aarch64-apple-darwin/release/claveso-app "$app/Contents/MacOS/claveso-app"
     sed "s/@VERSION@/${version%%-*}/g" packaging/macos/Info.plist >"$app/Contents/Info.plist"
     cp packaging/icons/claveso.icns "$app/Contents/Resources/"
     just bundle-licenses "$app/Contents/Resources/licenses"
     codesign --force --sign - "$app"
     ln -s /Applications "$stage/Applications"
     mkdir -p dist
-    hdiutil create -volname claveso -srcfolder "$stage" -ov -format UDZO dist/claveso-darwin-universal.dmg
-    (cd dist && shasum -a 256 claveso-darwin-universal.dmg >claveso-darwin-universal.dmg.sha256)
+    hdiutil create -volname claveso -srcfolder "$stage" -ov -format UDZO dist/claveso-darwin-arm64.dmg
+    (cd dist && shasum -a 256 claveso-darwin-arm64.dmg >claveso-darwin-arm64.dmg.sha256)
 
 linuxdeploy_ref := "1-alpha-20251107-1"
 linuxdeploy_sha256_x86_64 := "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d"

@@ -27,7 +27,7 @@ jobs:
           - platform: linux-arm64
             runner: ubuntu-24.04-arm
             recipe: package
-          - platform: darwin-universal
+          - platform: darwin-arm64
             runner: macos-15
             recipe: package-macos
           - platform: app-linux-amd64
@@ -36,7 +36,7 @@ jobs:
           - platform: app-linux-arm64
             runner: ubuntu-24.04-arm
             recipe: bundle-linux
-          - platform: app-darwin-universal
+          - platform: app-darwin-arm64
             runner: macos-15
             recipe: bundle-macos
     runs-on: ${{ matrix.runner }}
