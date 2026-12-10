@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.0.2] - 2026-12-10
+
+### Added
+
+- Add Windows desktop and TUI support with modular packaging (5398c17)
+
+### Fixed
+
+- **app:** Improve album scroll, compact layout, and popovers (efaeb01)
+- **platform:** Satisfy Windows clippy pedantic lints (9f6e518)
 ## [0.0.1] - 2026-12-09
 
 ### Added
