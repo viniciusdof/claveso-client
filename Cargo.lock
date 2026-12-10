@@ -800,8 +800,8 @@ dependencies = [
 
 [[package]]
 name = "claveso-protocol"
-version = "0.0.1"
-source = "git+https://github.com/viniciusdof/claveso-server.git?tag=v0.0.1#cb8a1beae8ce275b9867ee8a53845471a350af91"
+version = "0.0.2"
+source = "git+https://github.com/viniciusdof/claveso-server.git?tag=v0.0.2#abb339c98c4532959fc679be5dd992d4aad64c04"
 dependencies = [
  "serde",
  "serde_json",
@@ -809,8 +809,8 @@ dependencies = [
 
 [[package]]
 name = "claveso-sdk"
-version = "0.0.1"
-source = "git+https://github.com/viniciusdof/claveso-server.git?tag=v0.0.1#cb8a1beae8ce275b9867ee8a53845471a350af91"
+version = "0.0.2"
+source = "git+https://github.com/viniciusdof/claveso-server.git?tag=v0.0.2#abb339c98c4532959fc679be5dd992d4aad64c04"
 dependencies = [
  "bytes",
  "claveso-protocol",

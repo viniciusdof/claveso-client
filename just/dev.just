@@ -2,8 +2,13 @@
 set shell := ["bash", "-cu"]
 set working-directory := '..'
 
-# Start ../claveso-server in the background for manual live checks, waiting until it is ready.
+# List dev targets.
 [default]
+[private]
+help:
+    @{{ just_executable() }} --list dev
+
+# Start ../claveso-server in the background for manual live checks, waiting until it is ready.
 start:
     pitchfork start server
 
