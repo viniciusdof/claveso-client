@@ -10,13 +10,15 @@ use crate::{icons, overlays, screens};
 
 pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let p = state.palette();
+    cx.caption_color(p.soft);
+    let insets = cx.chrome_insets();
     let right_col = col()
         .key("right-shell")
         .grow(1.0)
         .h_full()
         .min_w(0.0)
         .gap(space::MD)
-        .child(top_bar::top_bar(state))
+        .child(top_bar::top_bar(state, insets.trailing))
         .child(main_pane(state))
         .child(player_bar::player_bar(state));
 
@@ -27,7 +29,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         .fill(p.bg)
         .padding(space::LG)
         .gap(space::MD)
-        .child(sidebar::sidebar(state, cx.chrome_insets().leading > 0.0))
+        .child(sidebar::sidebar(state, insets.leading > 0.0))
         .child(right_col);
 
     match overlays::view(state) {

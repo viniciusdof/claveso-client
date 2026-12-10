@@ -23,22 +23,28 @@ jobs:
         include:
           - platform: linux-amd64
             runner: ubuntu-24.04
-            recipe: package
+            recipe: dist tui
           - platform: linux-arm64
             runner: ubuntu-24.04-arm
-            recipe: package
+            recipe: dist tui
           - platform: darwin-arm64
             runner: macos-15
-            recipe: package-macos
+            recipe: dist tui
+          - platform: windows-amd64
+            runner: windows-2025
+            recipe: dist tui
           - platform: app-linux-amd64
             runner: ubuntu-24.04
-            recipe: bundle-linux
+            recipe: dist app
           - platform: app-linux-arm64
             runner: ubuntu-24.04-arm
-            recipe: bundle-linux
+            recipe: dist app
           - platform: app-darwin-arm64
             runner: macos-15
-            recipe: bundle-macos
+            recipe: dist app
+          - platform: app-windows-amd64
+            runner: windows-2025
+            recipe: dist app
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:

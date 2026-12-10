@@ -19,6 +19,15 @@ pub struct DesktopSetup {
 /// Builds the desktop setup for `flavor`.
 #[must_use]
 pub fn desktop_setup(flavor: ClientFlavor) -> DesktopSetup {
+    desktop_setup_with_media(flavor, Arc::new(DesktopMediaControls::new()))
+}
+
+/// Builds the desktop setup for `flavor` using a caller-owned [`DesktopMediaControls`] bridge.
+#[must_use]
+pub fn desktop_setup_with_media(
+    flavor: ClientFlavor,
+    media_controls: Arc<DesktopMediaControls>,
+) -> DesktopSetup {
     let paths = PlatformPaths::resolve();
     let secrets_path = paths
         .data_dir
@@ -27,6 +36,6 @@ pub fn desktop_setup(flavor: ClientFlavor) -> DesktopSetup {
         config: CoreConfig::builder(flavor, paths.data_dir, paths.cache_dir),
         adapters: PlatformAdapters::builder()
             .secrets(Arc::new(DesktopSecretStore::new(secrets_path)))
-            .media_controls(Arc::new(DesktopMediaControls::new())),
+            .media_controls(media_controls),
     }
 }

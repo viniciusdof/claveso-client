@@ -11,6 +11,7 @@ use claveso_core::protocol::{
     PlaylistDetail, SearchResults, Track,
 };
 use claveso_core::{AppSnapshot, Command, CoreHandle, EventSubscription, ProfileId, RequestId};
+use claveso_platform::DesktopMediaControls;
 use rune::{Drag, Phase, TextEdit, Waker};
 
 pub(crate) use self::covers::{COVER_LARGE, COVER_THUMB, Covers};
@@ -82,6 +83,7 @@ pub(crate) struct Pending {
 pub(crate) struct AppState {
     pub(crate) core: Option<CoreHandle>,
     pub(crate) events: Option<EventSubscription>,
+    pub(crate) media_controls: Option<Arc<DesktopMediaControls>>,
     pub(crate) snapshot: Arc<AppSnapshot>,
     pub(crate) theme: Theme,
 
@@ -113,6 +115,7 @@ impl Default for AppState {
         Self {
             core: None,
             events: None,
+            media_controls: None,
             snapshot: Arc::new(AppSnapshot::default()),
             theme: Theme::new(ThemeVariant::Dark),
             route: Route::Home,
@@ -139,6 +142,13 @@ impl Default for AppState {
 }
 
 impl AppState {
+    pub(crate) fn with_media_controls(media_controls: Arc<DesktopMediaControls>) -> Self {
+        Self {
+            media_controls: Some(media_controls),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn attach_image_cache(&mut self, waker: Waker) {
         self.covers.attach(waker);
     }

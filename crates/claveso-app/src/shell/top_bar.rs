@@ -6,7 +6,7 @@ use crate::state::{AppState, Popover, Route};
 use crate::theme::{MONO_MD, MONO_SM, RADIUS, TYPE_BODY, size, space};
 use claveso_core::format as fmt;
 
-pub(super) fn top_bar(state: &AppState) -> El {
+pub(super) fn top_bar(state: &AppState, trailing_inset: f32) -> El {
     let mut left = row()
         .key("top-left")
         .gap(space::SM)
@@ -31,10 +31,16 @@ pub(super) fn top_bar(state: &AppState) -> El {
         );
     }
 
+    let trailing_pad = if trailing_inset > 0.0 {
+        (trailing_inset - space::LG + space::MD).max(0.0)
+    } else {
+        0.0
+    };
     row()
         .key("top-bar")
         .w_full()
         .h(size::BAR_H)
+        .pr(trailing_pad)
         .window_drag()
         .center_y()
         .justify_between()

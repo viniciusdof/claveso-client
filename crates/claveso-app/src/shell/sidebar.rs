@@ -10,7 +10,7 @@ const SIDEBAR_PLAYLIST_LIMIT: usize = 8;
 
 pub(super) fn sidebar(state: &AppState, traffic_lights: bool) -> El {
     let p = state.palette();
-    let header = row()
+    let mut header = row()
         .key("sidebar-header")
         .h(size::BAR_H)
         .px(space::MD)
@@ -35,6 +35,9 @@ pub(super) fn sidebar(state: &AppState, traffic_lights: bool) -> El {
                 .on_press(|s: &mut AppState| s.start_new_playlist(Vec::new()))
                 .child(icon(&icons::PLUS, size::ICON_SM).color(p.faint)),
         );
+    if !traffic_lights {
+        header = header.window_drag();
+    }
 
     let mut nav = col()
         .key("sidebar-nav")

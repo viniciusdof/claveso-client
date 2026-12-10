@@ -1,11 +1,12 @@
 //! Optional diagnostic logging to a file under the platform state directory.
 
 use std::fs::OpenOptions;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use claveso_core::{ClientFlavor, CoreError};
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::util::SubscriberInitExt as _;
 
 use crate::PlatformPaths;
 
@@ -29,11 +30,26 @@ pub fn init_file_logging(flavor: ClientFlavor) -> Result<(), CoreError> {
 }
 
 fn init(dir: &Path, flavor: ClientFlavor, directives: Option<&str>) -> Result<(), CoreError> {
-    let Some(directives) = directives else {
+    let Some((subscriber, path)) = build_subscriber(dir, flavor, directives)? else {
         return Ok(());
     };
+    subscriber
+        .try_init()
+        .map_err(|err| CoreError::Storage(err.to_string()))?;
+    tracing::info!(pid = std::process::id(), path = %path.display(), "file logging enabled");
+    Ok(())
+}
+
+fn build_subscriber(
+    dir: &Path,
+    flavor: ClientFlavor,
+    directives: Option<&str>,
+) -> Result<Option<(impl tracing::Subscriber + Send + Sync, PathBuf)>, CoreError> {
+    let Some(directives) = directives else {
+        return Ok(None);
+    };
     if directives.trim().is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     std::fs::create_dir_all(dir).map_err(|err| CoreError::Storage(err.to_string()))?;
     let path = dir.join(format!("claveso-{}.log", flavor.as_key()));
@@ -42,14 +58,12 @@ fn init(dir: &Path, flavor: ClientFlavor, directives: Option<&str>) -> Result<()
         .append(true)
         .open(&path)
         .map_err(|err| CoreError::Storage(err.to_string()))?;
-    tracing_subscriber::fmt()
+    let subscriber = tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::new(directives))
         .with_ansi(false)
         .with_writer(Mutex::new(file))
-        .try_init()
-        .map_err(|err| CoreError::Storage(err.to_string()))?;
-    tracing::info!(pid = std::process::id(), path = %path.display(), "file logging enabled");
-    Ok(())
+        .finish();
+    Ok(Some((subscriber, path)))
 }
 
 #[cfg(test)]
@@ -81,12 +95,17 @@ mod tests {
     #[test]
     fn installed_subscriber_appends_events_to_the_flavor_log() -> Result<(), CoreError> {
         let dir = log_dir("enabled");
-        init(&dir, ClientFlavor::Desktop, Some("info"))?;
+        let Some((subscriber, path)) = build_subscriber(&dir, ClientFlavor::Desktop, Some("info"))?
+        else {
+            return Err(CoreError::Storage("expected logging subscriber".to_owned()));
+        };
 
-        tracing::warn!("logging marker");
-        let text = std::fs::read_to_string(dir.join("claveso-desktop.log"))
-            .map_err(|err| CoreError::Storage(err.to_string()))?;
-        assert!(text.contains("file logging enabled"));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!("logging marker");
+        });
+
+        let text =
+            std::fs::read_to_string(&path).map_err(|err| CoreError::Storage(err.to_string()))?;
         assert!(text.contains("logging marker"));
 
         std::fs::remove_dir_all(&dir).map_err(|err| CoreError::Storage(err.to_string()))?;

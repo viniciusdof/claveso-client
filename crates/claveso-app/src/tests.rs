@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use claveso_core::protocol::{Id, SessionCommand};
 use claveso_core::testing::FakeServer;
 use claveso_core::{CoreError, CoreHandle};
-use rune::{Env, Runtime, TextEdit};
+use rune::{ChromeInsets, Env, Runtime, TextEdit};
 
 use crate::fixtures::{fixtures, start_fake_core};
 use crate::shell;
@@ -373,6 +373,37 @@ fn global_shortcuts_match_the_tui_keymap() -> Result<(), String> {
     rt.invalidate();
     rt.frame(1.0 / 60.0);
     assert!(rt.find("help-modal").is_some());
+
+    core.shutdown();
+    Ok(())
+}
+
+#[test]
+fn windows_caption_insets_clear_profile_button() -> Result<(), String> {
+    let (mut rt, core, _server) = signed_in_app()?;
+    let (x_default, _) = rt
+        .find("top-profile")
+        .ok_or("top-profile button not found")?;
+
+    let mut insets = ChromeInsets::default();
+    insets.trailing = 138.0;
+    insets.height = 56.0;
+    rt.set_chrome_insets(insets);
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+
+    let (x_windows, _) = rt
+        .find("top-profile")
+        .ok_or("top-profile button not found with caption insets")?;
+    assert!(
+        x_windows < x_default - 120.0,
+        "expected top-profile ({x_windows}) to shift left of Windows caption buttons (default {x_default})"
+    );
+    assert!(
+        x_windows < 1440.0 - insets.trailing,
+        "expected top-profile ({x_windows}) to stay clear of trailing caption inset"
+    );
 
     core.shutdown();
     Ok(())

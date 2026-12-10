@@ -1,5 +1,7 @@
 //! Desktop GUI client for Claveso powered by `anomalyco/rune`.
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 #[cfg(any(test, feature = "scenes"))]
 mod fixtures;
 mod icons;
@@ -20,6 +22,8 @@ use std::time::Duration;
 
 use claveso_audio::AudioEngine;
 use claveso_core::{ClientFlavor, Core};
+use claveso_platform::DesktopMediaControls;
+use rune::raw_window_handle::RawWindowHandle;
 use rune::{AppSpec, KeyEvent, Tx, Waker};
 use tracing::{error, info};
 
@@ -40,7 +44,10 @@ fn setup(state: &mut AppState, waker: Waker) {
     if state.core.is_some() {
         return;
     }
-    let setup = claveso_platform::desktop_setup(ClientFlavor::Desktop);
+    let setup = match state.media_controls.clone() {
+        Some(media) => claveso_platform::desktop_setup_with_media(ClientFlavor::Desktop, media),
+        None => claveso_platform::desktop_setup(ClientFlavor::Desktop),
+    };
     let config = match setup.config.player_mode(true).build() {
         Ok(cfg) => cfg,
         Err(err) => {
@@ -84,6 +91,14 @@ fn main() {
     if let Err(err) = claveso_platform::init_file_logging(ClientFlavor::Desktop) {
         eprintln!("claveso-app: file logging disabled: {err}");
     }
+    #[cfg(target_os = "windows")]
+    rune::set_app_icon_resource(1);
+
+    let media_controls = Arc::new(DesktopMediaControls::new());
+    let media_for_state = Arc::clone(&media_controls);
+    let media_for_attach = Arc::clone(&media_controls);
+    let media_for_detach = media_controls;
+
     let titlebar = rune::Titlebar::new(space::LG + size::BAR_H).traffic_lights(
         space::LG + space::XS + space::MD,
         space::LG + (size::BAR_H - rune::Chrome::TRAFFIC_LIGHT) / 2.0,
@@ -98,6 +113,17 @@ fn main() {
         #[cfg(feature = "scenes")]
         scenes: scenes::SCENES,
         ..AppSpec::new("Claveso", (1440.0, 900.0), AppState::default, shell::view)
+    })
+    .init(move || AppState::with_media_controls(media_for_state))
+    .on_window(move |window| {
+        let _ = window.with_raw_handle(|handle| {
+            if let RawWindowHandle::Win32(win32) = handle.as_raw() {
+                media_for_attach.attach_hwnd(win32.hwnd);
+            }
+        });
+    })
+    .on_window_released(move |_| {
+        media_for_detach.detach_hwnd();
     })
     .titlebar(titlebar)
     .run();
