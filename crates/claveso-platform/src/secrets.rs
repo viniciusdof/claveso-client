@@ -239,6 +239,13 @@ fn write_owner_only(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
     Ok(())
 }
 
+#[cfg_attr(
+    not(unix),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "unix enforces 0600 permissions and returns io errors"
+    )
+)]
 fn enforce_owner_only(path: &Path) -> Result<(), CoreError> {
     #[cfg(unix)]
     {

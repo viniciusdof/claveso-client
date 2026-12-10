@@ -137,14 +137,14 @@ impl MediaControls for DesktopMediaControls {
 
 fn create_controls(hwnd: Option<NonZeroIsize>) -> Option<OsMediaControls> {
     #[cfg(target_os = "windows")]
-    let raw_hwnd = match hwnd {
-        Some(handle) => Some(std::ptr::without_provenance_mut(
-            handle.get().cast_unsigned(),
-        )),
-        None => {
+    let raw_hwnd = {
+        let Some(handle) = hwnd else {
             debug!("OS media controls deferred until a native window handle is attached");
             return None;
-        }
+        };
+        Some(std::ptr::without_provenance_mut(
+            handle.get().cast_unsigned(),
+        ))
     };
     #[cfg(not(target_os = "windows"))]
     let raw_hwnd = {
