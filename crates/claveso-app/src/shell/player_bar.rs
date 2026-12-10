@@ -10,8 +10,29 @@ use crate::widgets::{
 };
 use claveso_core::format as fmt;
 
-pub(super) fn player_bar(state: &AppState) -> El {
+pub(super) fn player_bar(state: &AppState, compact: bool) -> El {
     let p = state.palette();
+    if compact {
+        return col()
+            .key("floating-player-bar")
+            .w_full()
+            .px(space::XL)
+            .py(space::MD)
+            .gap(space::SM)
+            .radius(RADIUS)
+            .fill(p.well)
+            .border(size::HAIRLINE, p.line)
+            .child(
+                row()
+                    .w_full()
+                    .gap(space::LG)
+                    .center_y()
+                    .child(transport(state))
+                    .child(now_playing(state, true))
+                    .child(track_actions(state, true)),
+            )
+            .child(progress(state, false));
+    }
     row()
         .key("floating-player-bar")
         .w_full()
@@ -23,9 +44,9 @@ pub(super) fn player_bar(state: &AppState) -> El {
         .border(size::HAIRLINE, p.line)
         .center_y()
         .child(transport(state))
-        .child(progress(state))
-        .child(now_playing(state))
-        .child(track_actions(state))
+        .child(progress(state, true))
+        .child(now_playing(state, false))
+        .child(track_actions(state, false))
 }
 
 fn transport(state: &AppState) -> El {
@@ -99,7 +120,7 @@ fn transport(state: &AppState) -> El {
         )
 }
 
-fn progress(state: &AppState) -> El {
+fn progress(state: &AppState, show_volume: bool) -> El {
     let p = state.palette();
     let dur_ms = state
         .snapshot
@@ -116,9 +137,8 @@ fn progress(state: &AppState) -> El {
         Some((Scrub::Progress, ratio)) => ratio,
         _ => ratio_of(pos_ms, dur_ms),
     };
-    let volume = state.snapshot.connect.session.volume;
 
-    row()
+    let mut out = row()
         .key("player-progress-row")
         .grow(1.0)
         .min_w(0.0)
@@ -140,19 +160,27 @@ fn progress(state: &AppState) -> El {
                 }
             },
         ))
-        .child(text(fmt::duration_ms(dur_ms)).font(MONO_SM).color(p.faint))
-        .child(popover_button(
-            state,
-            "player-volume-btn",
-            format!("Volume ({volume}%)"),
-            if volume == 0 {
-                &icons::VOLUME_MUTE
-            } else {
-                &icons::VOLUME
-            },
-            Popover::Volume,
-            false,
-        ))
+        .child(text(fmt::duration_ms(dur_ms)).font(MONO_SM).color(p.faint));
+    if show_volume {
+        out = out.child(volume_button(state));
+    }
+    out
+}
+
+fn volume_button(state: &AppState) -> El {
+    let volume = state.snapshot.connect.session.volume;
+    popover_button(
+        state,
+        "player-volume-btn",
+        format!("Volume ({volume}%)"),
+        if volume == 0 {
+            &icons::VOLUME_MUTE
+        } else {
+            &icons::VOLUME
+        },
+        Popover::Volume,
+        false,
+    )
 }
 
 fn ratio_of(pos_ms: u64, dur_ms: u64) -> f32 {
@@ -169,13 +197,17 @@ fn ratio_of(pos_ms: u64, dur_ms: u64) -> f32 {
     ratio
 }
 
-fn now_playing(state: &AppState) -> El {
+fn now_playing(state: &AppState, flex: bool) -> El {
     let p = state.palette();
-    let base = row()
-        .w(size::NOW_PLAYING_W)
-        .min_w(0.0)
-        .gap(space::LG)
-        .center_y();
+    let base = if flex {
+        row().grow(1.0).min_w(0.0).gap(space::MD).center_y()
+    } else {
+        row()
+            .w(size::NOW_PLAYING_W)
+            .min_w(0.0)
+            .gap(space::LG)
+            .center_y()
+    };
     let Some(track) = state.snapshot.now_playing.track.as_ref() else {
         return base
             .key("player-now-playing")
@@ -275,7 +307,7 @@ fn popover_button(
         }))
 }
 
-fn track_actions(state: &AppState) -> El {
+fn track_actions(state: &AppState, show_volume: bool) -> El {
     let p = state.palette();
     let session = &state.snapshot.connect.session;
     let mut out = row().key("player-actions").gap(space::XS).center_y();
@@ -295,6 +327,9 @@ fn track_actions(state: &AppState) -> El {
                 p,
                 move |s: &mut AppState| s.navigate(Route::SongDetail(id)),
             ));
+    }
+    if show_volume {
+        out = out.child(volume_button(state));
     }
     out.child(popover_button(
         state,

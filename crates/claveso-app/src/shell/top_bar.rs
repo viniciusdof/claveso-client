@@ -6,13 +6,14 @@ use crate::state::{AppState, Popover, Route};
 use crate::theme::{MONO_MD, MONO_SM, RADIUS, TYPE_BODY, size, space};
 use claveso_core::format as fmt;
 
-pub(super) fn top_bar(state: &AppState, trailing_inset: f32) -> El {
+pub(super) fn top_bar(state: &AppState, trailing_inset: f32, compact: bool) -> El {
     let mut left = row()
         .key("top-left")
+        .min_w(0.0)
         .gap(space::SM)
         .center_y()
         .child(home_button(state))
-        .child(search_box(state));
+        .child(search_box(state, compact));
     if !state.history_stack.is_empty() {
         let p = state.palette();
         left = left.child(
@@ -67,7 +68,7 @@ fn home_button(state: &AppState) -> El {
         .child(text("Home").font(MONO_MD).color(fg))
 }
 
-fn search_box(state: &AppState) -> El {
+fn search_box(state: &AppState, compact: bool) -> El {
     let p = state.palette();
     if state.route == Route::Search {
         return text_input(&state.search_input, TYPE_BODY)
@@ -76,7 +77,11 @@ fn search_box(state: &AppState) -> El {
             .label("Search library")
             .placeholder("Search artists, albums, tracks...", p.faint)
             .color(p.fg)
-            .w(size::SEARCH_W)
+            .w(if compact {
+                size::SEARCH_W_SM
+            } else {
+                size::SEARCH_W
+            })
             .py(space::MD)
             .px(space::LG)
             .radius(RADIUS)

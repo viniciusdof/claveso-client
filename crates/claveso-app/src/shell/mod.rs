@@ -12,15 +12,17 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let p = state.palette();
     cx.caption_color(p.soft);
     let insets = cx.chrome_insets();
+    let (window_w, _) = cx.window_size();
+    let compact = window_w < size::COMPACT_W;
     let right_col = col()
         .key("right-shell")
         .grow(1.0)
         .h_full()
         .min_w(0.0)
         .gap(space::MD)
-        .child(top_bar::top_bar(state, insets.trailing))
-        .child(main_pane(state))
-        .child(player_bar::player_bar(state));
+        .child(top_bar::top_bar(state, insets.trailing, compact))
+        .child(main_pane(state, compact))
+        .child(player_bar::player_bar(state, compact));
 
     let shell = row()
         .key("app-shell")
@@ -38,7 +40,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
 }
 
-fn main_pane(state: &AppState) -> El {
+fn main_pane(state: &AppState, compact: bool) -> El {
     let p = state.palette();
     let body = match state.route {
         Route::Home => screens::home::view(state),
@@ -47,7 +49,7 @@ fn main_pane(state: &AppState) -> El {
         Route::Artists => screens::library::artists(state),
         Route::Playlists => screens::library::playlists(state),
         Route::History => screens::library::history(state),
-        Route::AlbumDetail(id) => screens::album::view(state, id),
+        Route::AlbumDetail(id) => screens::album::view(state, id, compact),
         Route::ArtistDetail(id) => screens::artist::view(state, id),
         Route::PlaylistDetail(id) => screens::playlist::view(state, id),
         Route::SongDetail(id) => screens::song::view(state, id),
@@ -67,12 +69,16 @@ fn main_pane(state: &AppState) -> El {
     if let Some(banner) = &state.banner {
         pane = pane.child(banner_view(state, banner));
     }
-    pane.child(
-        body.scroll(ScrollSpec::default())
-            .grow(1.0)
-            .shrink()
-            .min_h(0.0),
-    )
+    if matches!(state.route, Route::AlbumDetail(_)) {
+        pane.child(body.grow(1.0).shrink().min_h(0.0))
+    } else {
+        pane.child(
+            body.scroll(ScrollSpec::default())
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0),
+        )
+    }
 }
 
 fn banner_view(state: &AppState, banner: &Banner) -> El {

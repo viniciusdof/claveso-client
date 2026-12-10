@@ -40,7 +40,11 @@ pub(crate) fn view(state: &AppState) -> El {
     if filter.shows_playlists() && !state.library.playlists.is_empty() {
         out = out.child(section_title("Playlists", p)).child(
             state.library.playlists.iter().take(CARD_LIMIT).fold(
-                row().key("home-playlists-row").w_full().gap(space::LG),
+                row()
+                    .key("home-playlists-row")
+                    .w_full()
+                    .flex_wrap()
+                    .gap(space::LG),
                 |acc, pl| acc.child(playlist_card(pl, p)),
             ),
         );
@@ -48,7 +52,11 @@ pub(crate) fn view(state: &AppState) -> El {
     if filter.shows_albums() && !state.library.albums.is_empty() {
         out = out.child(section_title("Albums", p)).child(
             state.library.albums.iter().take(CARD_LIMIT).fold(
-                row().key("home-albums-row").w_full().gap(space::LG),
+                row()
+                    .key("home-albums-row")
+                    .w_full()
+                    .flex_wrap()
+                    .gap(space::LG),
                 |acc, album| acc.child(album_card(state, "home-album", album)),
             ),
         );
@@ -56,7 +64,11 @@ pub(crate) fn view(state: &AppState) -> El {
     if filter.shows_artists() && !state.library.artists.is_empty() {
         out = out.child(section_title("Artists", p)).child(
             state.library.artists.iter().take(ARTIST_LIMIT).fold(
-                row().key("home-artists-row").w_full().gap(space::XL),
+                row()
+                    .key("home-artists-row")
+                    .w_full()
+                    .flex_wrap()
+                    .gap(space::XL),
                 |acc, artist| acc.child(artist_card("home-artist", artist, p)),
             ),
         );

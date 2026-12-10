@@ -408,3 +408,194 @@ fn windows_caption_insets_clear_profile_button() -> Result<(), String> {
     core.shutdown();
     Ok(())
 }
+
+#[test]
+fn album_detail_scrolls_to_reach_later_tracks() -> Result<(), String> {
+    for (w, h) in [(960.0, 640.0), (1440.0, 900.0)] {
+        let server = FakeServer::new(fixtures());
+        let core = start_fake_core(&server).map_err(|e| e.to_string())?;
+        let mut state = AppState::default();
+        state.attach_image_cache(Arc::new(|| {}));
+        state.attach_core(core.clone());
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(state, shell::view, (w, h), env);
+        rt.frame(0.0);
+
+        rt.state.sign_in.user = TextEdit::new("vinicius");
+        rt.state.sign_in.pass = TextEdit::new("secret");
+        rt.invalidate();
+        tap(&mut rt, "signin-submit")?;
+        assert!(
+            wait_state(&mut rt, |s| s.modal.is_none()
+                && !s.library.albums.is_empty()),
+            "expected sign-in at {w}x{h}"
+        );
+
+        let artist = claveso_core::testing::artist_ref(10, "Vitor Brauer");
+        let album = claveso_core::testing::album(99, "Long Album", &artist);
+        let tracks: Vec<_> = (1..=34_i64)
+            .map(|n| claveso_core::testing::track(1000 + n, &format!("Track {n}"), &album))
+            .collect();
+        rt.state.library.detail =
+            Detail::Album(Box::new(claveso_core::testing::album_detail(album, tracks)));
+        rt.state.route = Route::AlbumDetail(Id::from(99));
+        rt.invalidate();
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+
+        let (_, y_play_before) = rt
+            .find("album-play-btn")
+            .ok_or("play button not found in album detail")?;
+        let (_, y_cover_before) = rt
+            .find("album-right-art")
+            .ok_or("album cover not found in album detail")?;
+        let (x, y_before) = rt
+            .find("album-track-1034")
+            .ok_or("last track not found in album detail")?;
+        let (mid_x, mid_y) = rt
+            .find("album-track-1002")
+            .ok_or("second track not found in album detail")?;
+        rt.window_wheel(mid_x, mid_y, -1200.0);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+
+        let (_, y_after) = rt
+            .find("album-track-1034")
+            .ok_or("last track not found after scrolling")?;
+        let (_, y_play_after) = rt
+            .find("album-play-btn")
+            .ok_or("play button not found after scrolling")?;
+        let (_, y_cover_after) = rt
+            .find("album-right-art")
+            .ok_or("album cover not found after scrolling")?;
+        assert!(
+            y_after < y_before - 200.0,
+            "expected last track at {w}x{h} (x={x}) to scroll upward (before={y_before}, after={y_after})"
+        );
+        assert!(
+            (y_play_after - y_play_before).abs() < 0.5,
+            "expected album actions at {w}x{h} to stay pinned (before={y_play_before}, after={y_play_after})"
+        );
+        assert!(
+            (y_cover_after - y_cover_before).abs() < 0.5,
+            "expected album cover at {w}x{h} to stay pinned (before={y_cover_before}, after={y_cover_after})"
+        );
+
+        core.shutdown();
+    }
+    Ok(())
+}
+
+#[test]
+fn responsive_layouts_fit_across_window_sizes() -> Result<(), String> {
+    for (w, h) in [
+        (960.0, 640.0),
+        (1180.0, 760.0),
+        (1220.0, 760.0),
+        (1440.0, 900.0),
+    ] {
+        let server = FakeServer::new(fixtures());
+        let core = start_fake_core(&server).map_err(|e| e.to_string())?;
+        let mut state = AppState::default();
+        state.attach_image_cache(Arc::new(|| {}));
+        state.attach_core(core.clone());
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(state, shell::view, (w, h), env);
+        rt.frame(0.0);
+
+        rt.state.sign_in.user = TextEdit::new("vinicius");
+        rt.state.sign_in.pass = TextEdit::new("secret");
+        rt.invalidate();
+        tap(&mut rt, "signin-submit")?;
+        assert!(
+            wait_state(&mut rt, |s| s.modal.is_none()
+                && !s.library.albums.is_empty()),
+            "expected sign-in at {w}x{h}"
+        );
+
+        open_album(&mut rt)?;
+        play_album(&mut rt)?;
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+
+        let rect = |rt: &Runtime<AppState>, key: &str| -> Result<[f32; 4], String> {
+            rt.presented(key)
+                .map(|(r, _)| r)
+                .ok_or_else(|| format!("missing {key:?} at {w}x{h}"))
+        };
+
+        let bar = rect(&rt, "floating-player-bar")?;
+        let devices = rect(&rt, "player-devices-btn")?;
+        let progress = rect(&rt, "player-progress")?;
+        let now_playing = rect(&rt, "player-now-playing")?;
+        assert!(
+            devices[0] + devices[2] <= bar[0] + bar[2] + 1.0,
+            "devices button overflowed player bar at {w}x{h}: devices={devices:?} bar={bar:?}"
+        );
+        assert!(
+            progress[2] >= 120.0,
+            "progress slider collapsed at {w}x{h}: progress={progress:?}"
+        );
+        let progress_overlaps_now = progress[0] < now_playing[0] + now_playing[2]
+            && progress[0] + progress[2] > now_playing[0]
+            && progress[1] < now_playing[1] + now_playing[3]
+            && progress[1] + progress[3] > now_playing[1];
+        assert!(
+            !progress_overlaps_now,
+            "progress slider overlapped now playing at {w}x{h}: progress={progress:?} now={now_playing:?}"
+        );
+
+        let pane = rect(&rt, "main-pane")?;
+        let heading = rect(&rt, "album-heading")?;
+        let search = rect(&rt, "album-search")?;
+        let cover = rect(&rt, "album-right-art")?;
+        let track = rect(&rt, "album-track-101")?;
+        assert!(
+            heading[3] < 200.0,
+            "album heading stretched vertically at {w}x{h}: heading={heading:?}"
+        );
+        assert!(
+            search[0] + search[2] <= pane[0] + pane[2] + 1.0,
+            "album search overflowed main pane at {w}x{h}: search={search:?} pane={pane:?}"
+        );
+        let search_overlaps_cover = search[0] < cover[0] + cover[2]
+            && search[0] + search[2] > cover[0]
+            && search[1] < cover[1] + cover[3]
+            && search[1] + search[3] > cover[1];
+        assert!(
+            !search_overlaps_cover,
+            "album search overlapped cover at {w}x{h}: search={search:?} cover={cover:?}"
+        );
+        assert!(
+            track[0] + track[2] <= pane[0] + pane[2] + 1.0,
+            "album track row overflowed main pane at {w}x{h}: track={track:?} pane={pane:?}"
+        );
+        assert!(
+            track[2] >= 520.0,
+            "album track row too narrow at {w}x{h}: track={track:?}"
+        );
+
+        tap(&mut rt, "player-volume-btn")?;
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        let vol = rect(&rt, "volume-popover")?;
+        assert!(
+            vol[1] + vol[3] <= bar[1] + 1.0,
+            "volume popover overlapped player bar at {w}x{h}: vol={vol:?} bar={bar:?}"
+        );
+        assert!(
+            vol[0] >= 0.0 && vol[0] + vol[2] <= w + 1.0,
+            "volume popover clipped outside window at {w}x{h}: vol={vol:?}"
+        );
+
+        core.shutdown();
+    }
+    Ok(())
+}

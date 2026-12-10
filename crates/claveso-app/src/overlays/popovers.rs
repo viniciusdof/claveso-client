@@ -4,9 +4,7 @@ use rune::{Align, Drag, El, Side, col, el, icon, row, text};
 
 use crate::icons;
 use crate::state::{AppState, Modal, Route, Scrub};
-use crate::theme::{
-    MONO_MD, MONO_SM, RADIUS, TYPE_BODY_BOLD, TYPE_CAPTION, ThemeVariant, size, space,
-};
+use crate::theme::{MONO_SM, RADIUS, TYPE_BODY_BOLD, TYPE_CAPTION, ThemeVariant, size, space};
 use crate::widgets::{
     MenuItem, POPOVER_LYRICS, divider, lyrics_lines, menu_row, popover_frame, popover_header,
     popover_list, ratio_to_u64, slider, truncated_text,
@@ -185,46 +183,53 @@ pub(super) fn volume(state: &AppState) -> El {
         "player-volume-btn",
         Side::Top,
         Align::Center,
-        size::POPOVER_SM_W,
+        size::POPOVER_VOL_W,
         p,
     )
+    .px(space::LG)
+    .py(space::MD)
     .child(
         row()
             .w_full()
-            .justify_between()
+            .gap(space::MD)
             .center_y()
             .child(
-                row()
-                    .gap(space::SM)
-                    .center_y()
-                    .child(
-                        el().key("vol-mute-btn")
-                            .role("button")
-                            .label("Mute")
-                            .help("Mute / Unmute")
-                            .on_press(move |s: &mut AppState| {
-                                s.dispatch(Command::SetVolume {
-                                    volume: if volume == 0 { UNMUTE_VOLUME } else { 0 },
-                                });
-                            })
-                            .child(icon(vol_icon, size::ICON_MD).color(p.accent)),
-                    )
-                    .child(text("VOLUME").font(MONO_SM).color(p.accent)),
+                el().key("vol-mute-btn")
+                    .role("button")
+                    .label("Mute")
+                    .help("Mute / Unmute")
+                    .size(size::ICON_BUTTON_SM, size::ICON_BUTTON_SM)
+                    .radius(RADIUS)
+                    .center()
+                    .on_press(move |s: &mut AppState| {
+                        s.dispatch(Command::SetVolume {
+                            volume: if volume == 0 { UNMUTE_VOLUME } else { 0 },
+                        });
+                    })
+                    .child(icon(vol_icon, size::ICON_MD).color(if volume == 0 {
+                        p.faint
+                    } else {
+                        p.soft
+                    })),
             )
-            .child(text(format!("{volume}%")).font(MONO_MD).color(p.fg)),
+            .child(slider(
+                "vol-slider",
+                "Volume",
+                f32::from(volume) / 100.0,
+                p,
+                |s: &mut AppState, d: &mut Drag, _| {
+                    if let Some(ratio) = s.scrub_drag(Scrub::Volume, d) {
+                        let volume = u8::try_from(ratio_to_u64(ratio, 100)).unwrap_or(100);
+                        s.dispatch(Command::SetVolume { volume });
+                    }
+                },
+            ))
+            .child(
+                el().w(size::CONTROL)
+                    .justify_end()
+                    .child(text(format!("{volume}%")).font(MONO_SM).color(p.soft)),
+            ),
     )
-    .child(slider(
-        "vol-slider",
-        "Volume",
-        f32::from(volume) / 100.0,
-        p,
-        |s: &mut AppState, d: &mut Drag, _| {
-            if let Some(ratio) = s.scrub_drag(Scrub::Volume, d) {
-                let volume = u8::try_from(ratio_to_u64(ratio, 100)).unwrap_or(100);
-                s.dispatch(Command::SetVolume { volume });
-            }
-        },
-    ))
 }
 
 pub(super) fn devices(state: &AppState) -> El {
@@ -367,7 +372,6 @@ pub(super) fn lyrics(state: &AppState) -> El {
         size::POPOVER_W,
         p,
     )
-    .border(size::HAIRLINE, p.accent)
     .child(popover_header("lyrics", "SYNCED LYRICS", p))
     .child(popover_list(lyrics_lines(
         state,

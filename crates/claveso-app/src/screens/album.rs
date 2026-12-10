@@ -1,6 +1,6 @@
 use claveso_core::Command;
 use claveso_core::protocol::{AlbumDetail, ArtistRef, Id, Track};
-use rune::{El, col, row, spacer, text, text_input};
+use rune::{El, ScrollSpec, col, row, spacer, text, text_input};
 
 use crate::icons;
 use crate::state::{AppState, Detail, Route};
@@ -11,7 +11,7 @@ use crate::widgets::{
 };
 use claveso_core::format as fmt;
 
-pub(crate) fn view(state: &AppState, id: Id) -> El {
+pub(crate) fn view(state: &AppState, id: Id, compact: bool) -> El {
     let p = state.palette();
     let Detail::Album(detail) = &state.library.detail else {
         return placeholder_text("Loading album...", p);
@@ -19,9 +19,8 @@ pub(crate) fn view(state: &AppState, id: Id) -> El {
     if detail.album.id != id {
         return placeholder_text("Loading album...", p);
     }
-    let left = col()
-        .key("album-left")
-        .grow(1.0)
+    let heading = col()
+        .key("album-heading")
         .min_w(0.0)
         .gap(space::LG)
         .child(
@@ -31,13 +30,56 @@ pub(crate) fn view(state: &AppState, id: Id) -> El {
                 .wrap(),
         )
         .child(meta_line(state, detail))
-        .child(genre_tags("album-genres", album_genres(detail), p))
+        .child(genre_tags("album-genres", album_genres(detail), p));
+
+    if compact {
+        let header = row()
+            .key("album-detail-2col")
+            .w_full()
+            .gap(space::XL)
+            .child(heading.grow(1.0))
+            .child(
+                col()
+                    .key("album-right-art")
+                    .w(size::HERO_COVER_SM)
+                    .child(cover(
+                        state,
+                        Some(detail.album.id),
+                        CoverSize::HeroCompact,
+                        &detail.album.title,
+                    )),
+            );
+        return col()
+            .key("album-detail-view")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .gap(space::LG)
+            .child(header)
+            .child(actions(state, detail))
+            .child(tracks(
+                state,
+                detail,
+                Some(contributors_strip(state, detail)),
+            ));
+    }
+
+    let left = col()
+        .key("album-left")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .min_h(0.0)
+        .gap(space::LG)
+        .child(heading)
         .child(actions(state, detail))
-        .child(tracks(state, detail));
+        .child(tracks(state, detail, None));
 
     row()
         .key("album-detail-2col")
         .w_full()
+        .h_full()
+        .min_h(0.0)
         .gap(space::X4)
         .child(left)
         .child(side_column(state, detail))
@@ -175,12 +217,19 @@ fn matches_filter(track: &Track, needle: &str) -> bool {
             .any(|a| a.name.to_lowercase().contains(needle))
 }
 
-fn tracks(state: &AppState, detail: &AlbumDetail) -> El {
+fn tracks(state: &AppState, detail: &AlbumDetail, footer: Option<El>) -> El {
     let album_id = detail.album.id;
     let needle = state.page_filter.text.trim().to_lowercase();
-    let list = col().key("album-tracks").gap(space::XS);
+    let list = col()
+        .key("album-tracks")
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .gap(space::XS);
     let mut shown = 0usize;
-    let list = detail
+    let mut list = detail
         .tracks
         .iter()
         .enumerate()
@@ -206,18 +255,46 @@ fn tracks(state: &AppState, detail: &AlbumDetail) -> El {
             ))
         });
     if shown == 0 {
-        return list.child(placeholder_text(
+        list = list.child(placeholder_text(
             "No tracks match your search.",
             state.palette(),
         ));
     }
+    if let Some(footer) = footer {
+        list = list.child(footer);
+    }
     list
+}
+
+fn contributors_strip(state: &AppState, detail: &AlbumDetail) -> El {
+    let p = state.palette();
+    contributors(detail).into_iter().fold(
+        row()
+            .key("album-artists")
+            .w_full()
+            .flex_wrap()
+            .gap(space::MD),
+        |acc, artist| {
+            let artist_id = artist.id;
+            acc.child(
+                person_row(format!("album-artist-{artist_id}"), &artist.name, p)
+                    .on_press(move |s: &mut AppState| s.navigate(Route::ArtistDetail(artist_id))),
+            )
+        },
+    )
 }
 
 fn side_column(state: &AppState, detail: &AlbumDetail) -> El {
     let p = state.palette();
     let artists = contributors(detail).into_iter().fold(
-        col().key("album-artists").gap(space::MD),
+        col()
+            .key("album-artists")
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .gap(space::MD),
         |acc, artist| {
             let artist_id = artist.id;
             acc.child(
@@ -229,6 +306,8 @@ fn side_column(state: &AppState, detail: &AlbumDetail) -> El {
     col()
         .key("album-right-art")
         .w(size::HERO_COVER)
+        .h_full()
+        .min_h(0.0)
         .gap(space::XL)
         .child(cover(
             state,

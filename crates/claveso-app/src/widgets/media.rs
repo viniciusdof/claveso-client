@@ -12,6 +12,7 @@ use crate::theme::{
 pub(crate) enum CoverSize {
     Thumb,
     Card,
+    HeroCompact,
     Hero,
 }
 
@@ -19,7 +20,7 @@ impl CoverSize {
     const fn pixels(self) -> u32 {
         match self {
             Self::Thumb | Self::Card => COVER_THUMB,
-            Self::Hero => COVER_LARGE,
+            Self::HeroCompact | Self::Hero => COVER_LARGE,
         }
     }
 }
@@ -34,6 +35,7 @@ pub(crate) fn cover(
     let frame = match cover_size {
         CoverSize::Thumb => el().size(size::THUMB, size::THUMB),
         CoverSize::Card => el().w_full().h(size::CARD_COVER),
+        CoverSize::HeroCompact => el().size(size::HERO_COVER_SM, size::HERO_COVER_SM),
         CoverSize::Hero => el().size(size::HERO_COVER, size::HERO_COVER),
     }
     .radius(RADIUS)
@@ -44,7 +46,7 @@ pub(crate) fn cover(
     }
     let font = match cover_size {
         CoverSize::Thumb => MONO_SM,
-        CoverSize::Card | CoverSize::Hero => TYPE_CAPTION,
+        CoverSize::Card | CoverSize::HeroCompact | CoverSize::Hero => TYPE_CAPTION,
     };
     frame
         .center()

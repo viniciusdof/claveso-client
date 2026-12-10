@@ -58,14 +58,22 @@ pub(crate) fn view(state: &AppState) -> El {
     }
     if !res.albums.is_empty() {
         let cards = res.albums.iter().take(CARD_LIMIT).fold(
-            row().key("search-albums").w_full().gap(space::LG),
+            row()
+                .key("search-albums")
+                .w_full()
+                .flex_wrap()
+                .gap(space::LG),
             |acc, album| acc.child(album_card(state, "search-album", album)),
         );
         out = out.child(section_title("Albums", p)).child(cards);
     }
     if !res.artists.is_empty() {
         let cards = res.artists.iter().take(ARTIST_LIMIT).fold(
-            row().key("search-artists").w_full().gap(space::XL),
+            row()
+                .key("search-artists")
+                .w_full()
+                .flex_wrap()
+                .gap(space::XL),
             |acc, artist| acc.child(artist_card("search-artist", artist, p)),
         );
         out = out.child(section_title("Artists", p)).child(cards);
