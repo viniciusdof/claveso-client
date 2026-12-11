@@ -177,6 +177,35 @@ fn sign_in_playback_transfer_and_sign_out_flow() -> Result<(), CoreError> {
 }
 
 #[test]
+fn selecting_an_unknown_profile_reports_an_error_and_signs_out() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-profile-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+    let events = h.core.subscribe();
+
+    let request = h.core.dispatch(Command::SelectProfile {
+        profile_id: ProfileId::new("missing")?,
+    });
+
+    assert!(
+        wait_event(&events, |event| matches!(
+            event,
+            Event::Error {
+                request_id: Some(id),
+                error: CoreError::NotFound(_)
+            } if *id == request
+        ))
+        .is_some()
+    );
+    assert!(wait_until(Duration::from_secs(3), || {
+        matches!(h.core.snapshot().auth, AuthState::SignedOut)
+    }));
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn cover_cache_deduplicates_and_offline_history_queues() -> Result<(), CoreError> {
     let root = std::env::temp_dir().join(format!("claveso-core-e2e-{}", Uuid::new_v4()));
     let h = start_signed_in_core(&root)?;

@@ -1,7 +1,9 @@
 //! Pure playback orchestration, `ReplayGain` 2.0, and Connect reconciliation.
 
 use claveso_sdk::ConnectState;
-use claveso_sdk::protocol::{Id, Playback, Repeat, ReplayGain, ServerInfo, SessionState};
+use claveso_sdk::protocol::{
+    Id, Playback, Repeat, ReplayGain, ServerInfo, SessionCommand, SessionState,
+};
 
 use crate::config::{AudioQuality, ReplayGainMode};
 
@@ -258,6 +260,13 @@ pub fn next_prefetch_track(session: &SessionState) -> Option<(usize, Id)> {
 #[must_use]
 pub const fn should_report_drift(reported_ms: u64, actual_ms: u64, threshold_ms: u64) -> bool {
     reported_ms.abs_diff(actual_ms) >= threshold_ms
+}
+
+pub(crate) const fn toggle_command(playback: Playback) -> SessionCommand {
+    match playback {
+        Playback::Playing { .. } | Playback::Buffering { .. } => SessionCommand::Pause,
+        Playback::Paused { .. } | Playback::Stopped => SessionCommand::Resume,
+    }
 }
 
 #[cfg(test)]

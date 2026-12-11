@@ -1,0 +1,169 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use claveso_sdk::ConnectState;
+use claveso_sdk::protocol::{
+    Album, AlbumDetail, Artist, ArtistDetail, ArtistListQuery, CurrentUser, HistoryEntry,
+    HistoryReceipt, Id, ListQuery, Lyrics, NewHistoryEntry, Page, PageQuery, Playlist,
+    PlaylistDetail, SearchQuery, SearchResults, ServerInfo, SessionCommand, SignInResponse, Track,
+};
+use tokio::sync::watch;
+
+use super::AudioSource;
+use crate::CoreError;
+
+/// Album cover image payload returned by [`ServerGateway::album_cover`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoverPayload {
+    /// MIME content type.
+    pub content_type: String,
+    /// Encoded image bytes.
+    pub bytes: Bytes,
+}
+
+/// Async Connect session handle abstracted behind [`ServerGateway`].
+#[async_trait]
+pub trait GatewayConnect: Send + Sync {
+    /// Returns a copy of the latest [`ConnectState`].
+    fn state(&self) -> ConnectState;
+
+    /// Returns a watch receiver notified on every Connect update.
+    fn subscribe(&self) -> watch::Receiver<ConnectState>;
+
+    /// Sends a [`SessionCommand`] and waits until reflected in session state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError`] if disconnected or rejected by the server.
+    async fn send(&self, command: SessionCommand) -> Result<(), CoreError>;
+}
+
+/// Async transport port over `claveso-sdk` allowing offline fake implementations in tests.
+#[async_trait]
+pub trait ServerGateway: Send + Sync {
+    /// Fetches server capabilities and version metadata.
+    async fn info(&self) -> Result<ServerInfo, CoreError>;
+
+    /// Authenticates as a new device and returns the issued token.
+    async fn sign_in(
+        &self,
+        username: &str,
+        password: &str,
+        device_name: &str,
+    ) -> Result<SignInResponse, CoreError>;
+
+    /// Revokes the active device token.
+    async fn sign_out(&self) -> Result<(), CoreError>;
+
+    /// Fetches the signed-in user.
+    async fn me(&self) -> Result<CurrentUser, CoreError>;
+
+    /// Joins the live Connect WebSocket session.
+    async fn connect(&self, player: bool) -> Result<Box<dyn GatewayConnect>, CoreError>;
+
+    /// Fetches a page of artists.
+    async fn artists(&self, query: &ArtistListQuery) -> Result<Page<Artist>, CoreError>;
+
+    /// Fetches an artist and their albums.
+    async fn artist(&self, id: Id) -> Result<ArtistDetail, CoreError>;
+
+    /// Fetches a page of albums.
+    async fn albums(&self, query: &ListQuery) -> Result<Page<Album>, CoreError>;
+
+    /// Fetches an album and its tracks.
+    async fn album(&self, id: Id) -> Result<AlbumDetail, CoreError>;
+
+    /// Fetches a single track.
+    async fn track(&self, id: Id) -> Result<Track, CoreError>;
+
+    /// Searches artists, albums, and tracks.
+    async fn search(&self, query: &SearchQuery) -> Result<SearchResults, CoreError>;
+
+    /// Fetches lyrics for a track.
+    async fn lyrics(&self, id: Id) -> Result<Option<Lyrics>, CoreError>;
+
+    /// Fetches an album cover image.
+    async fn album_cover(&self, album_id: Id, size: Option<u32>)
+    -> Result<CoverPayload, CoreError>;
+
+    /// Fetches a page of user playlists.
+    async fn playlists(&self, query: &PageQuery) -> Result<Page<Playlist>, CoreError>;
+
+    /// Fetches a playlist and its entries.
+    async fn playlist(&self, id: Id) -> Result<PlaylistDetail, CoreError>;
+
+    /// Creates a new playlist.
+    async fn create_playlist(&self, name: &str, tracks: &[Id])
+    -> Result<PlaylistDetail, CoreError>;
+
+    /// Renames a playlist still at `revision`.
+    async fn rename_playlist(
+        &self,
+        id: Id,
+        revision: i64,
+        name: &str,
+    ) -> Result<PlaylistDetail, CoreError>;
+
+    /// Deletes a playlist.
+    async fn delete_playlist(&self, id: Id) -> Result<(), CoreError>;
+
+    /// Appends tracks to a playlist still at `revision`.
+    async fn add_to_playlist(
+        &self,
+        id: Id,
+        revision: i64,
+        tracks: &[Id],
+    ) -> Result<PlaylistDetail, CoreError>;
+
+    /// Removes a track from a playlist if still at `revision`.
+    async fn remove_from_playlist(
+        &self,
+        id: Id,
+        revision: i64,
+        position: usize,
+    ) -> Result<PlaylistDetail, CoreError>;
+
+    /// Moves a track within a playlist if still at `revision`.
+    async fn move_in_playlist(
+        &self,
+        id: Id,
+        revision: i64,
+        from: usize,
+        to: usize,
+    ) -> Result<PlaylistDetail, CoreError>;
+
+    /// Records a batch of idempotent listening history entries.
+    async fn record_history(
+        &self,
+        entries: &[NewHistoryEntry],
+    ) -> Result<HistoryReceipt, CoreError>;
+
+    /// Fetches a page of listening history.
+    async fn history(&self, query: &PageQuery) -> Result<Page<HistoryEntry>, CoreError>;
+
+    /// Opens an original audio stream starting at `offset` bytes.
+    async fn stream(&self, track_id: Id, offset: u64) -> Result<AudioSource, CoreError>;
+
+    /// Opens a live transcoded audio stream starting at `start_ms`.
+    async fn transcode(
+        &self,
+        track_id: Id,
+        profile: &str,
+        start_ms: u64,
+    ) -> Result<AudioSource, CoreError>;
+}
+
+/// Factory constructing [`ServerGateway`] instances for a server profile.
+pub trait GatewayFactory: Send + Sync {
+    /// Builds a gateway targeting `base_url` with an optional Bearer `token`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::InvalidConfig`] when `base_url` is malformed.
+    fn build(
+        &self,
+        base_url: &str,
+        token: Option<&str>,
+    ) -> Result<Arc<dyn ServerGateway>, CoreError>;
+}

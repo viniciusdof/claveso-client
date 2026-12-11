@@ -1,6 +1,7 @@
 //! UI-agnostic domain core for Claveso clients.
 
 mod actor;
+mod clock;
 pub mod command;
 pub mod config;
 pub mod error;
@@ -26,7 +27,7 @@ pub use config::{
 };
 pub use error::CoreError;
 pub use event::Event;
-pub use gateway::{GatewayFactory, SdkGateway, SdkGatewayFactory, map_sdk_error};
+pub use gateway::{SdkGateway, SdkGatewayFactory, map_sdk_error};
 pub use handle::{Core, CoreHandle, EventSubscription};
 pub use history::{DEFAULT_LISTEN_RULE, ListenTracker, is_listen, retry_backoff_ms};
 pub use playback::{
@@ -35,9 +36,10 @@ pub use playback::{
 };
 pub use ports::{
     AudioBackend, AudioEvent, AudioEventSink, AudioSource, AudioStreamReader, CoverPayload,
-    GatewayConnect, InMemorySecretStore, MediaCommand, MediaCommandSink, MediaControls,
-    MediaMetadata, MediaPlaybackState, NoopAudioBackend, NoopMediaControls, PlatformAdapters,
-    PlatformAdaptersBuilder, SecretKey, SecretStore, ServerGateway, WakeupCallback,
+    GatewayConnect, GatewayFactory, InMemorySecretStore, MediaCommand, MediaCommandSink,
+    MediaControls, MediaMetadata, MediaPlaybackState, NoopAudioBackend, NoopMediaControls,
+    PlatformAdapters, PlatformAdaptersBuilder, SecretKey, SecretStore, ServerGateway,
+    WakeupCallback,
 };
 pub use snapshot::{
     AppSnapshot, AuthState, ConnectSnapshot, ConnectStatus, LocalPosition, NowPlaying,

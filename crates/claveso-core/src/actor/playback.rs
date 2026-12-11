@@ -1,0 +1,437 @@
+use std::sync::Arc;
+
+use claveso_sdk::ConnectState;
+use claveso_sdk::protocol::{HistoryKind, Id, Playback, SessionCommand, SessionState};
+
+use super::CoreActor;
+use crate::clock::now_unix_ms;
+use crate::playback::{
+    ActivePlayback, PlaybackAction, REPORT_DRIFT_THRESHOLD_MS, StreamPlan,
+    compute_replay_gain_linear, next_prefetch_track, resolve_stream_plan, should_report_drift,
+    toggle_command,
+};
+use crate::ports::{
+    AudioEvent, AudioSource, MediaCommand, MediaMetadata, MediaPlaybackState, ServerGateway,
+};
+use crate::snapshot::LocalPosition;
+use crate::{AppSnapshot, CoreError, ReplayGainMode, RequestId};
+
+impl CoreActor {
+    pub(super) fn handle_set_replay_gain(
+        &self,
+        request_id: RequestId,
+        mode: ReplayGainMode,
+        preamp_db: f64,
+    ) {
+        if !preamp_db.is_finite() {
+            self.emit_error(
+                Some(request_id),
+                CoreError::InvalidConfig("preamp_db must be finite".to_owned()),
+            );
+            return;
+        }
+        self.shared.update_snapshot(|snapshot| {
+            snapshot.playback.replay_gain_mode = mode;
+            snapshot.playback.preamp_db = preamp_db;
+        });
+        let snapshot = self.shared.snapshot_arc();
+        let playing = self.active_playback.as_ref().map(|active| active.track_id);
+        for track_id in playing.into_iter().chain(self.prefetched_track) {
+            let _ = self
+                .audio
+                .set_gain_linear(track_id, track_gain(&snapshot, track_id));
+        }
+    }
+
+    pub(super) async fn apply_playback_action(
+        &mut self,
+        action: PlaybackAction,
+        state: &ConnectState,
+    ) {
+        match action {
+            PlaybackAction::None => {}
+            PlaybackAction::Stop => self.stop_local_playback(HistoryKind::Skip),
+            PlaybackAction::Pause => {
+                if let Err(err) = self.audio.pause() {
+                    self.record_audio_error(err);
+                    return;
+                }
+                if let Some(active) = &mut self.active_playback {
+                    active.paused = true;
+                }
+                self.listen_tracker.mark_paused(now_unix_ms());
+            }
+            PlaybackAction::Resume => {
+                if let Err(err) = self.audio.resume() {
+                    self.record_audio_error(err);
+                    return;
+                }
+                if let Some(active) = &mut self.active_playback {
+                    active.paused = false;
+                }
+                self.listen_tracker.mark_playing(now_unix_ms());
+            }
+            PlaybackAction::Seek { position_ms } => {
+                if let Some(active) = &mut self.active_playback {
+                    let is_transcode = matches!(
+                        self.shared.snapshot_arc().playback.audio_quality,
+                        crate::AudioQuality::Transcode { .. }
+                    );
+                    if is_transcode {
+                        let queue_index = active.queue_index;
+                        let track_id = active.track_id;
+                        let paused = active.paused;
+                        self.load_track_stream(
+                            queue_index,
+                            track_id,
+                            position_ms,
+                            paused,
+                            true,
+                            state,
+                        )
+                        .await;
+                    } else if let Err(err) = self.audio.seek(active.track_id, position_ms) {
+                        self.record_audio_error(err);
+                    } else {
+                        active.position_ms = position_ms;
+                        self.last_reported_ms = position_ms;
+                        self.shared.update_snapshot(|snapshot| {
+                            snapshot.playback.local_position = Some(LocalPosition {
+                                position_ms,
+                                anchored_at_ms: now_unix_ms(),
+                            });
+                        });
+                    }
+                }
+            }
+            PlaybackAction::Load {
+                queue_index,
+                track_id,
+                position_ms,
+                paused,
+            } => {
+                self.load_track_stream(queue_index, track_id, position_ms, paused, false, state)
+                    .await;
+            }
+        }
+    }
+
+    async fn load_track_stream(
+        &mut self,
+        queue_index: usize,
+        track_id: Id,
+        position_ms: u64,
+        paused: bool,
+        is_seek_reload: bool,
+        state: &ConnectState,
+    ) {
+        let Some(gateway) = self.active_gateway.clone() else {
+            return;
+        };
+        let snapshot = self.shared.snapshot_arc();
+        let _ = self.audio.set_volume(state.session.volume);
+        let adopted = !is_seek_reload && self.audio.adopt(track_id);
+        if adopted {
+            let _ = self
+                .audio
+                .set_gain_linear(track_id, track_gain(&snapshot, track_id));
+        } else {
+            let mut source = match self.open_stream(&gateway, track_id, position_ms).await {
+                Ok(source) => source,
+                Err(err) => {
+                    self.record_audio_error(err);
+                    return;
+                }
+            };
+            source.gain_linear = track_gain(&snapshot, track_id);
+            if let Err(err) = self.audio.load(source) {
+                self.record_audio_error(err);
+                return;
+            }
+            if position_ms > 0
+                && matches!(
+                    snapshot.playback.audio_quality,
+                    crate::AudioQuality::Original
+                )
+            {
+                let _ = self.audio.seek(track_id, position_ms);
+            }
+        }
+        if paused {
+            let _ = self.audio.pause();
+        }
+
+        let now = now_unix_ms();
+        if !is_seek_reload
+            && let Some(prior) = self.listen_tracker.start_track(track_id, now, !paused)
+        {
+            self.record_completed_history(&prior);
+        } else if is_seek_reload {
+            if paused {
+                self.listen_tracker.mark_paused(now);
+            } else {
+                self.listen_tracker.mark_playing(now);
+            }
+        }
+
+        self.active_playback = Some(ActivePlayback {
+            queue_index,
+            track_id,
+            paused,
+            position_ms,
+            volume: state.session.volume,
+        });
+        self.prefetched_track = None;
+        self.last_reported_ms = position_ms;
+        self.shared.update_snapshot(|snap| {
+            snap.playback.last_error = None;
+            snap.playback.buffering = false;
+            snap.playback.local_position = Some(LocalPosition {
+                position_ms,
+                anchored_at_ms: now,
+            });
+        });
+
+        self.maybe_prefetch_next(&state.session).await;
+    }
+
+    async fn open_stream(
+        &self,
+        gateway: &Arc<dyn ServerGateway>,
+        track_id: Id,
+        start_ms: u64,
+    ) -> Result<AudioSource, CoreError> {
+        let snapshot = self.shared.snapshot_arc();
+        let plan = self
+            .server_info
+            .as_ref()
+            .map_or(StreamPlan::Original { offset_bytes: 0 }, |info| {
+                resolve_stream_plan(&snapshot.playback.audio_quality, info, start_ms)
+            });
+        match plan {
+            StreamPlan::Original { offset_bytes } => gateway.stream(track_id, offset_bytes).await,
+            StreamPlan::Transcode { profile, start_ms } => {
+                gateway.transcode(track_id, &profile, start_ms).await
+            }
+        }
+    }
+
+    async fn maybe_prefetch_next(&mut self, session: &SessionState) {
+        let Some((_, next_track_id)) = next_prefetch_track(session) else {
+            return;
+        };
+        if self.prefetched_track == Some(next_track_id) {
+            return;
+        }
+        let Some(gateway) = self.active_gateway.clone() else {
+            return;
+        };
+        let snapshot = self.shared.snapshot_arc();
+        let Ok(mut source) = self.open_stream(&gateway, next_track_id, 0).await else {
+            return;
+        };
+        source.gain_linear = track_gain(&snapshot, next_track_id);
+        if self.audio.prefetch(source).is_ok() {
+            self.prefetched_track = Some(next_track_id);
+        }
+    }
+
+    pub(super) async fn on_audio_event(&mut self, event: AudioEvent) {
+        match event {
+            AudioEvent::Position {
+                track_id,
+                position_ms,
+            } => {
+                let Some(active) = &mut self.active_playback else {
+                    return;
+                };
+                if active.track_id != track_id {
+                    return;
+                }
+                active.position_ms = position_ms;
+                let queue_index = active.queue_index;
+                let now = now_unix_ms();
+                self.shared.update_snapshot(|snapshot| {
+                    snapshot.playback.local_position = Some(LocalPosition {
+                        position_ms,
+                        anchored_at_ms: now,
+                    });
+                });
+                if should_report_drift(
+                    self.last_reported_ms,
+                    position_ms,
+                    REPORT_DRIFT_THRESHOLD_MS,
+                ) {
+                    self.last_reported_ms = position_ms;
+                    let buffering = self.shared.snapshot_arc().playback.buffering;
+                    self.send_connect(
+                        None,
+                        SessionCommand::PlayerReport {
+                            index: queue_index,
+                            position_ms,
+                            buffering,
+                        },
+                    )
+                    .await;
+                }
+            }
+            AudioEvent::Buffering {
+                track_id,
+                buffering,
+            } => {
+                let Some(active) = &self.active_playback else {
+                    return;
+                };
+                if active.track_id != track_id {
+                    return;
+                }
+                let queue_index = active.queue_index;
+                let position_ms = active.position_ms;
+                if buffering {
+                    self.listen_tracker.mark_paused(now_unix_ms());
+                } else if !active.paused {
+                    self.listen_tracker.mark_playing(now_unix_ms());
+                }
+                self.shared.update_snapshot(|snapshot| {
+                    snapshot.playback.buffering = buffering;
+                });
+                self.send_connect(
+                    None,
+                    SessionCommand::PlayerReport {
+                        index: queue_index,
+                        position_ms,
+                        buffering,
+                    },
+                )
+                .await;
+            }
+            AudioEvent::TrackEnded { track_id } => {
+                let Some(active) = self.active_playback.take() else {
+                    return;
+                };
+                if active.track_id != track_id {
+                    self.active_playback = Some(active);
+                    return;
+                }
+                if let Some(entry) = self.listen_tracker.finish(HistoryKind::Play, now_unix_ms()) {
+                    self.record_completed_history(&entry);
+                }
+                self.send_connect(
+                    None,
+                    SessionCommand::TrackEnded {
+                        index: active.queue_index,
+                    },
+                )
+                .await;
+            }
+            AudioEvent::ReloadRequired {
+                track_id,
+                position_ms,
+            } => self.reload_track(track_id, position_ms).await,
+            AudioEvent::Error { message, .. } => {
+                self.record_audio_error(CoreError::Audio(message));
+            }
+        }
+        self.sync_media_controls();
+    }
+
+    async fn reload_track(&mut self, track_id: Id, position_ms: u64) {
+        let Some(active) = &self.active_playback else {
+            return;
+        };
+        if active.track_id != track_id {
+            return;
+        }
+        let (queue_index, paused) = (active.queue_index, active.paused);
+        let Some(connect) = self.active_connect.clone() else {
+            return;
+        };
+        let state = connect.state();
+        self.load_track_stream(queue_index, track_id, position_ms, paused, true, &state)
+            .await;
+    }
+
+    pub(super) async fn on_media_command(&mut self, command: MediaCommand) {
+        let session_cmd = match command {
+            MediaCommand::Play => SessionCommand::Resume,
+            MediaCommand::Pause | MediaCommand::Stop => SessionCommand::Pause,
+            MediaCommand::Toggle => toggle_command(self.live_session().0.playback),
+            MediaCommand::Next => SessionCommand::Next,
+            MediaCommand::Previous => SessionCommand::Previous,
+            MediaCommand::Seek { position_ms } => SessionCommand::Seek { position_ms },
+        };
+        self.send_connect(None, session_cmd).await;
+    }
+
+    pub(super) fn stop_local_playback(&mut self, kind: HistoryKind) {
+        // Stop output before releasing the device so Connect never sees stale progress.
+        let _ = self.audio.stop();
+        self.active_playback = None;
+        self.prefetched_track = None;
+        if let Some(entry) = self.listen_tracker.finish(kind, now_unix_ms())
+            && let Some(profile) = &self.active_profile
+        {
+            let _ = self.store.enqueue_history(&profile.id, &entry);
+            self.refresh_pending_history_count(&profile.id);
+        }
+    }
+
+    fn record_audio_error(&mut self, err: CoreError) {
+        let _ = self.audio.stop();
+        self.active_playback = None;
+        self.shared.update_snapshot(|snapshot| {
+            snapshot.playback.buffering = false;
+            snapshot.playback.last_error = Some(err.to_string());
+        });
+        self.emit_error(None, err);
+    }
+
+    pub(super) fn sync_media_controls(&self) {
+        let snapshot = self.shared.snapshot_arc();
+        let metadata = snapshot.now_playing.track.as_ref().map(|track| {
+            let artist = track
+                .artists
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let cover_path = track.album.as_ref().and_then(|album| {
+                self.active_profile.as_ref().and_then(|profile| {
+                    self.store
+                        .get_cover(&profile.id, album.id, Some(256), now_unix_ms())
+                        .ok()
+                        .flatten()
+                })
+            });
+            MediaMetadata {
+                title: track.title.clone(),
+                artist,
+                album: track.album.as_ref().map(|a| a.title.clone()),
+                duration_ms: u64::try_from(track.duration_ms).ok(),
+                cover_path,
+            }
+        });
+        let _ = self.media_controls.set_metadata(metadata.as_ref());
+
+        let position_ms = snapshot.current_position_ms().unwrap_or(0);
+        let playback_state = match snapshot.connect.session.playback {
+            Playback::Stopped => MediaPlaybackState::Stopped,
+            Playback::Playing { .. } => MediaPlaybackState::Playing { position_ms },
+            Playback::Paused { .. } | Playback::Buffering { .. } => {
+                MediaPlaybackState::Paused { position_ms }
+            }
+        };
+        let _ = self.media_controls.set_playback(playback_state);
+    }
+}
+
+fn track_gain(snapshot: &AppSnapshot, track_id: Id) -> f32 {
+    compute_replay_gain_linear(
+        snapshot.playback.replay_gain_mode,
+        snapshot.playback.preamp_db,
+        snapshot
+            .queue_tracks
+            .get(&track_id)
+            .and_then(|t| t.replay_gain),
+    )
+}

@@ -14,23 +14,11 @@ use tokio::sync::{RwLock, mpsc, watch};
 use tracing::instrument;
 
 use crate::CoreError;
-use crate::ports::{AudioSource, AudioStreamReader, CoverPayload, GatewayConnect, ServerGateway};
+use crate::ports::{
+    AudioSource, AudioStreamReader, CoverPayload, GatewayConnect, GatewayFactory, ServerGateway,
+};
 
 const STREAM_CHANNEL_CHUNKS: usize = 16;
-
-/// Factory constructing [`ServerGateway`] instances for a server profile.
-pub trait GatewayFactory: Send + Sync {
-    /// Builds a gateway targeting `base_url` with an optional Bearer `token`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::InvalidConfig`] when `base_url` is malformed.
-    fn build(
-        &self,
-        base_url: &str,
-        token: Option<&str>,
-    ) -> Result<Arc<dyn ServerGateway>, CoreError>;
-}
 
 /// Default [`GatewayFactory`] backed by [`claveso_sdk::Client`].
 #[derive(Debug, Default)]

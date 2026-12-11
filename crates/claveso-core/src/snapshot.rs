@@ -2,12 +2,12 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use claveso_sdk::protocol::{
     ConnectDevice, CurrentUser, Id, Lyrics, Playback, ServerInfo, SessionState, Track,
 };
 
+use crate::clock::now_unix_ms;
 use crate::config::{AudioQuality, ProfileId, ReplayGainMode, ServerProfile};
 
 /// Authentication lifecycle for the active profile.
@@ -165,14 +165,6 @@ impl AppSnapshot {
     /// Interpolates the current playback position using the system wall clock.
     #[must_use]
     pub fn current_position_ms(&self) -> Option<u64> {
-        self.playback_position_ms(local_now_ms())
+        self.playback_position_ms(now_unix_ms())
     }
-}
-
-fn local_now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
-        })
 }
