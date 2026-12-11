@@ -23,7 +23,7 @@ shellcheck = "0.12.0"
 zizmor = "1.33.1"
 mr-boxington = "2.0.1"
 pitchfork = "2.37.0"
-"cargo:https://github.com/anomalyco/rune" = { version = "rev:942268e75f81feaefca70b8890eaab377307d29b", crate = "rune-cli" }
+"cargo:https://github.com/anomalyco/rune" = { version = "rev:d7fc57854ef6b3259b36583dd725e76a275107d2", crate = "rune-cli" }
 "cargo:dioxus-cli" = "0.7.10"
 
 [tools."github:anomalyco/opentui"]

@@ -6,7 +6,7 @@ use crate::theme::{
 };
 
 pub(crate) fn icon_button(
-    key: impl Into<String>,
+    key: impl rune::IntoMemoKey,
     label: impl Into<String>,
     glyph: &'static Icon,
     p: Palette,
@@ -91,7 +91,7 @@ pub(crate) fn danger_button(
 }
 
 pub(crate) fn chip(
-    key: impl Into<String>,
+    key: impl rune::IntoMemoKey,
     label: impl Into<String>,
     active: bool,
     p: Palette,
@@ -114,7 +114,7 @@ pub(crate) fn chip(
 }
 
 pub(crate) fn tab(
-    key: impl Into<String>,
+    key: impl rune::IntoMemoKey,
     label: &'static str,
     active: bool,
     p: Palette,

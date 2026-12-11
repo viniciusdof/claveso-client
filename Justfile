@@ -58,6 +58,11 @@ spell:
 unused-deps:
     cargo shear
 
+# Fail if the Rune pin, its patches, or Cargo.lock drift from `.rune-pin.json`.
+[group('check')]
+pins-check:
+    rune check --pins-only
+
 # Unit, integration (via nextest), doc, and release script tests.
 [group('check')]
 test:
@@ -116,4 +121,4 @@ pre-commit: fmt-check lint spell
 
 # Required gate. pre-push runs this recipe and nothing else.
 [group('ci')]
-ci: fmt-check lint spell unused-deps test build licenses-check doc audit
+ci: fmt-check lint spell unused-deps pins-check test build licenses-check doc audit

@@ -168,9 +168,9 @@ backend = "cargo:dioxus-cli"
 specifiers = ["0.7.10"]
 
 [[tools."cargo:https://github.com/anomalyco/rune"]]
-version = "rev:942268e75f81feaefca70b8890eaab377307d29b"
+version = "rev:d7fc57854ef6b3259b36583dd725e76a275107d2"
 backend = "cargo:https://github.com/anomalyco/rune"
-specifiers = ["rev:942268e75f81feaefca70b8890eaab377307d29b"]
+specifiers = ["rev:d7fc57854ef6b3259b36583dd725e76a275107d2"]
 
 [tools."cargo:https://github.com/anomalyco/rune".options]
 crate = "rune-cli"

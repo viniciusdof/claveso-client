@@ -13,7 +13,7 @@ pub(crate) fn truncated_text(label: impl Into<String>, font: TextStyle, color: C
 }
 
 pub(crate) fn link_text(
-    key: impl Into<String>,
+    key: impl rune::IntoMemoKey,
     label: impl Into<String>,
     font: TextStyle,
     color: Color,

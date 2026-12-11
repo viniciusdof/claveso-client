@@ -14,7 +14,7 @@ claveso-platform = { path = "crates/claveso-platform" }
 
 claveso-sdk = { git = "https://github.com/viniciusdof/claveso-server.git", tag = "v0.0.2" }
 opentui = { git = "https://github.com/anomalyco/opentui", tag = "v0.9.13" }
-rune = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b", default-features = false, features = [
+rune = { git = "https://github.com/anomalyco/rune", rev = "d7fc57854ef6b3259b36583dd725e76a275107d2", default-features = false, features = [
     "accessibility",
     "dbus",
     "embedded-fonts",
@@ -67,12 +67,8 @@ codegen-units = 1
 strip = true
 
 [patch.crates-io]
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "d7fc57854ef6b3259b36583dd725e76a275107d2" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "d7fc57854ef6b3259b36583dd725e76a275107d2" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "d7fc57854ef6b3259b36583dd725e76a275107d2" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "d7fc57854ef6b3259b36583dd725e76a275107d2" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "d7fc57854ef6b3259b36583dd725e76a275107d2" }
