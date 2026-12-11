@@ -16,6 +16,8 @@ use tracing::debug;
 
 use engine::{EngineCommand, EngineController};
 use output::{CpalOutputFactory, OutputFactory};
+#[cfg(test)]
+use stream::StreamConfig;
 
 /// Audio playback engine backed by Symphonia, pure-Rust Opus, and lock-free `cpal` output.
 pub struct AudioEngine {
@@ -44,6 +46,16 @@ impl AudioEngine {
     pub(crate) fn with_output_factory(output_factory: Arc<dyn OutputFactory>) -> Self {
         Self {
             controller: EngineController::spawn(output_factory),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_output_factory_and_stream_config(
+        output_factory: Arc<dyn OutputFactory>,
+        stream_config: StreamConfig,
+    ) -> Self {
+        Self {
+            controller: EngineController::spawn_with_config(output_factory, stream_config),
         }
     }
 }

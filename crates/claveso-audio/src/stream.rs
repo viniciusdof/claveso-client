@@ -64,6 +64,23 @@ struct StreamState {
     error: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StreamConfig {
+    pub(crate) seekable: usize,
+    pub(crate) readahead: usize,
+    pub(crate) ring: usize,
+}
+
+impl Default for StreamConfig {
+    fn default() -> Self {
+        Self {
+            seekable: MAX_SEEKABLE_BUFFER_BYTES,
+            readahead: MAX_READAHEAD_BYTES,
+            ring: MAX_RING_BYTES,
+        }
+    }
+}
+
 pub(crate) struct ProgressiveMediaSource {
     shared: Arc<StreamShared>,
     seekable: bool,
@@ -72,16 +89,17 @@ pub(crate) struct ProgressiveMediaSource {
 }
 
 impl ProgressiveMediaSource {
-    pub(crate) fn spawn(
+    pub(crate) fn spawn_with_config(
         reader: Box<dyn AudioStreamReader>,
         content_length: Option<u64>,
+        config: StreamConfig,
     ) -> (Self, StreamCancelHandle) {
         Self::spawn_with_limits(
             reader,
             content_length,
-            MAX_SEEKABLE_BUFFER_BYTES,
-            MAX_READAHEAD_BYTES,
-            MAX_RING_BYTES,
+            config.seekable,
+            config.readahead,
+            config.ring,
         )
     }
 
@@ -418,7 +436,11 @@ mod tests {
                 Bytes::copy_from_slice(&data[12..]),
             ]),
         });
-        let (mut src, _cancel) = ProgressiveMediaSource::spawn(reader, Some(data.len() as u64));
+        let (mut src, _cancel) = ProgressiveMediaSource::spawn_with_config(
+            reader,
+            Some(data.len() as u64),
+            StreamConfig::default(),
+        );
         assert!(src.is_seekable());
         assert_eq!(src.byte_len(), Some(16));
 

@@ -15,12 +15,18 @@ use symphonia::core::units::{Time, TimeBase};
 use symphonia_opus::OpusDecoder;
 
 #[cfg(test)]
-use crate::stream::ProgressiveMediaSource;
+use crate::stream::{ProgressiveMediaSource, StreamConfig};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DecodedSpec {
     pub(crate) sample_rate: u32,
     pub(crate) channels: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SeekOutcome {
+    Sought(u64),
+    ReloadRequired,
 }
 
 pub(crate) struct TrackDecoder {
@@ -31,6 +37,8 @@ pub(crate) struct TrackDecoder {
     spec: DecodedSpec,
     seekable: bool,
     pcm_scratch: Vec<f32>,
+    pcm_offset: usize,
+    decoded_ns: u128,
 }
 
 pub(crate) struct DecodedChunk<'a> {
@@ -42,7 +50,11 @@ impl TrackDecoder {
     #[cfg(test)]
     pub(crate) fn open(source: AudioSource) -> Result<Self, CoreError> {
         let hint = hint_from_content_type(source.content_type.as_deref());
-        let (media, _cancel) = ProgressiveMediaSource::spawn(source.reader, source.content_length);
+        let (media, _cancel) = ProgressiveMediaSource::spawn_with_config(
+            source.reader,
+            source.content_length,
+            StreamConfig::default(),
+        );
         let seekable = media.is_seekable();
         Self::open_media_source(Box::new(media), &hint, seekable)
     }
@@ -96,6 +108,8 @@ impl TrackDecoder {
             },
             seekable,
             pcm_scratch: Vec::with_capacity(8_192),
+            pcm_offset: 0,
+            decoded_ns: 0,
         })
     }
 
@@ -104,11 +118,18 @@ impl TrackDecoder {
         self.spec
     }
 
-    pub(crate) fn seek(&mut self, position_ms: u64) -> Result<u64, CoreError> {
+    #[must_use]
+    fn decoded_ms(&self) -> u64 {
+        u64::try_from(self.decoded_ns / 1_000_000).unwrap_or(u64::MAX)
+    }
+
+    pub(crate) fn seek(&mut self, position_ms: u64) -> Result<SeekOutcome, CoreError> {
         if !self.seekable {
-            return Err(CoreError::Audio(
-                "stream does not support local seeking".to_owned(),
-            ));
+            if position_ms < self.decoded_ms() {
+                return Ok(SeekOutcome::ReloadRequired);
+            }
+            self.seek_forward_by_discard(position_ms)?;
+            return Ok(SeekOutcome::Sought(self.decoded_ms()));
         }
         let time = Time::from_millis_u64(position_ms);
         let sought = self
@@ -122,29 +143,63 @@ impl TrackDecoder {
             )
             .map_err(|err| CoreError::Audio(format!("seek failed: {err}")))?;
         self.decoder.reset();
+        self.pcm_scratch.clear();
+        self.pcm_offset = 0;
 
-        if let Some(tb) = self.time_base
+        let actual_ms = if let Some(tb) = self.time_base
             && let Some(actual_time) = tb.calc_time(sought.actual_ts)
         {
             let (secs, nanos) = actual_time.parts();
             let actual_secs = u64::try_from(secs.max(0)).unwrap_or(0);
-            let actual_ms = actual_secs
+            actual_secs
                 .saturating_mul(1_000)
-                .saturating_add(u64::from(nanos / 1_000_000));
-            return Ok(actual_ms);
-        }
-        Ok(position_ms)
+                .saturating_add(u64::from(nanos / 1_000_000))
+        } else {
+            position_ms
+        };
+        self.decoded_ns = u128::from(actual_ms).saturating_mul(1_000_000);
+        Ok(SeekOutcome::Sought(actual_ms))
     }
 
-    pub(crate) fn next_packet(&mut self) -> Result<Option<DecodedChunk<'_>>, CoreError> {
+    fn seek_forward_by_discard(&mut self, position_ms: u64) -> Result<(), CoreError> {
+        let target_ns = u128::from(position_ms).saturating_mul(1_000_000);
+        while self.decoded_ns < target_ns {
+            if self.pcm_offset >= self.pcm_scratch.len() && !self.decode_next_packet()? {
+                break;
+            }
+            let channels = self.spec.channels.max(1);
+            let avail_frames = (self.pcm_scratch.len() - self.pcm_offset) / channels;
+            if avail_frames == 0 {
+                self.pcm_offset = self.pcm_scratch.len();
+                continue;
+            }
+            let avail_ns = frames_to_ns(avail_frames, self.spec.sample_rate);
+            let remaining_ns = target_ns.saturating_sub(self.decoded_ns);
+            if avail_ns <= remaining_ns {
+                self.pcm_offset = self.pcm_scratch.len();
+                self.decoded_ns = self.decoded_ns.saturating_add(avail_ns);
+            } else {
+                let skip_frames =
+                    ns_to_frames(remaining_ns, self.spec.sample_rate).min(avail_frames);
+                self.pcm_offset += skip_frames * channels;
+                self.decoded_ns = self
+                    .decoded_ns
+                    .saturating_add(frames_to_ns(skip_frames, self.spec.sample_rate));
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn decode_next_packet(&mut self) -> Result<bool, CoreError> {
         loop {
             let packet = match self.format.next_packet() {
                 Ok(Some(packet)) => packet,
-                Ok(None) => return Ok(None),
+                Ok(None) => return Ok(false),
                 Err(SymphoniaError::IoError(err))
                     if err.kind() == std::io::ErrorKind::UnexpectedEof =>
                 {
-                    return Ok(None);
+                    return Ok(false);
                 }
                 Err(SymphoniaError::ResetRequired) => {
                     self.decoder.reset();
@@ -168,11 +223,9 @@ impl TrackDecoder {
                         channels: spec.channels().count().max(1),
                     };
                     self.pcm_scratch.clear();
+                    self.pcm_offset = 0;
                     decoded.copy_to_vec_interleaved(&mut self.pcm_scratch);
-                    return Ok(Some(DecodedChunk {
-                        samples: &self.pcm_scratch,
-                        spec: self.spec,
-                    }));
+                    return Ok(true);
                 }
                 Err(SymphoniaError::DecodeError(_)) => {
                     // Skip corrupt frames rather than aborting playback on transient packet errors.
@@ -184,6 +237,33 @@ impl TrackDecoder {
             }
         }
     }
+
+    pub(crate) fn next_packet(&mut self) -> Result<Option<DecodedChunk<'_>>, CoreError> {
+        if self.pcm_offset >= self.pcm_scratch.len() && !self.decode_next_packet()? {
+            return Ok(None);
+        }
+        let start = self.pcm_offset;
+        self.pcm_offset = self.pcm_scratch.len();
+        let samples = &self.pcm_scratch[start..];
+        let frames = samples.len() / self.spec.channels.max(1);
+        self.decoded_ns = self
+            .decoded_ns
+            .saturating_add(frames_to_ns(frames, self.spec.sample_rate));
+        Ok(Some(DecodedChunk {
+            samples,
+            spec: self.spec,
+        }))
+    }
+}
+
+fn frames_to_ns(frames: usize, sample_rate: u32) -> u128 {
+    let rate = u128::from(sample_rate.max(1));
+    (frames as u128).saturating_mul(1_000_000_000) / rate
+}
+
+fn ns_to_frames(ns: u128, sample_rate: u32) -> usize {
+    let rate = u128::from(sample_rate.max(1));
+    usize::try_from(ns.saturating_mul(rate) / 1_000_000_000).unwrap_or(usize::MAX)
 }
 
 #[must_use]

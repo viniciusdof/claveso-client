@@ -9,9 +9,10 @@ use claveso_core::protocol::Id;
 use claveso_core::{AudioBackend, AudioEvent, AudioSource, AudioStreamReader, CoreError};
 
 use crate::AudioEngine;
-use crate::decode::TrackDecoder;
+use crate::decode::{SeekOutcome, TrackDecoder};
 use crate::output::OutputFactory;
 use crate::output::test_support::CaptureOutputFactory;
+use crate::stream::StreamConfig;
 
 struct ChunkedReader {
     chunks: VecDeque<Bytes>,
@@ -1032,5 +1033,153 @@ fn stalled_probe_cancels_immediately_on_stop_and_drop() -> Result<(), CoreError>
             .any(|ev| matches!(ev, AudioEvent::Error { .. })),
         "intentional cancel must not emit AudioEvent::Error: {recorded:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn non_seekable_decoder_seeks_forward_accurately_and_requests_reload_backward()
+-> Result<(), CoreError> {
+    let mut samples = vec![8_000_i16; 24_000];
+    samples.extend(vec![-16_384_i16; 24_000]);
+    let wav = build_wav_pcm16(48_000, 1, &samples);
+    let source = make_source(76, "audio/wav", &wav, false, 0);
+    let mut decoder = TrackDecoder::open(source)?;
+
+    let outcome = decoder.seek(600)?;
+    match outcome {
+        SeekOutcome::Sought(actual_ms) => {
+            assert!(
+                actual_ms.abs_diff(600) <= 1,
+                "expected seek near 600 ms, got {actual_ms} ms"
+            );
+        }
+        SeekOutcome::ReloadRequired => panic!("forward seek should not require reload"),
+    }
+
+    let chunk = decoder
+        .next_packet()?
+        .ok_or_else(|| CoreError::Audio("expected samples after forward seek".to_owned()))?;
+    assert!(
+        (chunk.samples[0] + 0.5).abs() < 1e-3,
+        "expected second-half amplitude -0.5, got {}",
+        chunk.samples[0]
+    );
+
+    assert_eq!(decoder.seek(200)?, SeekOutcome::ReloadRequired);
+    assert_eq!(decoder.seek(0)?, SeekOutcome::ReloadRequired);
+
+    match decoder.seek(5_000)? {
+        SeekOutcome::Sought(actual_ms) => {
+            assert!(
+                actual_ms.abs_diff(1_000) <= 1,
+                "expected EOF clamp near 1000 ms, got {actual_ms} ms"
+            );
+        }
+        SeekOutcome::ReloadRequired => panic!("forward seek past EOF should not require reload"),
+    }
+    assert!(decoder.next_packet()?.is_none());
+    Ok(())
+}
+
+#[test]
+fn oversized_wav_seeks_forward_and_reloads_on_backward_seek() -> Result<(), CoreError> {
+    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
+    let stream_config = StreamConfig {
+        seekable: 16 * 1024,
+        ..StreamConfig::default()
+    };
+    let engine = AudioEngine::with_output_factory_and_stream_config(
+        Arc::clone(&factory) as Arc<dyn OutputFactory>,
+        stream_config,
+    );
+    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    engine.set_event_sink(Arc::new(move |ev| {
+        if let Ok(mut guard) = sink_events.lock() {
+            guard.push(ev);
+        }
+    }));
+
+    let wav = build_wav_pcm16(48_000, 2, &vec![6_000_i16; 48_000 * 2 * 2]);
+    assert!(wav.len() > stream_config.seekable);
+
+    let track_id = Id::from(77);
+    engine.load(make_source(77, "audio/wav", &wav, true, 0))?;
+    assert!(
+        pump_until(&factory, &events, Duration::from_secs(3), |ev| {
+            ev.iter().any(|e| {
+                matches!(
+                    e,
+                    AudioEvent::Position {
+                        track_id: id,
+                        ..
+                    } if *id == track_id
+                )
+            })
+        }),
+        "track never started playing"
+    );
+
+    engine.seek(track_id, 1_200)?;
+    assert!(
+        pump_until(&factory, &events, Duration::from_secs(3), |ev| {
+            ev.iter().any(|e| {
+                matches!(
+                    e,
+                    AudioEvent::Position {
+                        track_id: id,
+                        position_ms,
+                    } if *id == track_id && position_ms.abs_diff(1_200) <= 50
+                )
+            })
+        }),
+        "forward seek on oversized stream did not land near 1200 ms: {:?}",
+        events.lock().map_or_default(|g| g.clone())
+    );
+
+    engine.seek(track_id, 400)?;
+    assert!(
+        pump_until(&factory, &events, Duration::from_secs(3), |ev| {
+            ev.contains(&AudioEvent::ReloadRequired {
+                track_id,
+                position_ms: 400,
+            })
+        }),
+        "backward seek on oversized stream did not request reload: {:?}",
+        events.lock().map_or_default(|g| g.clone())
+    );
+
+    engine.load(make_source(77, "audio/wav", &wav, true, 0))?;
+    engine.seek(track_id, 400)?;
+    assert!(
+        pump_until(&factory, &events, Duration::from_secs(3), |ev| {
+            ev.iter().any(|e| {
+                matches!(
+                    e,
+                    AudioEvent::Position {
+                        track_id: id,
+                        position_ms,
+                    } if *id == track_id && position_ms.abs_diff(400) <= 50
+                )
+            })
+        }),
+        "reloaded backward seek did not land near 400 ms: {:?}",
+        events.lock().map_or_default(|g| g.clone())
+    );
+    assert!(
+        pump_until(&factory, &events, Duration::from_secs(3), |ev| {
+            ev.contains(&AudioEvent::TrackEnded { track_id })
+        }),
+        "reloaded oversized stream did not finish"
+    );
+
+    let recorded = events.lock().map_or_default(|g| g.clone());
+    assert!(
+        !recorded
+            .iter()
+            .any(|ev| matches!(ev, AudioEvent::Error { .. })),
+        "unexpected audio errors during oversized seek: {recorded:?}"
+    );
+    engine.stop()?;
     Ok(())
 }

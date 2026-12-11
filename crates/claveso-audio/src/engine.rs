@@ -11,10 +11,10 @@ use symphonia::core::formats::probe::Hint;
 use symphonia::core::io::MediaSource;
 use tracing::{debug, warn};
 
-use crate::decode::{TrackDecoder, hint_from_content_type};
+use crate::decode::{SeekOutcome, TrackDecoder, hint_from_content_type};
 use crate::output::{ActiveOutput, GainAtomics, OutputConfig, OutputFactory, step_gain};
 use crate::resample::AudioConverter;
-use crate::stream::{ProgressiveMediaSource, StallHook, StreamCancelHandle};
+use crate::stream::{ProgressiveMediaSource, StallHook, StreamCancelHandle, StreamConfig};
 
 const IDLE_POLL: Duration = Duration::from_millis(5);
 const POSITION_EMIT_INTERVAL: Duration = Duration::from_millis(200);
@@ -64,6 +64,13 @@ pub(crate) struct EngineController {
 
 impl EngineController {
     pub(crate) fn spawn(output_factory: Arc<dyn OutputFactory>) -> Self {
+        Self::spawn_with_config(output_factory, StreamConfig::default())
+    }
+
+    pub(crate) fn spawn_with_config(
+        output_factory: Arc<dyn OutputFactory>,
+        stream_config: StreamConfig,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         let sink = Arc::new(Mutex::new(None));
         let gain = Arc::new(GainAtomics::default());
@@ -79,6 +86,7 @@ impl EngineController {
             .spawn(move || {
                 let mut worker = AudioWorker::new(
                     output_factory,
+                    stream_config,
                     worker_sink,
                     worker_gain,
                     worker_cancels,
@@ -201,6 +209,7 @@ struct TrackSegment {
 
 struct AudioWorker {
     output_factory: Arc<dyn OutputFactory>,
+    stream_config: StreamConfig,
     sink: Arc<Mutex<Option<AudioEventSink>>>,
     gain: Arc<GainAtomics>,
     cancels: Arc<Mutex<CancelRegistry>>,
@@ -222,6 +231,7 @@ struct AudioWorker {
 impl AudioWorker {
     fn new(
         output_factory: Arc<dyn OutputFactory>,
+        stream_config: StreamConfig,
         sink: Arc<Mutex<Option<AudioEventSink>>>,
         gain: Arc<GainAtomics>,
         cancels: Arc<Mutex<CancelRegistry>>,
@@ -229,6 +239,7 @@ impl AudioWorker {
     ) -> Self {
         Self {
             output_factory,
+            stream_config,
             sink,
             gain,
             cancels,
@@ -347,7 +358,11 @@ impl AudioWorker {
         self.clear_streams();
 
         let hint = hint_from_content_type(source.content_type.as_deref());
-        let (media, cancel) = ProgressiveMediaSource::spawn(source.reader, source.content_length);
+        let (media, cancel) = ProgressiveMediaSource::spawn_with_config(
+            source.reader,
+            source.content_length,
+            self.stream_config,
+        );
         let seekable = media.is_seekable();
         self.stall_reported.store(false, Ordering::Release);
         cancel.set_on_stall(self.stall_hook(track_id));
@@ -429,7 +444,11 @@ impl AudioWorker {
             old.cancel.cancel();
         }
         let hint = hint_from_content_type(source.content_type.as_deref());
-        let (media, cancel) = ProgressiveMediaSource::spawn(source.reader, source.content_length);
+        let (media, cancel) = ProgressiveMediaSource::spawn_with_config(
+            source.reader,
+            source.content_length,
+            self.stream_config,
+        );
         let seekable = media.is_seekable();
         cancel.set_on_stall(self.stall_hook(source.track_id));
         if let Ok(mut reg) = self.cancels.lock() {
@@ -474,15 +493,17 @@ impl AudioWorker {
             });
             return;
         };
+        self.pending_pcm.clear();
+        self.pending_offset = 0;
+        if let Some(output) = &self.output {
+            output.flush_queued();
+            output.shared.set_paused(true);
+            self.priming = true;
+        }
         match active.decoder.seek(position_ms) {
-            Ok(actual_ms) => {
+            Ok(SeekOutcome::Sought(actual_ms)) => {
                 active.converter.reset();
-                self.pending_pcm.clear();
-                self.pending_offset = 0;
                 if let Some(output) = &self.output {
-                    output.flush_queued();
-                    output.shared.set_paused(true);
-                    self.priming = true;
                     let start_sample = output.produced_samples;
                     self.segments.clear();
                     self.segments.push_back(TrackSegment {
@@ -499,6 +520,12 @@ impl AudioWorker {
                 self.emit(AudioEvent::Position {
                     track_id,
                     position_ms: actual_ms,
+                });
+            }
+            Ok(SeekOutcome::ReloadRequired) => {
+                self.emit(AudioEvent::ReloadRequired {
+                    track_id,
+                    position_ms,
                 });
             }
             Err(err) => {
