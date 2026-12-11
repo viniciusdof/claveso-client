@@ -37,7 +37,7 @@ pub(crate) enum Modal {
     Help,
 }
 
-/// Whichever floating layer is on top; modals win over popovers like in `claveso-app`.
+/// Whichever floating layer is on top; modals win over popovers like in `claveso-desktop`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Overlay {
     Modal(Modal),

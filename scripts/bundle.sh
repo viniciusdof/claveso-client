@@ -19,19 +19,19 @@ trap cleanup EXIT
 bundle_licenses() {
     local dir=$1
     mkdir -p "$dir"
-    cp "$root/LICENSE" "$root/THIRD_PARTY_LICENSES.html" "$root"/crates/claveso-app/assets/fonts/*-OFL.txt "$dir/"
+    cp "$root/LICENSE" "$root/THIRD_PARTY_LICENSES.html" "$root"/crates/claveso-desktop/assets/fonts/*-OFL.txt "$dir/"
     cp "$root/packaging/icons/README.md" "$dir/ICON-LICENSE.md"
 }
 
 bundle_macos() {
     local version app
-    version=$(cargo pkgid -p claveso-app | sed 's/.*[#@]//')
+    version=$(cargo pkgid -p claveso-desktop | sed 's/.*[#@]//')
     export MACOSX_DEPLOYMENT_TARGET=13.0
-    cargo build --release --locked -p claveso-app --target aarch64-apple-darwin
+    cargo build --release --locked -p claveso-desktop --target aarch64-apple-darwin
     stage=$(mktemp -d)
     app="$stage/claveso.app"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-    cp target/aarch64-apple-darwin/release/claveso-app "$app/Contents/MacOS/claveso-app"
+    cp target/aarch64-apple-darwin/release/claveso-desktop "$app/Contents/MacOS/claveso-desktop"
     sed "s/@VERSION@/${version%%-*}/g" packaging/macos/Info.plist >"$app/Contents/Info.plist"
     cp packaging/icons/claveso.icns "$app/Contents/Resources/"
     bundle_licenses "$app/Contents/Resources/licenses"
@@ -50,7 +50,7 @@ bundle_linux() {
         aarch64) platform=linux-arm64 sha256=$linuxdeploy_sha256_aarch64 ;;
         *) echo "no linuxdeploy checksum for $arch" >&2; exit 1 ;;
     esac
-    cargo build --release --locked -p claveso-app
+    cargo build --release --locked -p claveso-desktop
     tool="target/linuxdeploy/$linuxdeploy_ref/linuxdeploy-$arch.AppImage"
     if [ ! -x "$tool" ]; then
         mkdir -p "$(dirname "$tool")"
@@ -66,7 +66,7 @@ bundle_linux() {
     mkdir -p dist
     APPIMAGE_EXTRACT_AND_RUN=1 LDAI_OUTPUT="dist/claveso-$platform.AppImage" \
         "$tool" --appdir "$appdir" \
-        --executable target/release/claveso-app \
+        --executable target/release/claveso-desktop \
         --desktop-file packaging/linux/claveso.desktop \
         --icon-file packaging/icons/claveso.png \
         --output appimage
@@ -75,11 +75,11 @@ bundle_linux() {
 
 bundle_windows() {
     local name src_win dst_win
-    cargo build --release --locked -p claveso-app --target x86_64-pc-windows-msvc
+    cargo build --release --locked -p claveso-desktop --target x86_64-pc-windows-msvc
     stage=$(mktemp -d)
     name="claveso-windows-amd64"
     mkdir -p "$stage/$name" dist
-    cp target/x86_64-pc-windows-msvc/release/claveso-app.exe "$stage/$name/claveso-app.exe"
+    cp target/x86_64-pc-windows-msvc/release/claveso-desktop.exe "$stage/$name/claveso-desktop.exe"
     bundle_licenses "$stage/$name/licenses"
     src_win=$(cygpath -w "$stage/$name")
     dst_win=$(cygpath -w "$(cd dist && pwd)/$name.zip")

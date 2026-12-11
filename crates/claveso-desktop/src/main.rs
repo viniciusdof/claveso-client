@@ -64,7 +64,7 @@ fn setup(state: &mut AppState, waker: Waker) {
 
     match Core::start(config, adapters) {
         Ok(core) => {
-            info!("claveso-app initialized");
+            info!("claveso-desktop initialized");
             state.attach_core(core);
         }
         Err(err) => {
@@ -89,7 +89,7 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
 
 fn main() {
     if let Err(err) = claveso_platform::init_file_logging(ClientFlavor::Desktop) {
-        eprintln!("claveso-app: file logging disabled: {err}");
+        eprintln!("claveso-desktop: file logging disabled: {err}");
     }
     #[cfg(target_os = "windows")]
     rune::set_app_icon_resource(1);

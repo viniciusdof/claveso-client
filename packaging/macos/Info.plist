@@ -7,7 +7,7 @@
     <key>CFBundleDisplayName</key>
     <string>claveso</string>
     <key>CFBundleExecutable</key>
-    <string>claveso-app</string>
+    <string>claveso-desktop</string>
     <key>CFBundleIconFile</key>
     <string>claveso</string>
     <key>CFBundleIdentifier</key>

@@ -97,7 +97,7 @@ const fn bind(keys: &'static [&'static str], display: &'static str, action: KeyA
     }
 }
 
-/// Global shortcuts; `claveso-app` binds the same keys to the same actions.
+/// Global shortcuts; `claveso-desktop` binds the same keys to the same actions.
 pub(crate) const KEYMAP: &[Binding] = &[
     bind(&["space"], "Space", KeyAction::TogglePlay),
     bind(&["["], "[", KeyAction::Previous),
@@ -125,7 +125,7 @@ pub(crate) const KEYMAP: &[Binding] = &[
     bind(&["?"], "?", KeyAction::Help),
 ];
 
-/// Terminal-only keys standing in for the mouse buttons of `claveso-app`.
+/// Terminal-only keys standing in for the mouse buttons of `claveso-desktop`.
 pub(crate) const TERMINAL_KEYMAP: &[Binding] = &[
     bind(&["q"], "q", KeyAction::Quit),
     bind(&["tab"], "Tab", KeyAction::FocusNext),

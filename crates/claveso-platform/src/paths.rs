@@ -21,7 +21,7 @@ impl PlatformPaths {
     /// Resolves OS-standard application directories with safe home/temp fallbacks.
     #[must_use]
     pub fn resolve() -> Self {
-        if let Some(dirs) = ProjectDirs::from("org", "claveso", "claveso") {
+        if let Some(dirs) = ProjectDirs::from("com", "viniciusdof", "claveso") {
             let data_dir = dirs.data_local_dir().to_path_buf();
             let state_dir = dirs
                 .state_dir()

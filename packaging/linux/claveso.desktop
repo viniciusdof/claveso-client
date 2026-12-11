@@ -2,7 +2,7 @@
 Type=Application
 Name=claveso
 Comment=Music player for claveso-server
-Exec=claveso-app
+Exec=claveso-desktop
 Icon=claveso
 Terminal=false
 Categories=AudioVideo;Audio;Player;

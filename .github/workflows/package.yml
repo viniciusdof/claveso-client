@@ -33,18 +33,18 @@ jobs:
           - platform: windows-amd64
             runner: windows-2025
             recipe: dist tui
-          - platform: app-linux-amd64
+          - platform: desktop-linux-amd64
             runner: ubuntu-24.04
-            recipe: dist app
-          - platform: app-linux-arm64
+            recipe: dist desktop
+          - platform: desktop-linux-arm64
             runner: ubuntu-24.04-arm
-            recipe: dist app
-          - platform: app-darwin-arm64
+            recipe: dist desktop
+          - platform: desktop-darwin-arm64
             runner: macos-15
-            recipe: dist app
-          - platform: app-windows-amd64
+            recipe: dist desktop
+          - platform: desktop-windows-amd64
             runner: windows-2025
-            recipe: dist app
+            recipe: dist desktop
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:

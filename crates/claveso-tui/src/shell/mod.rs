@@ -13,7 +13,7 @@ pub(crate) use self::sidebar::Sidebar;
 pub(crate) use self::top_bar::TopBar;
 use crate::theme::Palette;
 
-/// Every retained widget, grouped by shell region like `claveso-app/src/shell`.
+/// Every retained widget, grouped by shell region like `claveso-desktop/src/shell`.
 pub(crate) struct Widgets {
     pub(crate) root: View,
     pub(crate) top: TopBar,

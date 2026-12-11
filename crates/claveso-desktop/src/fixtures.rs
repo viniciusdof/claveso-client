@@ -15,7 +15,7 @@ use claveso_core::{
 pub(crate) fn start_fake_core(server: &Arc<FakeServer>) -> Result<CoreHandle, CoreError> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
-        "claveso-app-fake-{}-{}",
+        "claveso-desktop-fake-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));

@@ -92,9 +92,9 @@ impl fmt::Display for ProfileId {
 pub enum ClientFlavor {
     /// Terminal UI client (`claveso-tui`).
     Tui,
-    /// Desktop GUI client (`claveso-app`).
+    /// Desktop GUI client (`claveso-desktop`).
     Desktop,
-    /// Mobile client (`claveso-app`).
+    /// Mobile client (e.g. iOS or Android).
     Mobile,
     /// TV client (e.g. Android TV).
     Tv,

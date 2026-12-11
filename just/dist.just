@@ -28,19 +28,19 @@ tui:
     cargo build --release --locked -p claveso-tui --target x86_64-pc-windows-msvc
     scripts/package.sh target/x86_64-pc-windows-msvc/release/claveso-tui.exe windows-amd64 dist
 
-# Build a Linux AppImage of claveso-app for the host architecture in dist/.
+# Build a Linux AppImage of claveso-desktop for the host architecture in dist/.
 [linux]
-app:
+desktop:
     scripts/bundle.sh linux
 
 # Build an ad-hoc signed Apple Silicon claveso.app in dist/claveso-darwin-arm64.dmg.
 [macos]
-app:
+desktop:
     scripts/bundle.sh macos
 
-# Build a portable claveso-app archive in dist/claveso-windows-amd64.zip.
+# Build a portable claveso-desktop archive in dist/claveso-windows-amd64.zip.
 [windows]
-app:
+desktop:
     scripts/bundle.sh windows
 
 # Render the committed app icons (.icns, .png, .ico) from packaging/icons/claveso.svg.

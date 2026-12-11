@@ -743,19 +743,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "claveso-app"
-version = "0.0.2"
-dependencies = [
- "claveso-audio",
- "claveso-core",
- "claveso-platform",
- "phosphor-svgs",
- "rune",
- "tracing",
- "winresource",
-]
-
-[[package]]
 name = "claveso-audio"
 version = "0.0.2"
 dependencies = [
@@ -783,6 +770,19 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "claveso-desktop"
+version = "0.0.2"
+dependencies = [
+ "claveso-audio",
+ "claveso-core",
+ "claveso-platform",
+ "phosphor-svgs",
+ "rune",
+ "tracing",
+ "winresource",
 ]
 
 [[package]]

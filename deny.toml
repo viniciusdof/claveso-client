@@ -64,7 +64,7 @@ skip = [
     { crate = "thiserror-impl@1.0", reason = "pulled by thiserror 1.0 alongside thiserror-impl 2 from thiserror 2" },
     { crate = "tiny-skia@0.11", reason = "sctk-adwaita (via rune) uses tiny-skia 0.11 while resvg uses 0.12" },
     { crate = "tiny-skia-path@0.11", reason = "pulled by tiny-skia 0.11 alongside tiny-skia-path 0.12" },
-    { crate = "tungstenite@0.28", reason = "dev-only hot reload: dioxus-devtools 0.7.10 (claveso-app `hot` -> rune/hot) pins tungstenite 0.28 while claveso-sdk uses 0.29" },
+    { crate = "tungstenite@0.28", reason = "dev-only hot reload: dioxus-devtools 0.7.10 (claveso-desktop `hot` -> rune/hot) pins tungstenite 0.28 while claveso-sdk uses 0.29" },
     { crate = "windows-link@0.2", reason = "pulled by windows-sys 0.61 alongside windows-link 0.101 from windows-sys 0.101" },
     { crate = "windows-sys@0.45", reason = "jni 0.21 (via accesskit_android/rune) uses windows-sys 0.45" },
     { crate = "windows-sys@0.52", reason = "winit/arboard (via rune) uses windows-sys 0.52" },
