@@ -138,6 +138,21 @@ pub fn resolve_stream_plan(
     StreamPlan::Original { offset_bytes: 0 }
 }
 
+/// Returns whether `quality` can be streamed from the advertised server capabilities.
+#[must_use]
+pub(crate) fn quality_offered(quality: &AudioQuality, server_info: Option<&ServerInfo>) -> bool {
+    let AudioQuality::Transcode { profile } = quality else {
+        return true;
+    };
+    server_info.is_none_or(|info| {
+        info.features.transcoding
+            && info
+                .transcode_profiles
+                .iter()
+                .any(|candidate| candidate.id == *profile)
+    })
+}
+
 /// Reconciles local playback state with the authoritative Connect `session`.
 #[must_use]
 pub fn reconcile_connect(

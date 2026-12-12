@@ -9,6 +9,7 @@ use claveso_sdk::protocol::{
 
 use crate::clock::now_unix_ms;
 use crate::config::{AudioQuality, ProfileId, ReplayGainMode, ServerProfile};
+use crate::theme::ThemeVariant;
 
 /// Authentication lifecycle for the active profile.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -116,6 +117,13 @@ pub struct NowPlaying {
     pub lyrics: Option<Lyrics>,
 }
 
+/// User-facing presentation preferences shared through `config.toml`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UiPreferences {
+    /// Persisted theme variant.
+    pub theme: ThemeVariant,
+}
+
 /// Point-in-time immutable snapshot of `claveso-core` state.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AppSnapshot {
@@ -135,6 +143,8 @@ pub struct AppSnapshot {
     pub playback: PlaybackLocalState,
     /// Number of queued listening history entries waiting to flush.
     pub pending_history_count: usize,
+    /// Presentation preferences persisted in `config.toml`.
+    pub ui: UiPreferences,
 }
 
 impl AppSnapshot {

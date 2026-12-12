@@ -159,7 +159,10 @@ fn headless_rune_desktop_sign_in_browse_play_song_and_transfer() -> Result<(), S
     assert!(rt.find("profile-signout-btn").is_some());
 
     tap(&mut rt, "profile-theme-btn")?;
-    assert_eq!(rt.state.theme.variant, ThemeVariant::Light);
+    assert!(
+        wait_state(&mut rt, |s| s.theme.variant == ThemeVariant::Light),
+        "expected the theme toggle to persist through core"
+    );
 
     tap(&mut rt, "profile-settings-btn")?;
     assert_eq!(rt.state.popover, None);
@@ -167,6 +170,9 @@ fn headless_rune_desktop_sign_in_browse_play_song_and_transfer() -> Result<(), S
     assert!(rt.find("settings-audio-card").is_some());
     assert!(rt.find("settings-appearance-card").is_some());
     assert!(rt.find("settings-connect-card").is_some());
+    assert!(rt.find("settings-preamp").is_some());
+    assert!(rt.find("settings-client-version").is_some());
+    assert!(rt.find("settings-server-version").is_some());
 
     core.shutdown();
     let _ = std::fs::remove_dir_all(&root);

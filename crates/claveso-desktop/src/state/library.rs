@@ -22,6 +22,11 @@ impl AppState {
                 changed = true;
             }
         }
+        let theme = self.snapshot.ui.theme;
+        if self.theme.variant != theme {
+            self.set_theme(theme);
+            changed = true;
+        }
         changed |= self.sync_auth_bootstrap();
         if let Some(track) = self.snapshot.now_playing.track.clone() {
             self.ensure_track_cover(&track, COVER_THUMB);

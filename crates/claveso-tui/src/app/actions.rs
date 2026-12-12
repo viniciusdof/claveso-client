@@ -49,7 +49,6 @@ impl TuiApp {
                 Action::CloseOverlay => {
                     state.close_overlay();
                 }
-                Action::Theme(variant) => state.theme = variant,
             }
             if closes {
                 state.popover = None;

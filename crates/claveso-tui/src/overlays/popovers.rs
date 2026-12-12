@@ -133,7 +133,7 @@ pub(super) fn profile(state: &AppState) -> OverlayView {
         Row::new(
             "Theme",
             state.theme.label(),
-            Action::Theme(state.theme.toggled()),
+            Action::command(Command::ToggleTheme),
         ),
         Row::new("Settings", "", Action::Go(Route::Settings)),
         Row::new("Keyboard Shortcuts", "?", Action::Modal(Modal::Help)),

@@ -5,6 +5,7 @@ use claveso_sdk::protocol::{HistoryKind, Id, Playback, SessionCommand, SessionSt
 
 use super::CoreActor;
 use crate::clock::now_unix_ms;
+use crate::config::{MAX_PREAMP_DB, MIN_PREAMP_DB};
 use crate::playback::{
     ActivePlayback, PlaybackAction, REPORT_DRIFT_THRESHOLD_MS, StreamPlan,
     compute_replay_gain_linear, next_prefetch_track, resolve_stream_plan, should_report_drift,
@@ -18,16 +19,42 @@ use crate::{AppSnapshot, CoreError, ReplayGainMode, RequestId};
 
 impl CoreActor {
     pub(super) fn handle_set_replay_gain(
-        &self,
+        &mut self,
         request_id: RequestId,
         mode: ReplayGainMode,
         preamp_db: f64,
     ) {
-        if !preamp_db.is_finite() {
+        if !preamp_db.is_finite() || !(MIN_PREAMP_DB..=MAX_PREAMP_DB).contains(&preamp_db) {
             self.emit_error(
                 Some(request_id),
-                CoreError::InvalidConfig("preamp_db must be finite".to_owned()),
+                CoreError::InvalidConfig(
+                    "preamp_db must be finite and within -12..=12 dB".to_owned(),
+                ),
             );
+            return;
+        }
+        self.apply_replay_gain(request_id, mode, preamp_db);
+    }
+
+    pub(super) fn handle_adjust_preamp(&mut self, request_id: RequestId, delta_db: f64) {
+        if !delta_db.is_finite() {
+            self.emit_error(
+                Some(request_id),
+                CoreError::InvalidConfig("preamp delta must be finite".to_owned()),
+            );
+            return;
+        }
+        let (mode, preamp_db) = self.settings.current().replay_gain();
+        let preamp_db = (preamp_db + delta_db).clamp(MIN_PREAMP_DB, MAX_PREAMP_DB);
+        self.apply_replay_gain(request_id, mode, preamp_db);
+    }
+
+    fn apply_replay_gain(&mut self, request_id: RequestId, mode: ReplayGainMode, preamp_db: f64) {
+        if let Err(err) = self
+            .settings
+            .update(|settings| settings.set_replay_gain(mode, preamp_db))
+        {
+            self.emit_error(Some(request_id), err);
             return;
         }
         self.shared.update_snapshot(|snapshot| {

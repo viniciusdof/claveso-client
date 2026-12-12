@@ -115,6 +115,42 @@ fn audio_card(state: &AppState) -> El {
             rg_row,
             p,
         ))
+        .child(divider(p))
+        .child(setting_group(
+            "Preamp",
+            "Global offset added on top of the selected ReplayGain mode.",
+            preamp_row(playback.preamp_db, p),
+            p,
+        ))
+}
+
+fn preamp_row(preamp_db: f64, p: Palette) -> El {
+    let step = |delta: f64| {
+        chip(
+            if delta < 0.0 {
+                "preamp-down"
+            } else {
+                "preamp-up"
+            },
+            if delta < 0.0 { "-1 dB" } else { "+1 dB" },
+            false,
+            p,
+            move |s: &mut AppState| {
+                s.dispatch(Command::AdjustPreamp { delta_db: delta });
+            },
+        )
+    };
+    row()
+        .key("settings-preamp")
+        .gap(space::MD)
+        .center_y()
+        .child(
+            text(format!("{preamp_db:+.1} dB"))
+                .font(MONO_MD)
+                .color(p.fg),
+        )
+        .child(step(-1.0))
+        .child(step(1.0))
 }
 
 fn appearance_card(state: &AppState) -> El {
@@ -145,7 +181,7 @@ fn theme_card(variant: ThemeVariant, active: bool, p: Palette) -> El {
         .justify_between()
         .fill(if active { p.well } else { p.panel })
         .border(size::HAIRLINE, if active { p.accent } else { p.line })
-        .on_press(move |s: &mut AppState| s.set_theme(variant))
+        .on_press(move |s: &mut AppState| s.select_theme(variant))
         .child(
             row()
                 .gap(space::MD)
@@ -191,6 +227,12 @@ fn connect_card(state: &AppState) -> El {
             .child(text(key).font(TYPE_BODY).color(p.soft))
             .child(text(value).font(MONO_MD).color(p.fg).truncate())
     };
+    let server = match &state.snapshot.auth {
+        AuthState::SignedIn { server_info, .. } => {
+            format!("claveso-server {}", server_info.version)
+        }
+        _ => "not signed in".to_owned(),
+    };
     card("settings-connect-card", "Connect & Offline Sync", p)
         .child(kv(
             "Connect Status",
@@ -210,4 +252,12 @@ fn connect_card(state: &AppState) -> El {
                 |s: &mut AppState| s.dispatch(Command::FlushHistory),
             )),
         )
+        .child(
+            kv(
+                "Client",
+                format!("claveso-desktop {}", env!("CARGO_PKG_VERSION")),
+            )
+            .key("settings-client-version"),
+        )
+        .child(kv("Server", server).key("settings-server-version"))
 }

@@ -137,6 +137,12 @@ pub struct ServerProfile {
     pub username: String,
 }
 
+/// Lowest accepted `ReplayGain` preamp offset in dB.
+pub const MIN_PREAMP_DB: f64 = -12.0;
+
+/// Highest accepted `ReplayGain` preamp offset in dB.
+pub const MAX_PREAMP_DB: f64 = 12.0;
+
 /// Preferred audio streaming quality.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
@@ -177,6 +183,8 @@ pub struct CoreConfig {
     pub data_dir: PathBuf,
     /// Directory for disposable cache files (album covers).
     pub cache_dir: PathBuf,
+    /// Optional shared `config.toml` path loaded at startup and updated on preference changes.
+    pub settings_file: Option<PathBuf>,
     /// Initial audio streaming quality preference.
     pub audio_quality: AudioQuality,
     /// Initial `ReplayGain` mode.
@@ -200,6 +208,7 @@ impl CoreConfig {
             player_mode: true,
             data_dir: data_dir.into(),
             cache_dir: cache_dir.into(),
+            settings_file: None,
             audio_quality: AudioQuality::default(),
             replay_gain_mode: ReplayGainMode::default(),
             preamp_db: 0.0,
@@ -215,6 +224,7 @@ pub struct CoreConfigBuilder {
     player_mode: bool,
     data_dir: PathBuf,
     cache_dir: PathBuf,
+    settings_file: Option<PathBuf>,
     audio_quality: AudioQuality,
     replay_gain_mode: ReplayGainMode,
     preamp_db: f64,
@@ -232,6 +242,13 @@ impl CoreConfigBuilder {
     #[must_use]
     pub const fn player_mode(mut self, player_mode: bool) -> Self {
         self.player_mode = player_mode;
+        self
+    }
+
+    /// Sets the shared `config.toml` path read at startup and updated on preference changes.
+    #[must_use]
+    pub fn settings_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.settings_file = Some(path.into());
         self
     }
 
@@ -261,9 +278,10 @@ impl CoreConfigBuilder {
                 "device_name must not be empty".to_owned(),
             ));
         }
-        if !self.preamp_db.is_finite() {
+        if !self.preamp_db.is_finite() || !(MIN_PREAMP_DB..=MAX_PREAMP_DB).contains(&self.preamp_db)
+        {
             return Err(CoreError::InvalidConfig(
-                "preamp_db must be finite".to_owned(),
+                "preamp_db must be finite and within -12..=12 dB".to_owned(),
             ));
         }
         Ok(CoreConfig {
@@ -272,6 +290,7 @@ impl CoreConfigBuilder {
             player_mode: self.player_mode,
             data_dir: self.data_dir,
             cache_dir: self.cache_dir,
+            settings_file: self.settings_file,
             audio_quality: self.audio_quality,
             replay_gain_mode: self.replay_gain_mode,
             preamp_db: self.preamp_db,

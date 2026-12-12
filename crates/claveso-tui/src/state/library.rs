@@ -13,6 +13,9 @@ impl AppState {
         }
         let next = self.core.snapshot();
         if !std::sync::Arc::ptr_eq(&self.snapshot, &next) {
+            if self.theme != next.ui.theme {
+                self.theme = next.ui.theme;
+            }
             self.snapshot = next;
             changed = true;
         }

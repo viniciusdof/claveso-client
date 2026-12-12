@@ -11,9 +11,10 @@ use claveso_core::testing::{
     FakeAudioBackend, FakeMediaControls, FakeServer, Fixtures, album, album_detail, artist_ref,
     playlist, synced_lyrics, track,
 };
+use claveso_core::theme::ThemeVariant;
 use claveso_core::{
     AudioBackend, AudioEvent, AudioQuality, AuthState, ClientFlavor, Command, ConnectStatus, Core,
-    CoreConfig, CoreError, Event, InMemorySecretStore, MediaCommand, MediaControls,
+    CoreConfig, CoreError, Event, InMemorySecretStore, MAX_PREAMP_DB, MediaCommand, MediaControls,
     PlatformAdapters, ProfileId, ReplayGainMode, SecretKey, SecretStore, SecretString,
 };
 use uuid::Uuid;
@@ -93,13 +94,23 @@ struct TestHarness {
 }
 
 fn start_signed_in_core(root: &std::path::Path) -> Result<TestHarness, CoreError> {
+    start_signed_in_core_with(root, None)
+}
+
+fn start_signed_in_core_with(
+    root: &std::path::Path,
+    settings_file: Option<std::path::PathBuf>,
+) -> Result<TestHarness, CoreError> {
     let server = FakeServer::new(fixtures());
     let audio = Arc::new(FakeAudioBackend::default());
     let secrets = Arc::new(InMemorySecretStore::default());
 
-    let config = CoreConfig::builder(ClientFlavor::Tui, root.join("data"), root.join("cache"))
-        .device_name("MacBook (TUI)")
-        .build()?;
+    let mut builder = CoreConfig::builder(ClientFlavor::Tui, root.join("data"), root.join("cache"))
+        .device_name("MacBook (TUI)");
+    if let Some(path) = settings_file {
+        builder = builder.settings_file(path);
+    }
+    let config = builder.build()?;
     let adapters = PlatformAdapters::builder()
         .audio(Arc::clone(&audio) as Arc<dyn AudioBackend>)
         .secrets(Arc::clone(&secrets) as Arc<dyn SecretStore>)
@@ -450,7 +461,7 @@ fn manual_flush_during_a_running_flush_still_runs() -> Result<(), CoreError> {
 
     let _ = h.core.dispatch(Command::FlushHistory);
     let marker = AudioQuality::Transcode {
-        profile: "marker".to_owned(),
+        profile: "opus-128".to_owned(),
     };
     let _ = h.core.dispatch(Command::SetAudioQuality {
         quality: marker.clone(),
@@ -487,9 +498,9 @@ fn snapshot_churn_never_drops_request_results_for_slow_subscribers() -> Result<(
     let h = start_signed_in_core(&root)?;
     let events = h.core.subscribe();
 
-    for batch in 0..2 {
+    for _ in 0..2 {
         let last = AudioQuality::Transcode {
-            profile: format!("batch-{batch}"),
+            profile: "opus-128".to_owned(),
         };
         for _ in 0..199 {
             let _ = h.core.dispatch(Command::SetAudioQuality {
@@ -1079,6 +1090,119 @@ fn positional_edits_conflict_when_the_shown_entries_are_stale() -> Result<(), Co
     );
 
     core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn settings_file_roundtrips_preferences_across_restarts() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-settings-{}", Uuid::new_v4()));
+    let settings_path = root.join("config.toml");
+    let config = CoreConfig::builder(ClientFlavor::Tui, root.join("data"), root.join("cache"))
+        .settings_file(&settings_path)
+        .build()?;
+    let core = Core::start_in_memory(config, PlatformAdapters::default())?;
+
+    let _ = core.dispatch(Command::SetAudioQuality {
+        quality: AudioQuality::Transcode {
+            profile: "opus-128".to_owned(),
+        },
+    });
+    let _ = core.dispatch(Command::SetReplayGain {
+        mode: ReplayGainMode::Album,
+        preamp_db: -1.5,
+    });
+    let _ = core.dispatch(Command::SetTheme {
+        variant: ThemeVariant::Light,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        let snapshot = core.snapshot();
+        snapshot.playback.audio_quality
+            == AudioQuality::Transcode {
+                profile: "opus-128".to_owned(),
+            }
+            && snapshot.playback.replay_gain_mode == ReplayGainMode::Album
+            && (snapshot.playback.preamp_db + 1.5).abs() < 1e-9
+            && snapshot.ui.theme == ThemeVariant::Light
+    }));
+    core.shutdown();
+    assert!(settings_path.is_file());
+
+    let config = CoreConfig::builder(ClientFlavor::Tui, root.join("data"), root.join("cache"))
+        .settings_file(&settings_path)
+        .build()?;
+    let restarted = Core::start_in_memory(config, PlatformAdapters::default())?;
+    let snapshot = restarted.snapshot();
+    assert_eq!(
+        snapshot.playback.audio_quality,
+        AudioQuality::Transcode {
+            profile: "opus-128".to_owned(),
+        }
+    );
+    assert_eq!(snapshot.playback.replay_gain_mode, ReplayGainMode::Album);
+    assert!((snapshot.playback.preamp_db + 1.5).abs() < 1e-9);
+    assert_eq!(snapshot.ui.theme, ThemeVariant::Light);
+
+    restarted.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn unavailable_transcode_profile_is_reset_after_sign_in() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-quality-{}", Uuid::new_v4()));
+    let settings_path = root.join("config.toml");
+    fs::create_dir_all(&root).map_err(|err| CoreError::Storage(err.to_string()))?;
+    fs::write(
+        &settings_path,
+        "[audio]\nquality = \"transcode\"\ntranscode_profile = \"missing\"\n",
+    )
+    .map_err(|err| CoreError::Storage(err.to_string()))?;
+
+    let h = start_signed_in_core_with(&root, Some(settings_path.clone()))?;
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.core.snapshot().playback.audio_quality == AudioQuality::Original
+    }));
+    let body =
+        fs::read_to_string(&settings_path).map_err(|err| CoreError::Storage(err.to_string()))?;
+    assert!(body.contains("quality = \"original\""), "{body}");
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn relative_preamp_and_theme_commands_compound() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-relative-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+
+    let _ = h.core.dispatch(Command::SetReplayGain {
+        mode: ReplayGainMode::Album,
+        preamp_db: 0.0,
+    });
+    for _ in 0..3 {
+        let _ = h.core.dispatch(Command::AdjustPreamp { delta_db: 1.0 });
+    }
+    assert!(wait_until(Duration::from_secs(3), || {
+        let playback = &h.core.snapshot().playback;
+        (playback.preamp_db - 3.0).abs() < 1e-9
+            && playback.replay_gain_mode == ReplayGainMode::Album
+    }));
+
+    let _ = h.core.dispatch(Command::AdjustPreamp { delta_db: 100.0 });
+    assert!(wait_until(Duration::from_secs(3), || {
+        (h.core.snapshot().playback.preamp_db - MAX_PREAMP_DB).abs() < 1e-9
+    }));
+
+    for _ in 0..3 {
+        let _ = h.core.dispatch(Command::ToggleTheme);
+    }
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.core.snapshot().ui.theme == ThemeVariant::Light
+    }));
+
+    h.core.shutdown();
     let _ = fs::remove_dir_all(&root);
     Ok(())
 }

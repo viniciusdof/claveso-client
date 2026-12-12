@@ -1,5 +1,5 @@
 use claveso_core::format as fmt;
-use claveso_core::{AudioQuality, AuthState, Command, ReplayGainMode};
+use claveso_core::{AppSnapshot, AudioQuality, AuthState, Command, ReplayGainMode};
 
 use super::{Action, Row, ScreenView, marker};
 use crate::state::AppState;
@@ -55,6 +55,8 @@ pub(crate) fn view(state: &AppState) -> ScreenView {
             )
         }),
     );
+    let preamp_db = playback.preamp_db;
+    out.rows.extend(preamp_rows(preamp_db));
     out.rows
         .extend([ThemeVariant::Dark, ThemeVariant::Light].map(|variant| {
             Row::new(
@@ -64,7 +66,7 @@ pub(crate) fn view(state: &AppState) -> ScreenView {
                     variant.label()
                 ),
                 "",
-                Action::Theme(variant),
+                Action::command(Command::SetTheme { variant }),
             )
         }));
     let connect = &snap.connect;
@@ -91,5 +93,36 @@ pub(crate) fn view(state: &AppState) -> ScreenView {
         "Enter to flush now",
         Action::command(Command::FlushHistory),
     ));
+    out.rows.extend(version_rows(snap));
     out
+}
+
+fn version_rows(snap: &AppSnapshot) -> Vec<Row> {
+    let server = match &snap.auth {
+        AuthState::SignedIn { server_info, .. } => {
+            format!("claveso-server {}", server_info.version)
+        }
+        _ => "not signed in".to_owned(),
+    };
+    vec![
+        Row::new(
+            format!("Client: claveso-tui {}", env!("CARGO_PKG_VERSION")),
+            "",
+            Action::None,
+        ),
+        Row::new(format!("Server: {server}"), "", Action::None),
+    ]
+}
+
+fn preamp_rows(preamp_db: f64) -> Vec<Row> {
+    [-1.0_f64, 1.0]
+        .into_iter()
+        .map(|delta| {
+            Row::new(
+                format!("Preamp {delta:+} dB"),
+                format!("Current: {preamp_db:+.1} dB"),
+                Action::command(Command::AdjustPreamp { delta_db: delta }),
+            )
+        })
+        .collect()
 }

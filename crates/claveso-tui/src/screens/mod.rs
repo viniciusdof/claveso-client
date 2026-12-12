@@ -12,7 +12,6 @@ use claveso_core::protocol::Id;
 use opentui::prelude::SelectOption;
 
 use crate::state::{AppState, Modal, Route};
-use crate::theme::ThemeVariant;
 
 /// What activating a row does; screens stay pure and `app::activate` performs it.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,7 +26,6 @@ pub(crate) enum Action {
     RenamePlaylist(Id),
     ConfirmDelete,
     CloseOverlay,
-    Theme(ThemeVariant),
 }
 
 impl Action {

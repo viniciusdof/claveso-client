@@ -9,7 +9,7 @@ pub mod secrets;
 pub use desktop::{DesktopSetup, desktop_setup, desktop_setup_with_media};
 pub use logging::{LOG_ENV, init_file_logging};
 pub use media::DesktopMediaControls;
-pub use paths::PlatformPaths;
+pub use paths::{PlatformPaths, config_path};
 pub use secrets::{DesktopSecretStore, FileSecretStore, SecretBackend};
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ use claveso_sdk::protocol::{ArtistListQuery, Id, ListQuery, PageQuery, Repeat, S
 
 use crate::config::{AudioQuality, ProfileId, ReplayGainMode};
 use crate::error::CoreError;
+use crate::theme::ThemeVariant;
 
 /// Monotonic identifier correlating a dispatched [`Command`] with its [`crate::Event`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -202,6 +203,18 @@ pub enum Command {
         mode: ReplayGainMode,
         /// Preamp offset in dB.
         preamp_db: f64,
+    },
+    /// Applies and persists the UI theme variant.
+    SetTheme {
+        /// Theme variant to apply.
+        variant: ThemeVariant,
+    },
+    /// Toggles the persisted UI theme relative to the current setting.
+    ToggleTheme,
+    /// Adjusts the `ReplayGain` preamp relative to the persisted value.
+    AdjustPreamp {
+        /// Offset in dB to add; the result is clamped to the accepted range.
+        delta_db: f64,
     },
 
     /// Loads a page of artists.

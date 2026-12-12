@@ -9,7 +9,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tracing::debug;
-use uuid::Uuid;
 
 use crate::CoreError;
 use crate::config::{ProfileId, ServerProfile};
@@ -588,9 +587,7 @@ impl LocalStore {
         let ext = cover_extension(content_type);
         let file_name = format!("{}_{size_key}.{ext}", album_id.get());
         let final_path = dir.join(&file_name);
-        let tmp_path = dir.join(format!(".{file_name}.{}.tmp", Uuid::new_v4()));
-        fs::write(&tmp_path, bytes).map_err(storage_err)?;
-        fs::rename(&tmp_path, &final_path).map_err(storage_err)?;
+        crate::file::write_atomic(&final_path, bytes)?;
 
         let byte_len = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
         let mut conn = self.lock()?;

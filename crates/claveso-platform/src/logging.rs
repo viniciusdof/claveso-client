@@ -4,7 +4,7 @@ use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use claveso_core::{ClientFlavor, CoreError};
+use claveso_core::{ClientFlavor, CoreError, UserSettings};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
@@ -13,7 +13,7 @@ use crate::PlatformPaths;
 /// Environment variable holding the log filter directives.
 pub const LOG_ENV: &str = "CLAVESO_LOG";
 
-/// Installs file logging when [`LOG_ENV`] holds a non-empty filter.
+/// Installs file logging when `CLAVESO_LOG` or the shared `config.toml` sets a filter.
 ///
 /// The log is append-only and never rotated, so it grows until it is deleted by hand.
 ///
@@ -22,11 +22,24 @@ pub const LOG_ENV: &str = "CLAVESO_LOG";
 /// Returns [`CoreError::Storage`] when the log directory or file cannot be created, or when a
 /// global subscriber is already installed.
 pub fn init_file_logging(flavor: ClientFlavor) -> Result<(), CoreError> {
+    let paths = PlatformPaths::resolve();
+    let env = std::env::var(LOG_ENV).ok();
+    let config_filter = UserSettings::load(&paths.config_file())
+        .ok()
+        .flatten()
+        .and_then(|settings| settings.log_filter().map(str::to_owned));
     init(
-        &PlatformPaths::resolve().state_dir,
+        &paths.state_dir,
         flavor,
-        std::env::var(LOG_ENV).ok().as_deref(),
+        resolve_filter(env.as_deref(), config_filter.as_deref()).as_deref(),
     )
+}
+
+fn resolve_filter(env: Option<&str>, config: Option<&str>) -> Option<String> {
+    let chosen = env
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| config.filter(|value| !value.trim().is_empty()))?;
+    Some(chosen.to_owned())
 }
 
 fn init(dir: &Path, flavor: ClientFlavor, directives: Option<&str>) -> Result<(), CoreError> {
@@ -58,8 +71,10 @@ fn build_subscriber(
         .append(true)
         .open(&path)
         .map_err(|err| CoreError::Storage(err.to_string()))?;
+    let filter = EnvFilter::try_new(directives)
+        .map_err(|err| CoreError::InvalidConfig(format!("invalid log filter: {err}")))?;
     let subscriber = tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::new(directives))
+        .with_env_filter(filter)
         .with_ansi(false)
         .with_writer(Mutex::new(file))
         .finish();
@@ -76,6 +91,20 @@ mod tests {
 
     fn log_dir(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("claveso-logging-{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn resolve_filter_prefers_env_then_config() {
+        assert_eq!(
+            resolve_filter(Some("debug"), Some("info")),
+            Some("debug".to_owned())
+        );
+        assert_eq!(
+            resolve_filter(Some("  "), Some("info")),
+            Some("info".to_owned())
+        );
+        assert_eq!(resolve_filter(None, Some("warn")), Some("warn".to_owned()));
+        assert_eq!(resolve_filter(Some(""), Some("  ")), None);
     }
 
     #[test]

@@ -6,12 +6,14 @@ pub mod command;
 pub mod config;
 pub mod error;
 pub mod event;
+mod file;
 pub mod format;
 pub mod gateway;
 pub mod handle;
 pub mod history;
 pub mod playback;
 pub mod ports;
+mod settings;
 pub mod snapshot;
 pub mod storage;
 #[cfg(feature = "test-support")]
@@ -22,8 +24,8 @@ pub use claveso_sdk::protocol;
 pub use claveso_sdk::{ConnectState, ConnectStatus as SdkConnectStatus};
 pub use command::{Command, RequestId, SecretString};
 pub use config::{
-    AudioQuality, ClientFlavor, CoreConfig, CoreConfigBuilder, ProfileId, ReplayGainMode,
-    ServerProfile,
+    AudioQuality, ClientFlavor, CoreConfig, CoreConfigBuilder, MAX_PREAMP_DB, MIN_PREAMP_DB,
+    ProfileId, ReplayGainMode, ServerProfile,
 };
 pub use error::CoreError;
 pub use event::Event;
@@ -41,9 +43,10 @@ pub use ports::{
     PlatformAdapters, PlatformAdaptersBuilder, SecretKey, SecretStore, ServerGateway,
     WakeupCallback,
 };
+pub use settings::UserSettings;
 pub use snapshot::{
     AppSnapshot, AuthState, ConnectSnapshot, ConnectStatus, LocalPosition, NowPlaying,
-    PlaybackLocalState,
+    PlaybackLocalState, UiPreferences,
 };
 pub use storage::{LocalStore, PendingHistoryRow};
 

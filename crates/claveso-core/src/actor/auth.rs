@@ -99,6 +99,7 @@ impl CoreActor {
                 server_info: Box::new(server_info),
             };
         });
+        self.sync_quality_with_server();
         Ok(())
     }
 
@@ -161,6 +162,7 @@ impl CoreActor {
                 server_info: Box::new(server_info),
             };
         });
+        self.sync_quality_with_server();
         Ok(())
     }
 

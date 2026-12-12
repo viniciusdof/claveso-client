@@ -42,4 +42,16 @@ impl PlatformPaths {
             state_dir: base.join("state"),
         }
     }
+
+    /// Path of the shared user settings file inside [`config_dir`](Self::config_dir).
+    #[must_use]
+    pub fn config_file(&self) -> PathBuf {
+        self.config_dir.join("config.toml")
+    }
+}
+
+/// Returns the shared user settings file path for this machine.
+#[must_use]
+pub fn config_path() -> PathBuf {
+    PlatformPaths::resolve().config_file()
 }

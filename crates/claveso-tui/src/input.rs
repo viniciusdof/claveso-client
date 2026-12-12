@@ -165,7 +165,7 @@ pub(crate) fn run_global(state: &mut AppState, action: KeyAction) -> bool {
         KeyAction::Popover(target) => state.toggle_popover(target),
         KeyAction::Go(route) => state.navigate(route),
         KeyAction::NewPlaylist => state.start_new_playlist(Vec::new()),
-        KeyAction::Theme => state.theme = state.theme.toggled(),
+        KeyAction::Theme => state.dispatch(Command::ToggleTheme),
         KeyAction::Help => state.toggle_modal(Modal::Help),
         _ => return false,
     }

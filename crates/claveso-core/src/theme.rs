@@ -1,5 +1,7 @@
 //! Semantic color tokens shared by every frontend, aligned with `claveso-server` terminal themes.
 
+use serde::{Deserialize, Serialize};
+
 /// sRGB color token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Rgb {
@@ -50,7 +52,8 @@ pub struct Palette {
 pub const SHAPE_RADIUS: u8 = 0;
 
 /// Theme variant selectable by the user.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ThemeVariant {
     /// `terminal-dark`.
     #[default]

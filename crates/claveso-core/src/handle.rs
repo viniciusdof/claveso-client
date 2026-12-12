@@ -9,6 +9,7 @@ use tokio::sync::{mpsc as tokio_mpsc, watch};
 use crate::actor::CoreActor;
 use crate::config::CoreConfig;
 use crate::ports::{PlatformAdapters, WakeupCallback};
+use crate::settings::{SettingsStore, UserSettings};
 use crate::storage::LocalStore;
 use crate::{AppSnapshot, Command, CoreError, Event, RequestId};
 
@@ -43,7 +44,7 @@ impl Core {
     }
 
     fn start_with_store(
-        config: CoreConfig,
+        mut config: CoreConfig,
         adapters: PlatformAdapters,
         store: LocalStore,
     ) -> Result<CoreHandle, CoreError> {
@@ -54,6 +55,14 @@ impl Core {
             .build()
             .map_err(|err| CoreError::RuntimeInit(err.to_string()))?;
 
+        let settings = SettingsStore::load(
+            config.settings_file.clone(),
+            UserSettings::from_config(&config),
+        )?;
+        if let Some(name) = settings.current().device_name(config.client_flavor) {
+            name.clone_into(&mut config.device_name);
+        }
+
         let (profiles, active_profile_id) = store.list_profiles()?;
         let pending_history_count = store.pending_history_count(active_profile_id.as_ref())?;
 
@@ -63,9 +72,11 @@ impl Core {
             pending_history_count,
             ..AppSnapshot::default()
         };
-        initial.playback.audio_quality = config.audio_quality.clone();
-        initial.playback.replay_gain_mode = config.replay_gain_mode;
-        initial.playback.preamp_db = config.preamp_db;
+        initial.playback.audio_quality = settings.current().audio_quality()?;
+        let (replay_gain_mode, preamp_db) = settings.current().replay_gain();
+        initial.playback.replay_gain_mode = replay_gain_mode;
+        initial.playback.preamp_db = preamp_db;
+        initial.ui.theme = settings.current().theme();
 
         let shared = Arc::new(SharedState {
             snapshot: RwLock::new(Arc::new(initial)),
@@ -79,6 +90,7 @@ impl Core {
         CoreActor::spawn(
             &runtime,
             config,
+            settings,
             adapters,
             store,
             Arc::clone(&shared),

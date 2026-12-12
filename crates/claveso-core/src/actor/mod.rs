@@ -18,14 +18,15 @@ use tracing::debug;
 
 use self::playlist::PlaylistLane;
 use crate::clock::now_unix_ms;
-use crate::config::{CoreConfig, ServerProfile};
+use crate::config::{AudioQuality, CoreConfig, ServerProfile};
 use crate::handle::{Envelope, SharedState};
 use crate::history::ListenTracker;
-use crate::playback::ActivePlayback;
+use crate::playback::{ActivePlayback, quality_offered};
 use crate::ports::{
     AudioBackend, AudioEvent, GatewayConnect, GatewayFactory, MediaCommand, MediaControls,
     MediaPlaybackState, PlatformAdapters, SecretStore, ServerGateway,
 };
+use crate::settings::SettingsStore;
 use crate::storage::LocalStore;
 use crate::{Command, CoreError, Event, RequestId};
 
@@ -49,6 +50,7 @@ struct QueryDone {
 
 pub(crate) struct CoreActor {
     config: CoreConfig,
+    settings: SettingsStore,
     shared: Arc<SharedState>,
     store: LocalStore,
     audio: Arc<dyn AudioBackend>,
@@ -87,9 +89,14 @@ struct Inbox {
 }
 
 impl CoreActor {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "actor wiring: runtime, state, adapters, and channels"
+    )]
     pub(crate) fn spawn(
         runtime: &tokio::runtime::Runtime,
         config: CoreConfig,
+        settings: SettingsStore,
         adapters: PlatformAdapters,
         store: LocalStore,
         shared: Arc<SharedState>,
@@ -124,6 +131,7 @@ impl CoreActor {
         let (query_tx, query_rx) = mpsc::unbounded_channel();
         let actor = Self {
             config,
+            settings,
             shared,
             store,
             audio: adapters.audio,
@@ -283,6 +291,38 @@ impl CoreActor {
         }
     }
 
+    fn quality_is_offered(&self, quality: &AudioQuality) -> bool {
+        quality_offered(quality, self.server_info.as_ref())
+    }
+
+    fn sync_quality_with_server(&mut self) {
+        let Ok(quality) = self.settings.current().audio_quality() else {
+            return;
+        };
+        if self.quality_is_offered(&quality) {
+            return;
+        }
+        let AudioQuality::Transcode { profile } = quality else {
+            return;
+        };
+        if let Err(err) = self
+            .settings
+            .update(|settings| settings.set_quality(&AudioQuality::Original))
+        {
+            self.emit_error(None, err);
+            return;
+        }
+        self.shared.update_snapshot(|snapshot| {
+            snapshot.playback.audio_quality = AudioQuality::Original;
+        });
+        self.emit_error(
+            None,
+            CoreError::InvalidConfig(format!(
+                "transcode profile \"{profile}\" is no longer offered; using Original"
+            )),
+        );
+    }
+
     fn teardown(&mut self) {
         if let Some(task) = self.connect_task.take() {
             task.abort();
@@ -334,12 +374,50 @@ impl CoreActor {
             Command::Connect => self.handle_connect(Some(request_id)).await,
             Command::Disconnect => self.disconnect_session(),
             Command::SetAudioQuality { quality } => {
+                if !self.quality_is_offered(&quality) {
+                    self.emit_error(
+                        Some(request_id),
+                        CoreError::InvalidConfig(
+                            "transcode profile is not offered by the server".to_owned(),
+                        ),
+                    );
+                    return;
+                }
+                if let Err(err) = self
+                    .settings
+                    .update(|settings| settings.set_quality(&quality))
+                {
+                    self.emit_error(Some(request_id), err);
+                    return;
+                }
                 self.shared.update_snapshot(|snapshot| {
                     snapshot.playback.audio_quality = quality;
                 });
             }
             Command::SetReplayGain { mode, preamp_db } => {
                 self.handle_set_replay_gain(request_id, mode, preamp_db);
+            }
+            Command::AdjustPreamp { delta_db } => {
+                self.handle_adjust_preamp(request_id, delta_db);
+            }
+            Command::SetTheme { variant } => {
+                if let Err(err) = self.settings.update(|settings| settings.set_theme(variant)) {
+                    self.emit_error(Some(request_id), err);
+                    return;
+                }
+                self.shared.update_snapshot(|snapshot| {
+                    snapshot.ui.theme = variant;
+                });
+            }
+            Command::ToggleTheme => {
+                let variant = self.settings.current().theme().toggled();
+                if let Err(err) = self.settings.update(|settings| settings.set_theme(variant)) {
+                    self.emit_error(Some(request_id), err);
+                    return;
+                }
+                self.shared.update_snapshot(|snapshot| {
+                    snapshot.ui.theme = variant;
+                });
             }
             Command::FlushHistory => self.flush_history(true),
             other => {

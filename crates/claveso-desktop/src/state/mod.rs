@@ -156,6 +156,8 @@ impl AppState {
     pub(crate) fn attach_core(&mut self, core: CoreHandle) {
         self.events = Some(core.subscribe());
         self.snapshot = core.snapshot();
+        let theme = self.snapshot.ui.theme;
+        self.set_theme(theme);
         self.core = Some(core);
         self.sync_auth_bootstrap();
     }
@@ -176,8 +178,12 @@ impl AppState {
         self.theme = Theme::new(variant);
     }
 
+    pub(crate) fn select_theme(&self, variant: ThemeVariant) {
+        self.dispatch(Command::SetTheme { variant });
+    }
+
     pub(crate) fn toggle_theme(&mut self) {
-        self.set_theme(self.theme.variant.toggled());
+        self.dispatch(Command::ToggleTheme);
     }
 
     pub(crate) fn toggle_popover(&mut self, target: Popover) {

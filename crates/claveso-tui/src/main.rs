@@ -15,7 +15,7 @@ mod theme;
 use std::sync::Arc;
 
 use claveso_audio::AudioEngine;
-use claveso_core::{AudioBackend, ClientFlavor, Core, NoopAudioBackend};
+use claveso_core::{AudioBackend, ClientFlavor, Command, Core, NoopAudioBackend, UserSettings};
 use opentui::prelude::*;
 use tracing::info;
 
@@ -60,8 +60,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     .with_title("Claveso");
     let app = App::new(options)?;
     let theme = args.theme.unwrap_or_else(|| {
-        app.theme_mode()
-            .map_or(ThemeVariant::Dark, variant_from_mode)
+        UserSettings::load(&claveso_platform::config_path())
+            .ok()
+            .flatten()
+            .map_or_else(
+                || {
+                    app.theme_mode()
+                        .map_or(ThemeVariant::Dark, variant_from_mode)
+                },
+                |settings| settings.theme(),
+            )
     });
 
     let setup = claveso_platform::desktop_setup(ClientFlavor::Tui);
@@ -77,6 +85,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let core = Core::start(config, adapters)?;
     info!(remote_mode = args.remote_mode, "claveso-tui initialized");
     let _tui = app::mount(&app, core.clone(), pending, args.remote_mode, theme);
+    if args.theme.is_some() {
+        let _ = core.dispatch(Command::SetTheme { variant: theme });
+    }
     let run_result = app.run();
     core.shutdown();
     run_result?;

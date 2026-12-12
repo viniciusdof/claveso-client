@@ -3,8 +3,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use claveso_core::protocol::{Id, SessionCommand};
-use claveso_core::testing::{FakeServer, album, artist_ref, track};
-use claveso_core::{CoreError, CoreHandle};
+use claveso_core::testing::{FakeServer, album, artist_ref, temp_root, track};
+use claveso_core::{
+    ClientFlavor, Core, CoreConfig, CoreError, CoreHandle, InMemorySecretStore, PlatformAdapters,
+};
 use opentui::testing::TestApp;
 
 use crate::app;
@@ -425,6 +427,13 @@ fn screens_are_pure_over_snapshots_and_reject_non_track_rows() -> Result<(), Cor
             .iter()
             .any(|r| matches!(r.action, Action::Commands(_)))
     );
+    assert!(
+        settings
+            .rows
+            .iter()
+            .any(|r| r.label.contains("Client: claveso-tui"))
+    );
+    assert!(settings.rows.iter().any(|r| r.label.contains("Preamp")));
 
     state.navigate(Route::Playlists);
     let playlists = crate::screens::view(&state);
@@ -446,6 +455,47 @@ fn screens_are_pure_over_snapshots_and_reject_non_track_rows() -> Result<(), Cor
     assert!(!module(&disc, "homework"));
 
     core.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn persisted_theme_is_applied_and_saved_on_toggle() -> Result<(), CoreError> {
+    let root = temp_root("tui-theme");
+    let settings_path = root.join("config.toml");
+    std::fs::create_dir_all(&root).map_err(|err| CoreError::Storage(err.to_string()))?;
+    std::fs::write(&settings_path, "[ui]\ntheme = \"light\"\n")
+        .map_err(|err| CoreError::Storage(err.to_string()))?;
+
+    let app = TestApp::new(120, 36);
+    let server = FakeServer::new(fixtures());
+    let (wakeup, pending) = app::build_wakeup(app.proxy());
+    let adapters = PlatformAdapters::builder()
+        .secrets(Arc::new(InMemorySecretStore::default()))
+        .gateway_factory(server.factory())
+        .on_wake(wakeup)
+        .build();
+    let config = CoreConfig::builder(ClientFlavor::Tui, root.join("data"), root.join("cache"))
+        .settings_file(&settings_path)
+        .build()?;
+    let core = Core::start_in_memory(config, adapters)?;
+    let theme = core.snapshot().ui.theme;
+    assert_eq!(theme, ThemeVariant::Light);
+
+    let tui = crate::app::mount(&app, core.clone(), pending, false, theme);
+    assert_eq!(tui.state.borrow().theme, ThemeVariant::Light);
+    app.press("escape");
+    app.press("t");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while tui.state.borrow().theme != ThemeVariant::Dark && Instant::now() < deadline {
+        app.advance(Duration::from_millis(10));
+    }
+    assert_eq!(tui.state.borrow().theme, ThemeVariant::Dark);
+
+    core.shutdown();
+    let body = std::fs::read_to_string(&settings_path)
+        .map_err(|err| CoreError::Storage(err.to_string()))?;
+    assert!(body.contains("theme = \"dark\""), "{body}");
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }

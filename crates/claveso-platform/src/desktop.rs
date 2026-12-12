@@ -32,8 +32,10 @@ pub fn desktop_setup_with_media(
     let secrets_path = paths
         .data_dir
         .join(format!("secrets-{}.json", flavor.as_key()));
+    let settings_file = paths.config_file();
     DesktopSetup {
-        config: CoreConfig::builder(flavor, paths.data_dir, paths.cache_dir),
+        config: CoreConfig::builder(flavor, paths.data_dir, paths.cache_dir)
+            .settings_file(settings_file),
         adapters: PlatformAdapters::builder()
             .secrets(Arc::new(DesktopSecretStore::new(secrets_path)))
             .media_controls(media_controls),
