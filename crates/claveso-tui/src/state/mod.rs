@@ -72,9 +72,17 @@ pub(crate) enum Focus {
 #[derive(Default)]
 pub(crate) struct Library {
     pub(crate) albums: Vec<Album>,
+    pub(crate) albums_total: i64,
+    pub(crate) albums_cursor: i64,
     pub(crate) artists: Vec<Artist>,
+    pub(crate) artists_total: i64,
+    pub(crate) artists_cursor: i64,
     pub(crate) playlists: Vec<Playlist>,
+    pub(crate) playlists_total: i64,
+    pub(crate) playlists_cursor: i64,
     pub(crate) history: Vec<HistoryEntry>,
+    pub(crate) history_total: i64,
+    pub(crate) history_cursor: i64,
     pub(crate) search_results: Option<SearchResults>,
     pub(crate) detail: Detail,
     pub(crate) track_cache: HashMap<Id, Track>,

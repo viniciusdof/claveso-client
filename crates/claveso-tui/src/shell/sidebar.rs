@@ -91,7 +91,7 @@ pub(crate) fn rows(state: &AppState) -> Vec<Row> {
     let mut rows = vec![
         Row::new("+ New playlist", "", Action::NewPlaylist),
         Row::new(
-            format!("{caret} Playlists  {}", lib.playlists.len()),
+            format!("{caret} Playlists  {}", lib.playlists_total),
             "",
             Action::Go(Route::Playlists),
         ),
@@ -112,12 +112,12 @@ pub(crate) fn rows(state: &AppState) -> Vec<Row> {
         );
     }
     rows.push(Row::new(
-        format!("Albums  {}", lib.albums.len()),
+        format!("Albums  {}", lib.albums_total),
         "",
         Action::Go(Route::Albums),
     ));
     rows.push(Row::new(
-        format!("Artists  {}", lib.artists.len()),
+        format!("Artists  {}", lib.artists_total),
         "",
         Action::Go(Route::Artists),
     ));

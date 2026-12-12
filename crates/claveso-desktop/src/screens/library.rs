@@ -1,4 +1,5 @@
 use claveso_core::Command;
+use claveso_core::page_query;
 use rune::{El, col};
 
 use crate::state::{AppState, Route};
@@ -12,6 +13,32 @@ fn list(key: &'static str, title: String, p: Palette) -> El {
         .w_full()
         .gap(space::MD)
         .child(page_title(title, p))
+}
+
+fn load_more(
+    total: i64,
+    cursor: i64,
+    key: &'static str,
+    p: Palette,
+    query: impl Fn(i64) -> Command + 'static,
+) -> Option<El> {
+    if total <= cursor {
+        return None;
+    }
+    Some(
+        media_row(
+            MediaRow {
+                key: key.to_owned(),
+                title: "Load more".to_owned(),
+                subtitle: None,
+                trailing: Some(format!("{} remaining", total - cursor)),
+                thumb: None,
+            },
+            p,
+        )
+        .role("button")
+        .on_press(move |s: &mut AppState| s.dispatch(query(cursor))),
+    )
 }
 
 pub(crate) fn albums(state: &AppState) -> El {
@@ -113,7 +140,7 @@ pub(crate) fn history(state: &AppState) -> El {
     if state.library.history.is_empty() {
         return list("history-view", title, p).child(placeholder_text("Nothing played yet.", p));
     }
-    state.library.history.iter().enumerate().fold(
+    let mut out = state.library.history.iter().enumerate().fold(
         list("history-view", title, p),
         |acc, (idx, entry)| {
             let track = entry.track_id.and_then(|id| state.resolve_track(id));
@@ -142,5 +169,38 @@ pub(crate) fn history(state: &AppState) -> El {
                 None => row,
             })
         },
-    )
+    );
+    if let Some(more) = load_more(
+        state.library.history_total,
+        state.library.history_cursor,
+        "history-more",
+        p,
+        |offset| Command::LoadHistory {
+            query: page_query(Some(offset)),
+        },
+    ) {
+        out = out.child(more);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::load_more;
+    use crate::theme::{Theme, ThemeVariant};
+    use claveso_core::Command;
+    use claveso_core::page_query;
+
+    fn query(offset: i64) -> Command {
+        Command::LoadHistory {
+            query: page_query(Some(offset)),
+        }
+    }
+
+    #[test]
+    fn load_more_stops_once_the_total_is_loaded() {
+        let palette = Theme::new(ThemeVariant::Dark).palette;
+        assert!(load_more(5, 2, "history-more", palette, query).is_some());
+        assert!(load_more(2, 2, "history-more", palette, query).is_none());
+    }
 }

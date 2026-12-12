@@ -1,4 +1,6 @@
+use claveso_core::Command;
 use claveso_core::format as fmt;
+use claveso_core::page_query;
 
 use super::{Action, Row, ScreenView, play_track};
 use crate::state::{AppState, Route};
@@ -10,8 +12,19 @@ fn empty(mut view: ScreenView, placeholder: &str) -> ScreenView {
     view
 }
 
+fn load_more(total: i64, cursor: i64, query: impl Fn(i64) -> Command + 'static) -> Option<Row> {
+    if total <= cursor {
+        return None;
+    }
+    Some(Row::new(
+        "Load more…",
+        format!("{} remaining", total - cursor),
+        Action::command(query(cursor)),
+    ))
+}
+
 pub(crate) fn albums(state: &AppState) -> ScreenView {
-    let mut out = ScreenView::new("Albums", fmt::plural(state.library.albums.len(), "album"));
+    let mut out = ScreenView::new("Albums", fmt::plural(state.library.albums_total, "album"));
     out.rows = state
         .library
         .albums
@@ -34,7 +47,7 @@ pub(crate) fn albums(state: &AppState) -> ScreenView {
 pub(crate) fn artists(state: &AppState) -> ScreenView {
     let mut out = ScreenView::new(
         "Artists",
-        fmt::plural(state.library.artists.len(), "artist"),
+        fmt::plural(state.library.artists_total, "artist"),
     );
     out.rows = state
         .library
@@ -54,7 +67,7 @@ pub(crate) fn artists(state: &AppState) -> ScreenView {
 pub(crate) fn playlists(state: &AppState) -> ScreenView {
     let mut out = ScreenView::new(
         "Playlists",
-        fmt::plural(state.library.playlists.len(), "playlist"),
+        fmt::plural(state.library.playlists_total, "playlist"),
     );
     out.rows = state
         .library
@@ -81,7 +94,7 @@ pub(crate) fn history(state: &AppState) -> ScreenView {
             "Listening History ({} queued offline)",
             state.snapshot.pending_history_count
         ),
-        fmt::plural(state.library.history.len(), "listen"),
+        fmt::plural(state.library.history_total, "listen"),
     );
     out.rows = state
         .library
@@ -108,5 +121,39 @@ pub(crate) fn history(state: &AppState) -> ScreenView {
             }
         })
         .collect();
+    if let Some(more) = load_more(
+        state.library.history_total,
+        state.library.history_cursor,
+        |offset| Command::LoadHistory {
+            query: page_query(Some(offset)),
+        },
+    ) {
+        out.rows.push(more);
+    }
     empty(out, "Nothing played yet.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::load_more;
+    use claveso_core::Command;
+    use claveso_core::protocol::PageQuery;
+
+    fn query(offset: i64) -> Command {
+        Command::LoadHistory {
+            query: PageQuery {
+                offset: Some(offset),
+                limit: None,
+            },
+        }
+    }
+
+    #[test]
+    fn load_more_offers_the_next_offset_until_everything_is_loaded() {
+        assert_eq!(
+            load_more(5, 2, query).map(|row| row.desc),
+            Some("3 remaining".to_owned())
+        );
+        assert!(load_more(2, 2, query).is_none());
+    }
 }

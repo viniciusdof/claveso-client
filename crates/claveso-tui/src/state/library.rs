@@ -1,5 +1,9 @@
+use std::collections::HashSet;
+
 use claveso_core::protocol::{Id, PlaylistDetail, Track};
-use claveso_core::{AuthState, Command, Event};
+use claveso_core::{
+    AuthState, Command, Event, absorb_page, album_query, artist_query, next_page_offset, page_query,
+};
 
 use super::{AppState, Banner, Detail, Library, Modal, Pending, Route};
 
@@ -33,8 +37,96 @@ impl AppState {
     }
 
     fn apply_event(&mut self, event: Event) {
+        if let Some(event) = self.apply_list_event(event) {
+            self.apply_ui_event(event);
+        }
+    }
+
+    /// Returns `None` for the paginated list events it consumes.
+    fn apply_list_event(&mut self, event: Event) -> Option<Event> {
         match event {
-            Event::AlbumsLoaded { page, .. } => self.library.albums = page.items,
+            Event::AlbumsLoaded { page, .. } => {
+                let added = !page.items.is_empty();
+                let accepted = absorb_page(
+                    &mut self.library.albums,
+                    &mut self.library.albums_total,
+                    &mut self.library.albums_cursor,
+                    page,
+                );
+                if accepted
+                    && added
+                    && let Some(offset) =
+                        next_page_offset(self.library.albums_total, self.library.albums_cursor)
+                {
+                    self.dispatch(Command::LoadAlbums {
+                        query: album_query(Some(offset)),
+                    });
+                }
+            }
+            Event::ArtistsLoaded { page, .. } => {
+                let added = !page.items.is_empty();
+                let accepted = absorb_page(
+                    &mut self.library.artists,
+                    &mut self.library.artists_total,
+                    &mut self.library.artists_cursor,
+                    page,
+                );
+                if accepted
+                    && added
+                    && let Some(offset) =
+                        next_page_offset(self.library.artists_total, self.library.artists_cursor)
+                {
+                    self.dispatch(Command::LoadArtists {
+                        query: artist_query(Some(offset)),
+                    });
+                }
+            }
+            Event::PlaylistsLoaded { page, .. } => {
+                let added = !page.items.is_empty();
+                let accepted = absorb_page(
+                    &mut self.library.playlists,
+                    &mut self.library.playlists_total,
+                    &mut self.library.playlists_cursor,
+                    page,
+                );
+                let mut seen = HashSet::new();
+                self.library.playlists.retain(|p| seen.insert(p.id));
+                if accepted
+                    && added
+                    && let Some(offset) = next_page_offset(
+                        self.library.playlists_total,
+                        self.library.playlists_cursor,
+                    )
+                {
+                    self.dispatch(Command::LoadPlaylists {
+                        query: page_query(Some(offset)),
+                    });
+                }
+            }
+            Event::HistoryLoaded { page, .. } => {
+                for id in page.items.iter().filter_map(|entry| entry.track_id) {
+                    if self.resolve_track(id).is_none() {
+                        self.dispatch(Command::LoadTrack { id });
+                    }
+                }
+                absorb_page(
+                    &mut self.library.history,
+                    &mut self.library.history_total,
+                    &mut self.library.history_cursor,
+                    page,
+                );
+                let mut seen = HashSet::new();
+                self.library
+                    .history
+                    .retain(|entry| seen.insert((entry.started_at, entry.track_id)));
+            }
+            other => return Some(other),
+        }
+        None
+    }
+
+    fn apply_ui_event(&mut self, event: Event) {
+        match event {
             Event::AlbumLoaded { request_id, detail } => {
                 self.remember_tracks(&detail.tracks);
                 if self.pending.detail == Some(request_id)
@@ -43,7 +135,6 @@ impl AppState {
                     self.library.detail = Detail::Album(detail);
                 }
             }
-            Event::ArtistsLoaded { page, .. } => self.library.artists = page.items,
             Event::ArtistLoaded { request_id, detail } => {
                 if self.pending.detail == Some(request_id)
                     && self.route == Route::ArtistDetail(detail.artist.id)
@@ -66,24 +157,18 @@ impl AppState {
                 self.search_query = query;
                 self.library.search_results = Some(*results);
             }
-            Event::PlaylistsLoaded { page, .. } => self.library.playlists = page.items,
             Event::PlaylistLoaded { detail, .. } => self.apply_playlist_detail(detail),
             Event::PlaylistUpdated { detail, .. } => {
                 self.apply_playlist_detail(detail);
                 self.set_banner(Banner::Info("Playlist updated".to_owned()));
             }
             Event::PlaylistDeleted { id, .. } => {
+                let before = self.library.playlists.len();
                 self.library.playlists.retain(|p| p.id != id);
+                let removed = i64::try_from(before - self.library.playlists.len()).unwrap_or(0);
+                self.library.playlists_total = self.library.playlists_total.saturating_sub(removed);
                 self.forget_route(Route::PlaylistDetail(id));
                 self.set_banner(Banner::Info("Playlist deleted".to_owned()));
-            }
-            Event::HistoryLoaded { page, .. } => {
-                for id in page.items.iter().filter_map(|entry| entry.track_id) {
-                    if self.resolve_track(id).is_none() {
-                        self.dispatch(Command::LoadTrack { id });
-                    }
-                }
-                self.library.history = page.items;
             }
             Event::LyricsLoaded {
                 track_id, lyrics, ..
@@ -109,7 +194,11 @@ impl AppState {
                 }
                 self.set_banner(Banner::Error(error.to_string()));
             }
-            Event::CoverReady { .. } => {}
+            Event::CoverReady { .. }
+            | Event::AlbumsLoaded { .. }
+            | Event::ArtistsLoaded { .. }
+            | Event::PlaylistsLoaded { .. }
+            | Event::HistoryLoaded { .. } => {}
         }
     }
 
@@ -121,14 +210,19 @@ impl AppState {
             .collect();
         self.remember_tracks(&tracks);
         let summary = detail.playlist.clone();
-        match self
+        if let Some(index) = self
             .library
             .playlists
-            .iter_mut()
-            .find(|p| p.id == summary.id)
+            .iter()
+            .position(|p| p.id == summary.id)
         {
-            Some(slot) => *slot = summary,
-            None => self.library.playlists.push(summary),
+            self.library.playlists[index] = summary;
+        } else {
+            self.library.playlists.push(summary);
+            self.library.playlists_total = self
+                .library
+                .playlists_total
+                .max(i64::try_from(self.library.playlists.len()).unwrap_or(i64::MAX));
         }
         if self.route == Route::PlaylistDetail(detail.playlist.id) {
             self.library.detail = Detail::Playlist(detail);
@@ -146,7 +240,7 @@ impl AppState {
                 if !first_profile {
                     self.reset_library();
                 }
-                self.load_library_lists(true);
+                self.load_library_lists();
                 true
             }
             AuthState::SignedOut => {

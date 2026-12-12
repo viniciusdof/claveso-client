@@ -1,9 +1,14 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use claveso_core::protocol::{Album, Id, PlaylistDetail, Track};
-use claveso_core::{AuthState, Command, Event};
+use claveso_core::{
+    AuthState, Command, Event, absorb_page, album_query, artist_query, next_page_offset, page_query,
+};
 
 use super::{AppState, Banner, COVER_LARGE, COVER_THUMB, Detail, Library, Modal, Route};
+
+const HOME_ALBUM_COVERS: usize = 5;
 
 impl AppState {
     pub(crate) fn poll_core(&mut self) -> bool {
@@ -45,22 +50,75 @@ impl AppState {
     }
 
     fn apply_event(&mut self, event: Event) {
-        if !self.apply_library_event(&event) {
+        if let Some(event) = self.apply_list_event(event) {
             self.apply_ui_event(event);
         }
     }
 
-    /// Returns `false` for events that only affect the UI shell.
-    fn apply_library_event(&mut self, event: &Event) -> bool {
+    /// Returns `None` for the paginated list events it consumes.
+    fn apply_list_event(&mut self, event: Event) -> Option<Event> {
         match event {
             Event::AlbumsLoaded { page, .. } => {
-                for album in &page.items {
-                    self.ensure_album_cover(album, COVER_THUMB);
+                let added = !page.items.is_empty();
+                let first = page.offset == 0;
+                let from = if first { 0 } else { self.library.albums.len() };
+                let accepted = absorb_page(
+                    &mut self.library.albums,
+                    &mut self.library.albums_total,
+                    &mut self.library.albums_cursor,
+                    page,
+                );
+                self.request_page_covers(from);
+                if accepted
+                    && added
+                    && let Some(offset) =
+                        next_page_offset(self.library.albums_total, self.library.albums_cursor)
+                {
+                    self.dispatch(Command::LoadAlbums {
+                        query: album_query(Some(offset)),
+                    });
                 }
-                self.library.albums.clone_from(&page.items);
             }
-            Event::PlaylistsLoaded { page, .. } => self.library.playlists.clone_from(&page.items),
-            Event::ArtistsLoaded { page, .. } => self.library.artists.clone_from(&page.items),
+            Event::PlaylistsLoaded { page, .. } => {
+                let added = !page.items.is_empty();
+                let accepted = absorb_page(
+                    &mut self.library.playlists,
+                    &mut self.library.playlists_total,
+                    &mut self.library.playlists_cursor,
+                    page,
+                );
+                let mut seen = HashSet::new();
+                self.library.playlists.retain(|p| seen.insert(p.id));
+                if accepted
+                    && added
+                    && let Some(offset) = next_page_offset(
+                        self.library.playlists_total,
+                        self.library.playlists_cursor,
+                    )
+                {
+                    self.dispatch(Command::LoadPlaylists {
+                        query: page_query(Some(offset)),
+                    });
+                }
+            }
+            Event::ArtistsLoaded { page, .. } => {
+                let added = !page.items.is_empty();
+                let accepted = absorb_page(
+                    &mut self.library.artists,
+                    &mut self.library.artists_total,
+                    &mut self.library.artists_cursor,
+                    page,
+                );
+                if accepted
+                    && added
+                    && let Some(offset) =
+                        next_page_offset(self.library.artists_total, self.library.artists_cursor)
+                {
+                    self.dispatch(Command::LoadArtists {
+                        query: artist_query(Some(offset)),
+                    });
+                }
+            }
             Event::HistoryLoaded { page, .. } => {
                 for id in page.items.iter().filter_map(|entry| entry.track_id) {
                     match self.resolve_track(id).cloned() {
@@ -70,11 +128,20 @@ impl AppState {
                         }
                     }
                 }
-                self.library.history.clone_from(&page.items);
+                absorb_page(
+                    &mut self.library.history,
+                    &mut self.library.history_total,
+                    &mut self.library.history_cursor,
+                    page,
+                );
+                let mut seen = HashSet::new();
+                self.library
+                    .history
+                    .retain(|entry| seen.insert((entry.started_at, entry.track_id)));
             }
-            _ => return false,
+            other => return Some(other),
         }
-        true
+        None
     }
 
     fn apply_ui_event(&mut self, event: Event) {
@@ -125,7 +192,10 @@ impl AppState {
                 self.banner = Some(Banner::Info("Playlist updated".to_owned()));
             }
             Event::PlaylistDeleted { id, .. } => {
+                let before = self.library.playlists.len();
                 self.library.playlists.retain(|p| p.id != id);
+                let removed = i64::try_from(before - self.library.playlists.len()).unwrap_or(0);
+                self.library.playlists_total = self.library.playlists_total.saturating_sub(removed);
                 self.forget_route(Route::PlaylistDetail(id));
                 self.banner = Some(Banner::Info("Playlist deleted".to_owned()));
             }
@@ -179,14 +249,19 @@ impl AppState {
             self.ensure_track_cover(track, COVER_THUMB);
         }
         let summary = detail.playlist.clone();
-        match self
+        if let Some(index) = self
             .library
             .playlists
-            .iter_mut()
-            .find(|p| p.id == summary.id)
+            .iter()
+            .position(|p| p.id == summary.id)
         {
-            Some(slot) => *slot = summary,
-            None => self.library.playlists.push(summary),
+            self.library.playlists[index] = summary;
+        } else {
+            self.library.playlists.push(summary);
+            self.library.playlists_total = self
+                .library
+                .playlists_total
+                .max(i64::try_from(self.library.playlists.len()).unwrap_or(i64::MAX));
         }
         if self.route == Route::PlaylistDetail(detail.playlist.id) {
             self.library.detail = Detail::Playlist(detail);
@@ -207,7 +282,7 @@ impl AppState {
                 if matches!(self.banner, Some(Banner::Info(_))) {
                     self.banner = None;
                 }
-                self.load_library_lists(true);
+                self.load_library_lists();
                 true
             }
             AuthState::SignedOut => {
@@ -247,6 +322,50 @@ impl AppState {
     fn ensure_album_cover(&mut self, album: &Album, size: u32) {
         if album.has_cover {
             self.covers.request(self.core.as_ref(), album.id, size);
+        }
+    }
+
+    /// Requests covers for the album rows the current route renders.
+    pub(super) fn ensure_list_covers(&mut self) {
+        let limit = match self.route {
+            Route::Albums => usize::MAX,
+            Route::Home => HOME_ALBUM_COVERS,
+            _ => return,
+        };
+        let covers: Vec<(Id, bool)> = self
+            .library
+            .albums
+            .iter()
+            .take(limit)
+            .map(|album| (album.id, album.has_cover))
+            .collect();
+        for (id, has_cover) in covers {
+            if has_cover {
+                self.covers.request(self.core.as_ref(), id, COVER_THUMB);
+            }
+        }
+    }
+
+    /// Requests covers for the album rows added to a page the current route renders.
+    fn request_page_covers(&mut self, from: usize) {
+        let covers: Vec<(Id, bool)> = match self.route {
+            Route::Albums => self.library.albums[from..]
+                .iter()
+                .map(|album| (album.id, album.has_cover))
+                .collect(),
+            Route::Home if from == 0 => self
+                .library
+                .albums
+                .iter()
+                .take(HOME_ALBUM_COVERS)
+                .map(|album| (album.id, album.has_cover))
+                .collect(),
+            _ => Vec::new(),
+        };
+        for (id, has_cover) in covers {
+            if has_cover {
+                self.covers.request(self.core.as_ref(), id, COVER_THUMB);
+            }
         }
     }
 

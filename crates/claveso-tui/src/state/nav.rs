@@ -1,5 +1,5 @@
-use claveso_core::Command;
-use claveso_core::protocol::{ArtistListQuery, Id, ListQuery, PageQuery};
+use claveso_core::protocol::Id;
+use claveso_core::{Command, RequestId, album_query, artist_query, is_page_complete, page_query};
 
 use super::{AppState, Detail, Focus};
 
@@ -139,27 +139,21 @@ impl AppState {
     pub(super) fn load_route(&mut self) {
         let detail = match self.route {
             Route::Home => {
-                self.load_library_lists(false);
+                self.load_library_lists();
                 None
             }
-            Route::Albums => Some(self.request(Command::LoadAlbums {
-                query: ListQuery::default(),
-            })),
+            Route::Albums => self.request_albums(),
             Route::AlbumDetail(id) => Some(self.request(Command::LoadAlbum { id })),
-            Route::Artists => Some(self.request(Command::LoadArtists {
-                query: ArtistListQuery::default(),
-            })),
+            Route::Artists => self.request_artists(),
             Route::ArtistDetail(id) => Some(self.request(Command::LoadArtist { id })),
-            Route::Playlists => Some(self.request(Command::LoadPlaylists {
-                query: PageQuery::default(),
-            })),
+            Route::Playlists => self.request_playlists(),
             Route::PlaylistDetail(id) => Some(self.request(Command::LoadPlaylist { id })),
             Route::SongDetail(id) => {
                 self.dispatch(Command::LoadLyrics { track_id: id });
                 Some(self.request(Command::LoadTrack { id }))
             }
             Route::History => Some(self.request(Command::LoadHistory {
-                query: PageQuery::default(),
+                query: page_query(None),
             })),
             Route::Search | Route::Settings => None,
         };
@@ -171,20 +165,36 @@ impl AppState {
         }
     }
 
-    pub(super) fn load_library_lists(&self, with_history: bool) {
-        self.dispatch(Command::LoadAlbums {
-            query: ListQuery::default(),
-        });
-        self.dispatch(Command::LoadPlaylists {
-            query: PageQuery::default(),
-        });
-        self.dispatch(Command::LoadArtists {
-            query: ArtistListQuery::default(),
-        });
-        if with_history {
-            self.dispatch(Command::LoadHistory {
-                query: PageQuery::default(),
-            });
+    pub(super) fn load_library_lists(&self) {
+        self.request_albums();
+        self.request_playlists();
+        self.request_artists();
+    }
+
+    fn request_albums(&self) -> Option<RequestId> {
+        if is_page_complete(self.library.albums_total, self.library.albums_cursor) {
+            return None;
         }
+        Some(self.request(Command::LoadAlbums {
+            query: album_query(None),
+        }))
+    }
+
+    fn request_artists(&self) -> Option<RequestId> {
+        if is_page_complete(self.library.artists_total, self.library.artists_cursor) {
+            return None;
+        }
+        Some(self.request(Command::LoadArtists {
+            query: artist_query(None),
+        }))
+    }
+
+    fn request_playlists(&self) -> Option<RequestId> {
+        if is_page_complete(self.library.playlists_total, self.library.playlists_cursor) {
+            return None;
+        }
+        Some(self.request(Command::LoadPlaylists {
+            query: page_query(None),
+        }))
     }
 }

@@ -11,6 +11,7 @@ pub mod format;
 pub mod gateway;
 pub mod handle;
 pub mod history;
+mod paging;
 pub mod playback;
 pub mod ports;
 mod settings;
@@ -32,6 +33,10 @@ pub use event::Event;
 pub use gateway::{SdkGateway, SdkGatewayFactory, map_sdk_error};
 pub use handle::{Core, CoreHandle, EventSubscription};
 pub use history::{DEFAULT_LISTEN_RULE, ListenTracker, is_listen, retry_backoff_ms};
+pub use paging::{
+    PAGE_LIMIT, absorb_page, album_query, artist_query, is_page_complete, next_page_offset,
+    page_query,
+};
 pub use playback::{
     ActivePlayback, PlaybackAction, StreamPlan, compute_replay_gain_linear, next_prefetch_track,
     reconcile_connect, resolve_stream_plan, should_report_drift,

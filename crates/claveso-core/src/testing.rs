@@ -277,6 +277,8 @@ pub struct FakeServer {
     pub hold_history: AtomicBool,
     /// Permits for held `record_history` calls.
     pub release_history: tokio::sync::Semaphore,
+    /// Caps items per list page; zero serves each list in one page.
+    pub page_size: AtomicUsize,
 }
 
 impl FakeServer {
@@ -305,7 +307,13 @@ impl FakeServer {
             release_album: tokio::sync::Semaphore::new(0),
             hold_history: AtomicBool::new(false),
             release_history: tokio::sync::Semaphore::new(0),
+            page_size: AtomicUsize::new(0),
         })
+    }
+
+    /// Serves every list in pages of at most `size` items; zero serves a list in one page.
+    pub fn set_page_size(&self, size: usize) {
+        self.page_size.store(size, Ordering::SeqCst);
     }
 
     /// Gateway factory whose gateways all talk to this server.
@@ -379,12 +387,22 @@ impl FakeServer {
     }
 }
 
-fn page<T>(items: Vec<T>) -> Page<T> {
+fn page<T>(server: &FakeServer, offset: Option<i64>, items: Vec<T>) -> Page<T> {
+    let size = server.page_size.load(Ordering::SeqCst);
+    let total = i64::try_from(items.len()).unwrap_or(i64::MAX);
+    let start = usize::try_from(offset.unwrap_or(0))
+        .unwrap_or(0)
+        .min(items.len());
+    let items: Vec<T> = if size == 0 {
+        items.into_iter().skip(start).collect()
+    } else {
+        items.into_iter().skip(start).take(size).collect()
+    };
     Page {
-        total: i64::try_from(items.len()).unwrap_or(i64::MAX),
         items,
-        offset: 0,
-        limit: 50,
+        total,
+        offset: i64::try_from(start).unwrap_or(i64::MAX),
+        limit: i64::try_from(size).unwrap_or(i64::MAX),
     }
 }
 
@@ -486,8 +504,8 @@ impl ServerGateway for FakeGateway {
         }))
     }
 
-    async fn artists(&self, _query: &ArtistListQuery) -> Result<Page<Artist>, CoreError> {
-        Ok(page(self.0.fixtures.artists.clone()))
+    async fn artists(&self, query: &ArtistListQuery) -> Result<Page<Artist>, CoreError> {
+        Ok(page(&self.0, query.offset, self.0.fixtures.artists.clone()))
     }
 
     async fn artist(&self, id: Id) -> Result<ArtistDetail, CoreError> {
@@ -500,8 +518,8 @@ impl ServerGateway for FakeGateway {
             .ok_or_else(|| CoreError::NotFound(format!("artist {id}")))
     }
 
-    async fn albums(&self, _query: &ListQuery) -> Result<Page<Album>, CoreError> {
-        Ok(page(self.0.fixtures.albums.clone()))
+    async fn albums(&self, query: &ListQuery) -> Result<Page<Album>, CoreError> {
+        Ok(page(&self.0, query.offset, self.0.fixtures.albums.clone()))
     }
 
     async fn album(&self, id: Id) -> Result<AlbumDetail, CoreError> {
@@ -554,14 +572,14 @@ impl ServerGateway for FakeGateway {
         })
     }
 
-    async fn playlists(&self, _query: &PageQuery) -> Result<Page<Playlist>, CoreError> {
+    async fn playlists(&self, query: &PageQuery) -> Result<Page<Playlist>, CoreError> {
         let items = self
             .0
             .playlists()?
             .iter()
             .map(|d| d.playlist.clone())
             .collect();
-        Ok(page(items))
+        Ok(page(&self.0, query.offset, items))
     }
 
     async fn playlist(&self, id: Id) -> Result<PlaylistDetail, CoreError> {
@@ -640,8 +658,8 @@ impl ServerGateway for FakeGateway {
         })
     }
 
-    async fn history(&self, _query: &PageQuery) -> Result<Page<HistoryEntry>, CoreError> {
-        Ok(page(self.0.fixtures.history.clone()))
+    async fn history(&self, query: &PageQuery) -> Result<Page<HistoryEntry>, CoreError> {
+        Ok(page(&self.0, query.offset, self.0.fixtures.history.clone()))
     }
 
     async fn record_history(

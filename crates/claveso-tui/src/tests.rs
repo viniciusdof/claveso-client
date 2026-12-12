@@ -499,3 +499,18 @@ fn persisted_theme_is_applied_and_saved_on_toggle() -> Result<(), CoreError> {
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
+
+#[test]
+fn library_lists_follow_the_server_total_across_pages() -> Result<(), CoreError> {
+    let (app, core, server, root) = mount_test_tui(false)?;
+    server.set_page_size(1);
+    sign_in(&app);
+    let home = wait_frame(&app, Duration::from_secs(3), |s| s.contains("Homework"));
+    assert!(
+        home.contains("Discovery") && home.contains("Homework"),
+        "expected the second album page to load on its own:\n{home}"
+    );
+    core.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}

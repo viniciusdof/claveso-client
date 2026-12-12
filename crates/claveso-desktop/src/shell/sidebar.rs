@@ -52,7 +52,7 @@ pub(super) fn sidebar(state: &AppState, traffic_lights: bool) -> El {
             "nav-albums",
             &icons::ALBUMS,
             "Albums",
-            Some(state.library.albums.len()),
+            Some(state.library.albums_total),
             Route::Albums,
         ))
         .child(nav_item(
@@ -60,7 +60,7 @@ pub(super) fn sidebar(state: &AppState, traffic_lights: bool) -> El {
             "nav-artists",
             &icons::ARTISTS,
             "Artists",
-            Some(state.library.artists.len()),
+            Some(state.library.artists_total),
             Route::Artists,
         ))
         .child(nav_item(
@@ -156,7 +156,7 @@ fn playlists_header(state: &AppState) -> El {
                 .child(text("Playlists").font(MONO_MD).color(p.fg)),
         )
         .child(
-            text(state.library.playlists.len().to_string())
+            text(state.library.playlists_total.to_string())
                 .font(MONO_SM)
                 .color(p.faint),
         )
@@ -200,7 +200,7 @@ fn nav_item(
     key: &'static str,
     glyph: &'static Icon,
     label: &'static str,
-    count: Option<usize>,
+    count: Option<i64>,
     route: Route,
 ) -> El {
     let p = state.palette();
