@@ -26,7 +26,7 @@ pub use claveso_sdk::{ConnectState, ConnectStatus as SdkConnectStatus};
 pub use command::{Command, RequestId, SecretString};
 pub use config::{
     AudioQuality, ClientFlavor, CoreConfig, CoreConfigBuilder, MAX_PREAMP_DB, MIN_PREAMP_DB,
-    ProfileId, ReplayGainMode, ServerProfile,
+    ProfileId, ReplayGainMode, SecretBackend, ServerProfile,
 };
 pub use error::CoreError;
 pub use event::Event;
@@ -45,12 +45,12 @@ pub use ports::{
     AudioBackend, AudioEvent, AudioEventSink, AudioSource, AudioStreamReader, CoverPayload,
     GatewayConnect, GatewayFactory, InMemorySecretStore, MediaCommand, MediaCommandSink,
     MediaControls, MediaMetadata, MediaPlaybackState, NoopAudioBackend, NoopMediaControls,
-    PlatformAdapters, PlatformAdaptersBuilder, SecretKey, SecretStore, ServerGateway,
-    WakeupCallback,
+    OutputDevice, OutputKind, PlatformAdapters, PlatformAdaptersBuilder, SecretKey, SecretStore,
+    ServerGateway, WakeupCallback,
 };
-pub use settings::UserSettings;
+pub use settings::{CACHE_LIMIT_CHOICES_MB, UserSettings};
 pub use snapshot::{
-    AppSnapshot, AuthState, ConnectSnapshot, ConnectStatus, LocalPosition, NowPlaying,
+    AppSnapshot, AuthState, CacheUsage, ConnectSnapshot, ConnectStatus, LocalPosition, NowPlaying,
     PlaybackLocalState, UiPreferences,
 };
 pub use storage::{LocalStore, PendingHistoryRow};
@@ -164,6 +164,35 @@ mod tests {
         assert_eq!(tui.as_storage_id(), "home-1:tui");
         assert_eq!(desktop.as_storage_id(), "home-1:desktop");
         Ok(())
+    }
+
+    #[test]
+    fn play_here_transfers_only_when_another_device_is_active() {
+        let mut snapshot = AppSnapshot::default();
+        let device = Some("USB DAC".to_owned());
+        assert_eq!(
+            snapshot.play_here_commands(device.clone()),
+            vec![Command::SetOutputDevice {
+                device: device.clone()
+            }]
+        );
+
+        snapshot.connect.device_id = Some(protocol::Id::from(7));
+        snapshot.connect.session.active_device = Some(protocol::Id::from(9));
+        assert_eq!(
+            snapshot.play_here_commands(device.clone()),
+            vec![
+                Command::SetOutputDevice {
+                    device: device.clone()
+                },
+                Command::TransferTo {
+                    device_id: protocol::Id::from(7)
+                },
+            ]
+        );
+
+        snapshot.connect.session.active_device = Some(protocol::Id::from(7));
+        assert_eq!(snapshot.play_here_commands(None).len(), 1);
     }
 
     #[test]

@@ -9,7 +9,7 @@ use claveso_core::AudioStreamReader;
 use symphonia::core::io::MediaSource;
 
 const MAX_SEEKABLE_BUFFER_BYTES: usize = 64 * 1024 * 1024;
-const MAX_READAHEAD_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const DEFAULT_READAHEAD_BYTES: usize = 8 * 1024 * 1024;
 const MAX_RING_BYTES: usize = 2 * 1024 * 1024;
 const STALL_REPORT_AFTER: Duration = Duration::from_millis(250);
 
@@ -75,7 +75,7 @@ impl Default for StreamConfig {
     fn default() -> Self {
         Self {
             seekable: MAX_SEEKABLE_BUFFER_BYTES,
-            readahead: MAX_READAHEAD_BYTES,
+            readahead: DEFAULT_READAHEAD_BYTES,
             ring: MAX_RING_BYTES,
         }
     }

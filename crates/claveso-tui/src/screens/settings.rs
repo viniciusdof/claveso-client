@@ -1,5 +1,7 @@
 use claveso_core::format as fmt;
-use claveso_core::{AppSnapshot, AudioQuality, AuthState, Command, ReplayGainMode};
+use claveso_core::{
+    AppSnapshot, AudioQuality, AuthState, CACHE_LIMIT_CHOICES_MB, Command, ReplayGainMode,
+};
 
 use super::{Action, Row, ScreenView, marker};
 use crate::state::AppState;
@@ -93,8 +95,33 @@ pub(crate) fn view(state: &AppState) -> ScreenView {
         "Enter to flush now",
         Action::command(Command::FlushHistory),
     ));
+    out.rows.extend(cache_rows(snap));
     out.rows.extend(version_rows(snap));
     out
+}
+
+fn cache_rows(snap: &AppSnapshot) -> Vec<Row> {
+    let cache = snap.cache;
+    let mut rows = vec![Row::new(
+        format!(
+            "Cache: {} of {}",
+            fmt::megabytes(cache.used_bytes),
+            fmt::megabytes(cache.max_bytes)
+        ),
+        "Enter to clear covers and metadata",
+        Action::command(Command::ClearCache),
+    )];
+    rows.extend(CACHE_LIMIT_CHOICES_MB.map(|max_size_mb| {
+        Row::new(
+            format!(
+                "{} Cache limit: {max_size_mb} MB",
+                marker(cache.max_bytes == max_size_mb * 1024 * 1024)
+            ),
+            "",
+            Action::command(Command::SetCacheLimit { max_size_mb }),
+        )
+    }));
+    rows
 }
 
 fn version_rows(snap: &AppSnapshot) -> Vec<Row> {

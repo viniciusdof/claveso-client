@@ -170,6 +170,17 @@ pub enum ReplayGainMode {
     Album,
 }
 
+/// Where client tokens are stored, chosen in `config.toml` under `[secrets]`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretBackend {
+    /// Native OS keyring (macOS Keychain, Linux `SecretService`, Windows Credential Manager).
+    #[default]
+    Keyring,
+    /// Owner-only `0600` JSON file in the data directory, for hosts without a keyring.
+    File,
+}
+
 /// Runtime configuration passed to [`crate::Core::start`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct CoreConfig {

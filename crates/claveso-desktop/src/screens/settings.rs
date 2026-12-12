@@ -1,4 +1,4 @@
-use claveso_core::{AudioQuality, AuthState, Command, ReplayGainMode};
+use claveso_core::{AudioQuality, AuthState, CACHE_LIMIT_CHOICES_MB, Command, ReplayGainMode};
 use rune::{El, col, el, icon, row, text};
 
 use crate::icons;
@@ -26,6 +26,7 @@ pub(crate) fn view(state: &AppState) -> El {
         )
         .child(audio_card(state))
         .child(appearance_card(state))
+        .child(storage_card(state))
         .child(connect_card(state))
 }
 
@@ -120,6 +121,59 @@ fn audio_card(state: &AppState) -> El {
             "Preamp",
             "Global offset added on top of the selected ReplayGain mode.",
             preamp_row(playback.preamp_db, p),
+            p,
+        ))
+}
+
+fn storage_card(state: &AppState) -> El {
+    let p = state.palette();
+    let cache = state.snapshot.cache;
+    let usage = row()
+        .key("settings-cache-usage")
+        .w_full()
+        .gap(space::LG)
+        .justify_between()
+        .center_y()
+        .child(
+            text(format!(
+                "{} of {}",
+                fmt::megabytes(cache.used_bytes),
+                fmt::megabytes(cache.max_bytes)
+            ))
+            .font(MONO_MD)
+            .color(p.fg),
+        )
+        .child(chip(
+            "settings-clear-cache",
+            "Clear cache",
+            false,
+            p,
+            |s: &mut AppState| s.dispatch(Command::ClearCache),
+        ));
+    let limits = CACHE_LIMIT_CHOICES_MB.into_iter().fold(
+        row().key("settings-cache-limit").gap(space::MD),
+        |acc, max_size_mb| {
+            acc.child(chip(
+                format!("cache-limit-{max_size_mb}"),
+                format!("{max_size_mb} MB"),
+                cache.max_bytes == max_size_mb * 1024 * 1024,
+                p,
+                move |s: &mut AppState| s.dispatch(Command::SetCacheLimit { max_size_mb }),
+            ))
+        },
+    );
+    card("settings-storage-card", "Storage", p)
+        .child(setting_group(
+            "Cache",
+            "Album covers and track metadata; clearing keeps profiles, sign-ins, and unsent listens.",
+            usage,
+            p,
+        ))
+        .child(divider(p))
+        .child(setting_group(
+            "Cache Limit",
+            "Oldest covers are removed once the cache grows past this size.",
+            limits,
             p,
         ))
 }

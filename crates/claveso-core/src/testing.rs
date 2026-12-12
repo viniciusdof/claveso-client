@@ -21,7 +21,7 @@ use crate::protocol::{
 use crate::{
     AudioBackend, AudioEvent, AudioEventSink, AudioSource, AudioStreamReader, CoreError,
     CoverPayload, GatewayConnect, GatewayFactory, MediaCommand, MediaCommandSink, MediaControls,
-    MediaMetadata, MediaPlaybackState, ServerGateway,
+    MediaMetadata, MediaPlaybackState, OutputDevice, ServerGateway,
 };
 
 /// Unique per call, so parallel tests never share profile data.
@@ -834,6 +834,8 @@ pub struct FakeAudioBackend {
     gain_updates: Mutex<Vec<(Id, f32)>>,
     seeks: Mutex<Vec<(Id, u64)>>,
     stops: AtomicUsize,
+    output_devices: Mutex<Vec<OutputDevice>>,
+    selected_devices: Mutex<Vec<Option<String>>>,
 }
 
 impl FakeAudioBackend {
@@ -902,6 +904,21 @@ impl FakeAudioBackend {
     pub fn stop_count(&self) -> usize {
         self.stops.load(Ordering::SeqCst)
     }
+
+    /// Sets the devices `output_devices` returns.
+    pub fn set_output_devices(&self, devices: Vec<OutputDevice>) {
+        if let Ok(mut guard) = self.output_devices.lock() {
+            *guard = devices;
+        }
+    }
+
+    /// Every `set_output_device` argument, in order.
+    #[must_use]
+    pub fn selected_devices(&self) -> Vec<Option<String>> {
+        self.selected_devices
+            .lock()
+            .map_or_else(|_| Vec::new(), |g| g.clone())
+    }
 }
 
 fn record<T>(slot: &Mutex<Vec<T>>, value: T) {
@@ -964,6 +981,18 @@ impl AudioBackend for FakeAudioBackend {
 
     fn stop(&self) -> Result<(), CoreError> {
         self.stops.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn output_devices(&self) -> Result<Vec<OutputDevice>, CoreError> {
+        self.output_devices
+            .lock()
+            .map(|g| g.clone())
+            .map_err(|_| CoreError::Audio("fake device list poisoned".to_owned()))
+    }
+
+    fn set_output_device(&self, device: Option<String>) -> Result<(), CoreError> {
+        record(&self.selected_devices, device);
         Ok(())
     }
 }

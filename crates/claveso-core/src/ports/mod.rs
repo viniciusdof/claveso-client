@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 pub use self::audio::{
     AudioBackend, AudioEvent, AudioEventSink, AudioSource, AudioStreamReader, NoopAudioBackend,
+    OutputDevice, OutputKind,
 };
 pub use self::gateway::{CoverPayload, GatewayConnect, GatewayFactory, ServerGateway};
 pub use self::media::{

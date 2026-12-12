@@ -7,8 +7,10 @@ use claveso_sdk::protocol::{
     ConnectDevice, CurrentUser, Id, Lyrics, Playback, ServerInfo, SessionState, Track,
 };
 
+use crate::Command;
 use crate::clock::now_unix_ms;
 use crate::config::{AudioQuality, ProfileId, ReplayGainMode, ServerProfile};
+use crate::ports::OutputDevice;
 use crate::theme::ThemeVariant;
 
 /// Authentication lifecycle for the active profile.
@@ -92,6 +94,10 @@ pub struct PlaybackLocalState {
     pub preamp_db: f64,
     /// Most recent local playback error, if any.
     pub last_error: Option<String>,
+    /// Chosen output device id; `None` follows the OS default device.
+    pub output_device: Option<String>,
+    /// Output devices from the last [`crate::Command::RefreshOutputDevices`].
+    pub output_devices: Arc<Vec<OutputDevice>>,
 }
 
 impl Default for PlaybackLocalState {
@@ -104,6 +110,8 @@ impl Default for PlaybackLocalState {
             replay_gain_mode: ReplayGainMode::default(),
             preamp_db: 0.0,
             last_error: None,
+            output_device: None,
+            output_devices: Arc::new(Vec::new()),
         }
     }
 }
@@ -117,11 +125,34 @@ pub struct NowPlaying {
     pub lyrics: Option<Lyrics>,
 }
 
-/// User-facing presentation preferences shared through `config.toml`.
+/// Disk used by cached covers and metadata.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CacheUsage {
+    /// Bytes currently used.
+    pub used_bytes: u64,
+    /// Cover cache budget in bytes.
+    pub max_bytes: u64,
+}
+
+/// User-facing preferences from `config.toml` that frontends apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UiPreferences {
     /// Persisted theme variant.
     pub theme: ThemeVariant,
+    /// Offset for one seek key press, in milliseconds.
+    pub seek_step_ms: i64,
+    /// Percentage points for one volume key press.
+    pub volume_step: i8,
+}
+
+impl Default for UiPreferences {
+    fn default() -> Self {
+        Self {
+            theme: ThemeVariant::default(),
+            seek_step_ms: 10_000,
+            volume_step: 5,
+        }
+    }
 }
 
 /// Point-in-time immutable snapshot of `claveso-core` state.
@@ -145,9 +176,24 @@ pub struct AppSnapshot {
     pub pending_history_count: usize,
     /// Presentation preferences persisted in `config.toml`.
     pub ui: UiPreferences,
+    /// Cache usage from the last refresh, clear, or limit change.
+    pub cache: CacheUsage,
 }
 
 impl AppSnapshot {
+    /// Commands that play on `device` of this computer: choose it, then take over playback if
+    /// another Connect device is active.
+    #[must_use]
+    pub fn play_here_commands(&self, device: Option<String>) -> Vec<Command> {
+        let mut commands = vec![Command::SetOutputDevice { device }];
+        if let Some(device_id) = self.connect.device_id
+            && self.connect.session.active_device != Some(device_id)
+        {
+            commands.push(Command::TransferTo { device_id });
+        }
+        commands
+    }
+
     /// Interpolates the current playback position at `local_now_ms` (Unix ms).
     #[must_use]
     pub fn playback_position_ms(&self, local_now_ms: i64) -> Option<u64> {

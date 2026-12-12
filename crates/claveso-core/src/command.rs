@@ -211,6 +211,22 @@ pub enum Command {
     },
     /// Toggles the persisted UI theme relative to the current setting.
     ToggleTheme,
+    /// Re-reads the local output devices into [`crate::PlaybackLocalState::output_devices`].
+    RefreshOutputDevices,
+    /// Moves local playback to a device and persists the choice.
+    SetOutputDevice {
+        /// Device id from `output_devices`; `None` follows the OS default device.
+        device: Option<String>,
+    },
+    /// Re-reads cache usage into [`crate::AppSnapshot::cache`].
+    RefreshCacheUsage,
+    /// Persists a new cover cache budget and evicts down to it.
+    SetCacheLimit {
+        /// Budget in MiB.
+        max_size_mb: u64,
+    },
+    /// Deletes cached covers and metadata; never touches profiles, tokens, or pending history.
+    ClearCache,
     /// Adjusts the `ReplayGain` preamp relative to the persisted value.
     AdjustPreamp {
         /// Offset in dB to add; the result is clamped to the accepted range.

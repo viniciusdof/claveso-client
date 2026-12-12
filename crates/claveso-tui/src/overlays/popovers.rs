@@ -1,5 +1,5 @@
 use claveso_core::format as fmt;
-use claveso_core::{AuthState, Command};
+use claveso_core::{AppSnapshot, AuthState, Command};
 
 use super::{OverlayBody, OverlayView};
 use crate::screens::song::lyrics_rows;
@@ -61,33 +61,78 @@ pub(super) fn queue(state: &AppState) -> OverlayView {
 }
 
 pub(super) fn devices(state: &AppState) -> OverlayView {
-    let connect = &state.snapshot.connect;
+    let snap = &state.snapshot;
+    let connect = &snap.connect;
     let active = connect.session.active_device;
-    let rows = connect
-        .devices
-        .iter()
-        .map(|dev| {
-            let is_active = active == Some(dev.id);
-            let mut desc = vec![if is_active { "● Active" } else { "Available" }];
-            if connect.device_id == Some(dev.id) {
-                desc.push("This device");
-            }
-            desc.push(if dev.player { "Player" } else { "Remote" });
-            if dev.shared {
-                desc.push("Shared");
-            }
-            Row::new(
-                format!("{} {}", marker(is_active), dev.name),
-                desc.join(" · "),
-                Action::Commands(vec![Command::TransferTo { device_id: dev.id }]),
+    let playing_here = active.is_some() && active == connect.device_id;
+    let playing_on = if playing_here {
+        format!(
+            "Playing on: {}",
+            fmt::current_output(
+                snap.playback.output_device.as_deref(),
+                &snap.playback.output_devices,
             )
-        })
-        .collect();
-    OverlayView::list(
-        " Connect Devices ",
-        "[Enter] Transfer playback  [D / Esc] Close",
-        rows,
-    )
+        )
+    } else {
+        connect
+            .devices
+            .iter()
+            .find(|dev| Some(dev.id) == active)
+            .map_or_else(
+                || "Nothing playing".to_owned(),
+                |dev| format!("Playing on: {}", dev.name),
+            )
+    };
+    let mut rows = vec![Row::new(playing_on, "", Action::None)];
+    if !state.remote_mode {
+        rows.push(Row::new("This computer", "", Action::None));
+        rows.extend(local_output_rows(snap, playing_here));
+    }
+    rows.push(Row::new("Other devices", "", Action::None));
+    rows.extend(
+        connect
+            .devices
+            .iter()
+            .filter(|dev| Some(dev.id) != connect.device_id)
+            .map(|dev| {
+                let is_active = active == Some(dev.id);
+                let mut desc = vec![if dev.player { "Player" } else { "Remote" }];
+                if dev.shared {
+                    desc.push("Shared");
+                }
+                Row::new(
+                    format!("  {} {}", marker(is_active), dev.name),
+                    desc.join(" · "),
+                    Action::command(Command::TransferTo { device_id: dev.id }),
+                )
+            }),
+    );
+    rows.push(Row::new("Audio settings", "", Action::Go(Route::Settings)));
+    OverlayView::list(" Devices ", "[Enter] Play here  [D / Esc] Close", rows)
+}
+
+fn local_output_rows(snap: &AppSnapshot, playing_here: bool) -> Vec<Row> {
+    let chosen = snap.playback.output_device.as_deref();
+    let default_name = snap
+        .playback
+        .output_devices
+        .iter()
+        .find(|device| device.is_default)
+        .map_or("", |device| device.name.as_str());
+    let selected = |device: Option<&str>| playing_here && chosen == device;
+    std::iter::once(Row::new(
+        format!("  {} System default", marker(selected(None))),
+        default_name,
+        Action::Commands(snap.play_here_commands(None)),
+    ))
+    .chain(snap.playback.output_devices.iter().map(|device| {
+        Row::new(
+            format!("  {} {}", marker(selected(Some(&device.id))), device.name),
+            fmt::output_detail(device, &snap.playback.output_devices),
+            Action::Commands(snap.play_here_commands(Some(device.id.clone()))),
+        )
+    }))
+    .collect()
 }
 
 pub(super) fn volume(state: &AppState) -> OverlayView {
@@ -108,7 +153,10 @@ pub(super) fn volume(state: &AppState) -> OverlayView {
     }));
     OverlayView::list(
         format!(" Volume {volume}% "),
-        "[- / =] ±5%  [Enter] Set  [V / Esc] Close",
+        format!(
+            "[- / =] ±{}%  [Enter] Set  [V / Esc] Close",
+            state.snapshot.ui.volume_step
+        ),
         rows,
     )
 }

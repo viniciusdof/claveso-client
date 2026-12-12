@@ -1,10 +1,13 @@
+use claveso_core::format as fmt;
 use claveso_core::protocol::Playback;
-use claveso_core::{AuthState, Command, ProfileId};
-use rune::{Align, Drag, El, Side, col, el, icon, row, text};
+use claveso_core::{AppSnapshot, AuthState, Command, OutputKind, ProfileId};
+use rune::{Align, Drag, El, Icon, Side, col, el, icon, row, text};
 
 use crate::icons;
 use crate::state::{AppState, Modal, Route, Scrub};
-use crate::theme::{MONO_SM, RADIUS, TYPE_BODY_BOLD, TYPE_CAPTION, ThemeVariant, size, space};
+use crate::theme::{
+    MONO_SM, Palette, RADIUS, TYPE_BODY_BOLD, TYPE_CAPTION, ThemeVariant, size, space,
+};
 use crate::widgets::{
     MenuItem, POPOVER_LYRICS, divider, lyrics_lines, menu_row, popover_frame, popover_header,
     popover_list, ratio_to_u64, slider, truncated_text,
@@ -234,51 +237,64 @@ pub(super) fn volume(state: &AppState) -> El {
 
 pub(super) fn devices(state: &AppState) -> El {
     let p = state.palette();
-    let active_id = state.snapshot.connect.session.active_device;
-    let items = state
-        .snapshot
-        .connect
+    let snap = &state.snapshot;
+    let connect = &snap.connect;
+    let active = connect.session.active_device;
+    let playing_here = active.is_some() && active == connect.device_id;
+    let chosen = snap.playback.output_device.as_deref();
+    let default_name = snap
+        .playback
+        .output_devices
+        .iter()
+        .find(|device| device.is_default)
+        .map_or_else(String::new, |device| device.name.clone());
+    let mut list = col().gap(space::XS);
+    list = list
+        .child(section_label("THIS COMPUTER", p))
+        .child(device_row(
+            "output-system-default".to_owned(),
+            &icons::OUTPUT,
+            "System default".to_owned(),
+            default_name,
+            playing_here && chosen.is_none(),
+            snap.play_here_commands(None),
+            p,
+        ));
+    for device in snap.playback.output_devices.iter() {
+        list = list.child(device_row(
+            format!("output-device-{}", device.id),
+            icons::output_kind(device.kind),
+            device.name.clone(),
+            fmt::output_detail(device, &snap.playback.output_devices),
+            playing_here && chosen == Some(device.id.as_str()),
+            snap.play_here_commands(Some(device.id.clone())),
+            p,
+        ));
+    }
+    let others = connect
         .devices
         .iter()
-        .fold(col().gap(space::MD), |acc, dev| {
-            let dev_id = dev.id;
-            let is_active = active_id == Some(dev_id);
-            acc.child(
-                row()
-                    .key(format!("device-{dev_id}"))
-                    .role("button")
-                    .label(dev.name.clone())
-                    .w_full()
-                    .px(space::LG)
-                    .py(space::MD)
-                    .gap(space::MD)
-                    .radius(RADIUS)
-                    .fill(if is_active { p.well } else { p.panel })
-                    .border(size::HAIRLINE, if is_active { p.accent } else { p.line })
-                    .justify_between()
-                    .center_y()
-                    .on_press(move |s: &mut AppState| {
-                        s.dispatch(Command::TransferTo { device_id: dev_id });
-                        s.popover = None;
-                    })
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .child(truncated_text(dev.name.clone(), TYPE_BODY_BOLD, p.fg))
-                            .child(
-                                text(if is_active { "● Active" } else { "Available" })
-                                    .font(MONO_SM)
-                                    .color(if is_active { p.ok } else { p.faint }),
-                            ),
-                    )
-                    .child(
-                        text(if is_active { "Playing" } else { "Transfer" })
-                            .font(MONO_SM)
-                            .color(p.soft),
-                    ),
-            )
-        });
+        .filter(|dev| Some(dev.id) != connect.device_id)
+        .collect::<Vec<_>>();
+    if !others.is_empty() {
+        list = list.child(section_label("OTHER DEVICES", p));
+    }
+    for dev in others {
+        let mut desc = vec![if dev.player { "Player" } else { "Remote" }];
+        if dev.shared {
+            desc.push("Shared");
+        }
+        list = list.child(device_row(
+            format!("device-{}", dev.id),
+            &icons::LAPTOP,
+            dev.name.clone(),
+            desc.join(" · "),
+            active == Some(dev.id),
+            vec![Command::TransferTo { device_id: dev.id }],
+            p,
+        ));
+    }
+
     popover_frame(
         "devices",
         "player-devices-btn",
@@ -287,8 +303,121 @@ pub(super) fn devices(state: &AppState) -> El {
         size::POPOVER_W,
         p,
     )
-    .child(popover_header("devices", "CONNECT DEVICES", p))
-    .child(popover_list(items))
+    .child(popover_header("devices", "DEVICES", p))
+    .child(now_card(snap, playing_here, p))
+    .child(popover_list(list))
+    .child(divider(p))
+    .child(audio_settings_link(p))
+}
+
+fn now_card(snap: &AppSnapshot, playing_here: bool, p: Palette) -> El {
+    let connect = &snap.connect;
+    let active = connect.session.active_device;
+    let chosen = snap.playback.output_device.as_deref();
+    let (now_icon, now_name) = if playing_here {
+        let kind = snap
+            .playback
+            .output_devices
+            .iter()
+            .find(|device| chosen.map_or(device.is_default, |id| device.id == id))
+            .map_or(OutputKind::Other, |device| device.kind);
+        (
+            icons::output_kind(kind),
+            fmt::current_output(chosen, &snap.playback.output_devices).to_owned(),
+        )
+    } else {
+        (
+            &icons::LAPTOP,
+            connect
+                .devices
+                .iter()
+                .find(|dev| Some(dev.id) == active)
+                .map_or_else(|| "Nothing playing".to_owned(), |dev| dev.name.clone()),
+        )
+    };
+    row()
+        .key("devices-now")
+        .w_full()
+        .padding(space::LG)
+        .gap(space::LG)
+        .radius(RADIUS)
+        .center_y()
+        .fill(p.well)
+        .child(icon(now_icon, size::ICON_LG).color(p.accent))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(text("Playing on").font(MONO_SM).color(p.faint))
+                .child(truncated_text(now_name, TYPE_BODY_BOLD, p.accent)),
+        )
+}
+
+fn audio_settings_link(p: Palette) -> El {
+    row()
+        .key("devices-audio-settings")
+        .role("button")
+        .label("Audio settings")
+        .w_full()
+        .px(space::MD)
+        .py(space::SM)
+        .gap(space::MD)
+        .radius(RADIUS)
+        .center_y()
+        .on_press(|s: &mut AppState| {
+            s.popover = None;
+            s.navigate(Route::Settings);
+        })
+        .child(icon(&icons::GEAR, size::ICON_MD).color(p.soft))
+        .child(text("Audio settings").font(TYPE_CAPTION).color(p.soft))
+}
+
+fn section_label(title: &'static str, p: Palette) -> El {
+    el().pt(space::MD)
+        .pb(space::XS)
+        .px(space::MD)
+        .child(text(title).font(MONO_SM).color(p.faint))
+}
+
+fn device_row(
+    key: String,
+    glyph: &'static Icon,
+    title: String,
+    subtitle: String,
+    selected: bool,
+    commands: Vec<Command>,
+    p: Palette,
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(title.clone())
+        .w_full()
+        .px(space::MD)
+        .py(space::SM)
+        .gap(space::MD)
+        .radius(RADIUS)
+        .center_y()
+        .fill(if selected { p.well } else { p.panel })
+        .on_press(move |s: &mut AppState| {
+            for command in commands.clone() {
+                s.dispatch(command);
+            }
+            s.popover = None;
+        })
+        .child(icon(glyph, size::ICON_LG).color(if selected { p.accent } else { p.soft }))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(truncated_text(title, TYPE_BODY_BOLD, p.fg))
+                .child(truncated_text(subtitle, MONO_SM, p.faint)),
+        )
+        .child(if selected {
+            icon(&icons::CHECK, size::ICON_SM).color(p.accent)
+        } else {
+            el().size(size::ICON_SM, size::ICON_SM)
+        })
 }
 
 pub(super) fn queue(state: &AppState) -> El {

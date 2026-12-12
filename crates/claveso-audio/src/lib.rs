@@ -11,13 +11,45 @@ mod tests;
 use std::sync::Arc;
 
 use claveso_core::protocol::Id;
-use claveso_core::{AudioBackend, AudioEventSink, AudioSource, CoreError};
+use claveso_core::{
+    AudioBackend, AudioEventSink, AudioSource, CoreError, OutputDevice, UserSettings,
+};
 use tracing::debug;
 
 use engine::{EngineCommand, EngineController};
-use output::{CpalOutputFactory, OutputFactory};
 #[cfg(test)]
-use stream::StreamConfig;
+use output::OutputFactory;
+use output::{CpalOutputFactory, DEFAULT_BUFFER_MS, list_output_devices};
+use stream::{DEFAULT_READAHEAD_BYTES, StreamConfig};
+
+/// Buffering choices for [`AudioEngine::with_options`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioOptions {
+    /// Output buffer length in milliseconds.
+    pub buffer_ms: u32,
+    /// Bytes of a stream downloaded ahead of the playback position.
+    pub readahead_bytes: usize,
+}
+
+impl Default for AudioOptions {
+    fn default() -> Self {
+        Self {
+            buffer_ms: DEFAULT_BUFFER_MS,
+            readahead_bytes: DEFAULT_READAHEAD_BYTES,
+        }
+    }
+}
+
+impl AudioOptions {
+    /// Reads the `[audio]` buffering keys from `config.toml` settings.
+    #[must_use]
+    pub fn from_settings(settings: &UserSettings) -> Self {
+        Self {
+            buffer_ms: settings.buffer_ms(),
+            readahead_bytes: settings.readahead_bytes(),
+        }
+    }
+}
 
 /// Audio playback engine backed by Symphonia, pure-Rust Opus, and lock-free `cpal` output.
 pub struct AudioEngine {
@@ -40,9 +72,28 @@ impl AudioEngine {
     /// Creates an idle [`AudioEngine`] instance without opening audio hardware until playback starts.
     #[must_use]
     pub fn new() -> Self {
-        Self::with_output_factory(Arc::new(CpalOutputFactory))
+        Self::with_options(AudioOptions::default())
     }
 
+    /// Creates an idle [`AudioEngine`] with the given buffering.
+    #[must_use]
+    pub fn with_options(options: AudioOptions) -> Self {
+        let factory = CpalOutputFactory {
+            buffer_ms: options.buffer_ms,
+        };
+        Self {
+            controller: EngineController::spawn_with_config(
+                Arc::new(factory),
+                StreamConfig {
+                    readahead: options.readahead_bytes,
+                    ring: options.readahead_bytes,
+                    ..StreamConfig::default()
+                },
+            ),
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn with_output_factory(output_factory: Arc<dyn OutputFactory>) -> Self {
         Self {
             controller: EngineController::spawn(output_factory),
@@ -111,5 +162,14 @@ impl AudioBackend for AudioEngine {
     fn stop(&self) -> Result<(), CoreError> {
         debug!("audio stop requested");
         self.controller.stop()
+    }
+
+    fn output_devices(&self) -> Result<Vec<OutputDevice>, CoreError> {
+        list_output_devices()
+    }
+
+    fn set_output_device(&self, device: Option<String>) -> Result<(), CoreError> {
+        debug!(?device, "audio output device selected");
+        self.controller.send(EngineCommand::SetOutputDevice(device))
     }
 }

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use claveso_sdk::protocol::{Id, Lyrics, PlaylistDetail, SessionState, Track};
+use tracing::warn;
 
 use super::playlist::playable_queue;
 use super::{CoreActor, Reply};
@@ -9,6 +10,8 @@ use crate::clock::now_unix_ms;
 use crate::playback::next_prefetch_track;
 use crate::ports::ServerGateway;
 use crate::{Command, CoreError, Event, RequestId};
+
+const MAX_CACHED_TRACKS: u32 = 20_000;
 
 impl CoreActor {
     pub(super) async fn handle_authed_command(&mut self, request_id: RequestId, command: Command) {
@@ -85,7 +88,6 @@ impl CoreActor {
                 request_id,
                 async move { gateway.artist(id).await },
                 move |actor, detail| {
-                    actor.store_cached("artist", &id.to_string(), &detail);
                     actor.shared.emit(&Event::ArtistLoaded {
                         request_id,
                         detail: Box::new(detail),
@@ -102,7 +104,6 @@ impl CoreActor {
                 async move { gateway.album(id).await },
                 move |actor, detail| {
                     actor.cache_tracks(&detail.tracks);
-                    actor.store_cached("album", &id.to_string(), &detail);
                     actor.shared.emit(&Event::AlbumLoaded {
                         request_id,
                         detail: Box::new(detail),
@@ -360,6 +361,9 @@ impl CoreActor {
         }
         for track in tracks {
             self.store_cached("track", &track.id.to_string(), track);
+        }
+        if let Err(err) = self.store.trim_metadata(MAX_CACHED_TRACKS) {
+            warn!(error = %err, "failed to trim the metadata cache");
         }
         self.shared.update_snapshot(|snapshot| {
             let mut next: HashMap<Id, Track> = (*snapshot.queue_tracks).clone();

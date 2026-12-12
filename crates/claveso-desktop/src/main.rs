@@ -20,7 +20,7 @@ mod widgets;
 use std::sync::Arc;
 use std::time::Duration;
 
-use claveso_audio::AudioEngine;
+use claveso_audio::{AudioEngine, AudioOptions};
 use claveso_core::{ClientFlavor, Core};
 use claveso_platform::DesktopMediaControls;
 use rune::raw_window_handle::RawWindowHandle;
@@ -48,6 +48,14 @@ fn setup(state: &mut AppState, waker: Waker) {
         Some(media) => claveso_platform::desktop_setup_with_media(ClientFlavor::Desktop, media),
         None => claveso_platform::desktop_setup(ClientFlavor::Desktop),
     };
+    let setup = match setup {
+        Ok(setup) => setup,
+        Err(err) => {
+            error!(?err, "failed to read desktop settings");
+            state.banner = Some(Banner::Error(err.to_string()));
+            return;
+        }
+    };
     let config = match setup.config.player_mode(true).build() {
         Ok(cfg) => cfg,
         Err(err) => {
@@ -56,9 +64,13 @@ fn setup(state: &mut AppState, waker: Waker) {
             return;
         }
     };
+    let audio_options = setup
+        .settings
+        .as_ref()
+        .map_or_else(AudioOptions::default, AudioOptions::from_settings);
     let adapters = setup
         .adapters
-        .audio(Arc::new(AudioEngine::new()))
+        .audio(Arc::new(AudioEngine::with_options(audio_options)))
         .on_wake(waker)
         .build();
 

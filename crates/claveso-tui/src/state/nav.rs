@@ -155,7 +155,11 @@ impl AppState {
             Route::History => Some(self.request(Command::LoadHistory {
                 query: page_query(None),
             })),
-            Route::Search | Route::Settings => None,
+            Route::Settings => {
+                self.dispatch(Command::RefreshCacheUsage);
+                None
+            }
+            Route::Search => None,
         };
         if matches!(
             self.route,

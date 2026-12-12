@@ -5,6 +5,7 @@ use claveso_sdk::protocol::{
 };
 
 use crate::config::{AudioQuality, ReplayGainMode};
+use crate::ports::{OutputDevice, OutputKind};
 
 use crate::snapshot::ConnectStatus;
 
@@ -28,6 +29,57 @@ pub const fn track_duration_ms(track: &Track) -> u64 {
         0
     } else {
         track.duration_ms.cast_unsigned()
+    }
+}
+
+/// Formats a byte count in MiB with one decimal, such as `12.5 MB`.
+#[must_use]
+pub fn megabytes(bytes: u64) -> String {
+    let tenths = bytes.saturating_mul(10) / (1 << 20);
+    format!("{}.{} MB", tenths / 10, tenths % 10)
+}
+
+/// Labels an output device kind.
+#[must_use]
+pub const fn output_kind(kind: OutputKind) -> &'static str {
+    match kind {
+        OutputKind::Speakers => "Speakers",
+        OutputKind::Headphones => "Headphones",
+        OutputKind::Bluetooth => "Bluetooth",
+        OutputKind::Display => "Display",
+        OutputKind::Usb => "USB",
+        OutputKind::Network => "Network",
+        OutputKind::Virtual => "Virtual",
+        OutputKind::Other => "Output",
+    }
+}
+
+/// Names the device this client plays to: the chosen id's device, else the OS default.
+#[must_use]
+pub fn current_output<'a>(chosen: Option<&'a str>, devices: &'a [OutputDevice]) -> &'a str {
+    match chosen {
+        Some(id) => devices
+            .iter()
+            .find(|device| device.id == id)
+            .map_or(id, |device| device.name.as_str()),
+        None => devices
+            .iter()
+            .find(|device| device.is_default)
+            .map_or("System default", |device| device.name.as_str()),
+    }
+}
+
+/// Describes an output device row: its kind, plus its id when another device shares its name.
+#[must_use]
+pub fn output_detail(device: &OutputDevice, devices: &[OutputDevice]) -> String {
+    let kind = output_kind(device.kind);
+    let shared = devices
+        .iter()
+        .any(|other| other.id != device.id && other.name == device.name);
+    if shared {
+        format!("{kind} · {}", device.id)
+    } else {
+        kind.to_owned()
     }
 }
 
@@ -191,6 +243,48 @@ mod tests {
     use claveso_sdk::protocol::SyncedLine;
 
     use super::*;
+
+    fn output(id: &str, name: &str, is_default: bool) -> OutputDevice {
+        OutputDevice {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            kind: OutputKind::Speakers,
+            is_default,
+        }
+    }
+
+    #[test]
+    fn current_output_names_the_chosen_id_then_the_os_default() {
+        let devices = [
+            output("usb-1", "USB DAC", false),
+            output("builtin", "Speakers", true),
+        ];
+        assert_eq!(current_output(Some("usb-1"), &devices), "USB DAC");
+        assert_eq!(current_output(Some("gone"), &devices), "gone");
+        assert_eq!(current_output(None, &devices), "Speakers");
+        assert_eq!(current_output(None, &[]), "System default");
+    }
+
+    #[test]
+    fn output_detail_adds_the_id_only_for_repeated_names() {
+        let devices = [
+            output("alsa:front:CARD=PCH", "Intel PCH Analog", false),
+            output("alsa:sysdefault:CARD=PCH", "Intel PCH Analog", true),
+            output("usb-1", "USB DAC", false),
+        ];
+        assert_eq!(
+            output_detail(&devices[0], &devices),
+            "Speakers · alsa:front:CARD=PCH"
+        );
+        assert_eq!(output_detail(&devices[2], &devices), "Speakers");
+    }
+
+    #[test]
+    fn megabytes_rounds_down_to_a_tenth() {
+        assert_eq!(megabytes(0), "0.0 MB");
+        assert_eq!(megabytes(200 * 1024 * 1024), "200.0 MB");
+        assert_eq!(megabytes(1024 * 1024 + 1024 * 1024 / 2), "1.5 MB");
+    }
 
     fn line(start_ms: u64) -> SyncedLine {
         SyncedLine {

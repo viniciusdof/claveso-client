@@ -7,7 +7,7 @@ use claveso_core::testing::FakeServer;
 use claveso_core::{CoreError, CoreHandle};
 use rune::{ChromeInsets, Env, Runtime, TextEdit};
 
-use crate::fixtures::{fixtures, start_fake_core};
+use crate::fixtures::{fixtures, start_fake_core, start_fake_core_with_audio};
 use crate::shell;
 use crate::state::{AppState, COVER_LARGE, COVER_THUMB, Detail, Modal, Popover, Route};
 use crate::theme::ThemeVariant;
@@ -609,6 +609,190 @@ fn responsive_layouts_fit_across_window_sizes() -> Result<(), String> {
             vol[0] >= 0.0 && vol[0] + vol[2] <= w + 1.0,
             "volume popover clipped outside window at {w}x{h}: vol={vol:?}"
         );
+
+        core.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    Ok(())
+}
+
+fn scroll_into_pane(rt: &mut Runtime<AppState>, key: &str, pane: [f32; 4]) -> Result<(), String> {
+    for _ in 0..40 {
+        let r = rt
+            .presented(key)
+            .map(|(r, _)| r)
+            .ok_or_else(|| format!("missing {key:?}"))?;
+        let bar_top = rt
+            .presented("floating-player-bar")
+            .map_or(f32::MAX, |(bar, _)| bar[1]);
+        if r[1] + r[3] <= (pane[1] + pane[3]).min(bar_top) {
+            return Ok(());
+        }
+        rt.window_wheel(pane[0] + pane[2] / 2.0, pane[1] + pane[3] / 2.0, -120.0);
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+    }
+    Err(format!("{key:?} never scrolled into the main pane"))
+}
+
+fn signed_in_with_audio(
+    audio: Arc<claveso_core::testing::FakeAudioBackend>,
+    w: f32,
+    h: f32,
+) -> Result<(Runtime<AppState>, CoreHandle, PathBuf), String> {
+    let server = FakeServer::new(fixtures());
+    let (core, root) =
+        start_fake_core_with_audio(&server, audio as Arc<dyn claveso_core::AudioBackend>)
+            .map_err(|e| e.to_string())?;
+    let mut state = AppState::default();
+    state.attach_image_cache(Arc::new(|| {}));
+    state.attach_core(core.clone());
+    let env = Env {
+        system_dark: true,
+        scale: 1.0,
+    };
+    let mut rt = Runtime::new(state, shell::view, (w, h), env);
+    rt.frame(0.0);
+    rt.state.sign_in.user = TextEdit::new("vinicius");
+    rt.state.sign_in.pass = TextEdit::new("secret");
+    rt.invalidate();
+    tap(&mut rt, "signin-submit")?;
+    assert!(
+        wait_state(&mut rt, |s| s.modal.is_none()),
+        "expected sign-in at {w}x{h}"
+    );
+    Ok((rt, core, root))
+}
+
+fn assert_storage_settings_drive_core(
+    rt: &mut Runtime<AppState>,
+    w: f32,
+    h: f32,
+) -> Result<(), String> {
+    let rect = |rt: &Runtime<AppState>, key: &str| -> Result<[f32; 4], String> {
+        rt.presented(key)
+            .map(|(r, _)| r)
+            .ok_or_else(|| format!("missing {key:?} at {w}x{h}"))
+    };
+    let pane = rect(rt, "main-pane")?;
+    for key in [
+        "settings-storage-card",
+        "settings-cache-usage",
+        "settings-cache-limit",
+    ] {
+        let r = rect(rt, key)?;
+        assert!(
+            r[0] >= pane[0] - 1.0 && r[0] + r[2] <= pane[0] + pane[2] + 1.0,
+            "{key} overflowed the main pane at {w}x{h}: {r:?} pane={pane:?}"
+        );
+    }
+    scroll_into_pane(rt, "cache-limit-500", pane)?;
+    rt.try_click("cache-limit-500").map_err(|e| e.to_string())?;
+    assert!(
+        wait_state(rt, |s| s.snapshot.cache.max_bytes == 500 * 1024 * 1024),
+        "expected the cache limit to reach core at {w}x{h}"
+    );
+    scroll_into_pane(rt, "settings-clear-cache", pane)?;
+    rt.try_click("settings-clear-cache")
+        .map_err(|e| e.to_string())?;
+
+    Ok(())
+}
+
+#[test]
+fn devices_popover_and_storage_settings_fit_and_drive_core_across_window_sizes()
+-> Result<(), String> {
+    use claveso_core::{OutputDevice, OutputKind};
+
+    let devices = vec![
+        OutputDevice {
+            id: "builtin".to_owned(),
+            name: "MacBook Pro Speakers".to_owned(),
+            kind: OutputKind::Speakers,
+            is_default: true,
+        },
+        OutputDevice {
+            id: "headphones".to_owned(),
+            name: "External Headphones".to_owned(),
+            kind: OutputKind::Headphones,
+            is_default: false,
+        },
+        OutputDevice {
+            id: "usb-apollo".to_owned(),
+            name: "Universal Audio Apollo Twin X USB Thunderbolt Interface".to_owned(),
+            kind: OutputKind::Usb,
+            is_default: false,
+        },
+        OutputDevice {
+            id: "airplay".to_owned(),
+            name: "Living Room AirPlay Speaker Group".to_owned(),
+            kind: OutputKind::Network,
+            is_default: false,
+        },
+    ];
+    for (w, h) in [(960.0, 640.0), (1220.0, 760.0), (1440.0, 900.0)] {
+        let audio = Arc::new(claveso_core::testing::FakeAudioBackend::default());
+        audio.set_output_devices(devices.clone());
+        let (mut rt, core, root) = signed_in_with_audio(audio, w, h)?;
+
+        rt.try_click("player-devices-btn")
+            .map_err(|e| e.to_string())?;
+        assert_eq!(rt.state.popover, Some(Popover::Devices));
+        assert!(
+            wait_state(&mut rt, |s| s.snapshot.playback.output_devices.len()
+                == devices.len()),
+            "expected the device list at {w}x{h}"
+        );
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+
+        let rect = |rt: &Runtime<AppState>, key: &str| -> Result<[f32; 4], String> {
+            rt.presented(key)
+                .map(|(r, _)| r)
+                .ok_or_else(|| format!("missing {key:?} at {w}x{h}"))
+        };
+        let popover = rect(&rt, "devices-popover")?;
+        let bar = rect(&rt, "floating-player-bar")?;
+        assert!(
+            popover[0] >= 0.0 && popover[0] + popover[2] <= w + 1.0 && popover[1] >= 0.0,
+            "devices popover clipped outside window at {w}x{h}: {popover:?}"
+        );
+        assert!(
+            popover[1] + popover[3] <= bar[1] + 1.0,
+            "devices popover overlapped player bar at {w}x{h}: {popover:?} bar={bar:?}"
+        );
+        let inside =
+            |r: [f32; 4]| r[0] >= popover[0] - 1.0 && r[0] + r[2] <= popover[0] + popover[2] + 1.0;
+        let mut keys = vec![
+            "devices-now".to_owned(),
+            "output-system-default".to_owned(),
+            "devices-audio-settings".to_owned(),
+        ];
+        keys.extend(devices.iter().map(|d| format!("output-device-{}", d.id)));
+        for key in &keys {
+            let r = rect(&rt, key)?;
+            assert!(
+                inside(r),
+                "{key} overflowed the popover at {w}x{h}: {r:?} popover={popover:?}"
+            );
+        }
+
+        rt.try_click("output-device-headphones")
+            .map_err(|e| e.to_string())?;
+        assert!(
+            wait_state(&mut rt, |s| s.snapshot.playback.output_device.as_deref()
+                == Some("headphones")),
+            "expected the device choice to reach core at {w}x{h}"
+        );
+        assert_eq!(rt.state.popover, None);
+
+        rt.try_click("player-devices-btn")
+            .map_err(|e| e.to_string())?;
+        rt.try_click("devices-audio-settings")
+            .map_err(|e| e.to_string())?;
+        assert_eq!(rt.state.route, Route::Settings);
+        assert!(rt.find("settings-output-device").is_none());
+        assert_storage_settings_drive_core(&mut rt, w, h)?;
 
         core.shutdown();
         let _ = std::fs::remove_dir_all(&root);

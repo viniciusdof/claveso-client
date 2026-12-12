@@ -204,6 +204,9 @@ impl AppState {
         {
             self.dispatch(Command::LoadLyrics { track_id: track.id });
         }
+        if target == Popover::Devices {
+            self.dispatch(Command::RefreshOutputDevices);
+        }
         self.modal = None;
         self.popover = Some(target);
     }

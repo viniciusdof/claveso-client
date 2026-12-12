@@ -9,8 +9,8 @@ pub mod secrets;
 pub use desktop::{DesktopSetup, desktop_setup, desktop_setup_with_media};
 pub use logging::{LOG_ENV, init_file_logging};
 pub use media::DesktopMediaControls;
-pub use paths::{PlatformPaths, config_path};
-pub use secrets::{DesktopSecretStore, FileSecretStore, SecretBackend};
+pub use paths::PlatformPaths;
+pub use secrets::{FileSecretStore, KeyringSecretStore};
 
 #[cfg(test)]
 mod tests {
@@ -61,11 +61,18 @@ mod tests {
     }
 
     #[test]
-    fn platform_paths_resolve_non_empty_dirs() {
-        let paths = PlatformPaths::resolve();
-        assert!(!paths.config_dir.as_os_str().is_empty());
-        assert!(!paths.data_dir.as_os_str().is_empty());
-        assert!(!paths.cache_dir.as_os_str().is_empty());
-        assert!(!paths.state_dir.as_os_str().is_empty());
+    fn platform_paths_resolve_outside_the_temp_dir() -> Result<(), CoreError> {
+        let paths = PlatformPaths::resolve()?;
+        let temp = std::env::temp_dir();
+        for dir in [
+            &paths.config_dir,
+            &paths.data_dir,
+            &paths.cache_dir,
+            &paths.state_dir,
+        ] {
+            assert!(dir.is_absolute());
+            assert!(!dir.starts_with(&temp));
+        }
+        Ok(())
     }
 }

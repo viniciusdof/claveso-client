@@ -1,3 +1,4 @@
+use claveso_core::OutputKind;
 use phosphor_svgs::style::{fill, regular};
 use rune::Icon;
 
@@ -43,3 +44,26 @@ pub(crate) static ARROW_UP: Icon = Icon::svg("ph-arrow-up", regular::ARROW_UP);
 pub(crate) static ARROW_DOWN: Icon = Icon::svg("ph-arrow-down", regular::ARROW_DOWN);
 pub(crate) static PENCIL: Icon = Icon::svg("ph-pencil-simple", regular::PENCIL_SIMPLE);
 pub(crate) static KEYBOARD: Icon = Icon::svg("ph-keyboard", regular::KEYBOARD);
+
+pub(crate) static SPEAKERS: Icon = Icon::svg("ph-speaker-hifi", regular::SPEAKER_HIFI);
+pub(crate) static HEADPHONES: Icon = Icon::svg("ph-headphones", regular::HEADPHONES);
+pub(crate) static BLUETOOTH: Icon = Icon::svg("ph-bluetooth", regular::BLUETOOTH);
+pub(crate) static DISPLAY: Icon = Icon::svg("ph-monitor", regular::MONITOR);
+pub(crate) static USB: Icon = Icon::svg("ph-usb", regular::USB);
+pub(crate) static NETWORK: Icon = Icon::svg("ph-wifi-high", regular::WIFI_HIGH);
+pub(crate) static VIRTUAL: Icon = Icon::svg("ph-waveform", regular::WAVEFORM);
+pub(crate) static OUTPUT: Icon = Icon::svg("ph-speaker-simple-high", regular::SPEAKER_SIMPLE_HIGH);
+pub(crate) static LAPTOP: Icon = Icon::svg("ph-laptop", regular::LAPTOP);
+
+pub(crate) const fn output_kind(kind: OutputKind) -> &'static Icon {
+    match kind {
+        OutputKind::Speakers => &SPEAKERS,
+        OutputKind::Headphones => &HEADPHONES,
+        OutputKind::Bluetooth => &BLUETOOTH,
+        OutputKind::Display => &DISPLAY,
+        OutputKind::Usb => &USB,
+        OutputKind::Network => &NETWORK,
+        OutputKind::Virtual => &VIRTUAL,
+        OutputKind::Other => &OUTPUT,
+    }
+}

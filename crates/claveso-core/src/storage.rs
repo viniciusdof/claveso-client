@@ -58,6 +58,9 @@ CREATE TABLE IF NOT EXISTS metadata_cache (
     PRIMARY KEY (profile_id, kind, item_id)
 ) STRICT;
 
+CREATE INDEX IF NOT EXISTS idx_metadata_cache_age
+    ON metadata_cache (updated_at);
+
 CREATE TABLE IF NOT EXISTS cover_cache (
     profile_id TEXT NOT NULL,
     album_id INTEGER NOT NULL,
@@ -143,11 +146,69 @@ impl LocalStore {
         })
     }
 
-    /// Overrides the total on-disk cover cache budget in bytes.
-    #[must_use]
-    pub const fn with_max_cover_cache_bytes(mut self, max_bytes: u64) -> Self {
+    /// Sets the total on-disk cover cache budget in bytes; call [`Self::enforce_cover_budget`] to apply it.
+    pub const fn set_max_cover_cache_bytes(&mut self, max_bytes: u64) {
         self.max_cover_cache_bytes = max_bytes;
-        self
+    }
+
+    /// Returns the cover cache budget in bytes.
+    #[must_use]
+    pub const fn max_cover_cache_bytes(&self) -> u64 {
+        self.max_cover_cache_bytes
+    }
+
+    /// Returns the bytes used by cached covers, the part the cache budget limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Storage`] on database failure.
+    pub fn cache_used_bytes(&self) -> Result<u64, CoreError> {
+        let conn = self.lock()?;
+        let used: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(byte_len), 0) FROM cover_cache",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(storage_err)?;
+        Ok(u64::try_from(used).unwrap_or(0))
+    }
+
+    /// Deletes every cached cover and metadata entry; profiles, tokens, and pending history stay.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Storage`] on database or file system failure.
+    pub fn clear_cache(&self) -> Result<(), CoreError> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction().map_err(storage_err)?;
+        tx.execute("DELETE FROM cover_cache", [])
+            .map_err(storage_err)?;
+        tx.execute("DELETE FROM metadata_cache", [])
+            .map_err(storage_err)?;
+        tx.commit().map_err(storage_err)?;
+        drop(conn);
+        match fs::remove_dir_all(self.cache_dir.join("covers")) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(storage_err(err)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Keeps only the `max_rows` most recently written metadata entries.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Storage`] on database failure.
+    pub fn trim_metadata(&self, max_rows: u32) -> Result<(), CoreError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "DELETE FROM metadata_cache WHERE rowid IN (
+                SELECT rowid FROM metadata_cache ORDER BY updated_at DESC LIMIT -1 OFFSET ?1
+            )",
+            params![max_rows],
+        )
+        .map_err(storage_err)?;
+        Ok(())
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Connection>, CoreError> {
@@ -625,23 +686,38 @@ impl LocalStore {
         {
             evicted_paths.push(dir.join(old_name));
         }
-        self.evict_excess_covers(&tx, profile_id, album_id, size_key, &mut evicted_paths)?;
+        self.evict_excess_covers(
+            &tx,
+            Some((profile_id, album_id, size_key)),
+            &mut evicted_paths,
+        )?;
         tx.commit().map_err(storage_err)?;
         drop(conn);
 
-        for path in evicted_paths {
-            debug!(?path, "evicting cached album cover");
-            let _ = fs::remove_file(path);
-        }
+        remove_evicted(evicted_paths);
         Ok(final_path)
+    }
+
+    /// Evicts least-recently-used covers until the cache fits the current budget.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Storage`] if the cover index cannot be read or updated.
+    pub fn enforce_cover_budget(&self) -> Result<(), CoreError> {
+        let mut evicted_paths = Vec::new();
+        let mut conn = self.lock()?;
+        let tx = conn.transaction().map_err(storage_err)?;
+        self.evict_excess_covers(&tx, None, &mut evicted_paths)?;
+        tx.commit().map_err(storage_err)?;
+        drop(conn);
+        remove_evicted(evicted_paths);
+        Ok(())
     }
 
     fn evict_excess_covers(
         &self,
         tx: &rusqlite::Transaction<'_>,
-        keep_profile: &ProfileId,
-        keep_album: Id,
-        keep_size: u32,
+        keep: Option<(&ProfileId, Id, u32)>,
         evicted_paths: &mut Vec<PathBuf>,
     ) -> Result<(), CoreError> {
         let total: i64 = tx
@@ -682,10 +758,11 @@ impl LocalStore {
             if total <= self.max_cover_cache_bytes {
                 break;
             }
-            if evict_profile == keep_profile.as_str()
-                && evict_album == keep_album.get()
-                && evict_size == i64::from(keep_size)
-            {
+            if keep.is_some_and(|(profile, album, size)| {
+                evict_profile == profile.as_str()
+                    && evict_album == album.get()
+                    && evict_size == i64::from(size)
+            }) {
                 continue;
             }
             tx.execute(
@@ -707,6 +784,13 @@ impl LocalStore {
 
     fn profile_cover_dir(&self, profile_id: &ProfileId) -> PathBuf {
         self.cache_dir.join("covers").join(profile_id.as_str())
+    }
+}
+
+fn remove_evicted(paths: Vec<PathBuf>) {
+    for path in paths {
+        debug!(?path, "evicting cached album cover");
+        let _ = fs::remove_file(path);
     }
 }
 
@@ -808,9 +892,71 @@ mod tests {
     }
 
     #[test]
+    fn clear_cache_keeps_profiles_and_pending_history() -> Result<(), CoreError> {
+        let dir = temp_root("store-clear");
+        let store = LocalStore::open_in_memory(&dir)?;
+        let prod = ProfileId::new("prod")?;
+        store.put_metadata(&prod, "track", "1", &"payload", 100)?;
+        assert_eq!(store.cache_used_bytes()?, 0);
+        let cover = store.put_cover(&prod, Id::from(1), Some(256), "image/jpeg", &[1; 6], 100)?;
+        assert_eq!(store.cache_used_bytes()?, 6);
+
+        store.clear_cache()?;
+        assert_eq!(store.cache_used_bytes()?, 0);
+        assert!(!cover.exists());
+        assert_eq!(store.get_metadata::<String>(&prod, "track", "1")?, None);
+        store.clear_cache()?;
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn trim_metadata_keeps_the_newest_entries() -> Result<(), CoreError> {
+        let dir = temp_root("store-trim");
+        let store = LocalStore::open_in_memory(&dir)?;
+        let prod = ProfileId::new("prod")?;
+        for id in 1..=5 {
+            store.put_metadata(&prod, "track", &id.to_string(), &id, i64::from(id))?;
+        }
+        store.trim_metadata(2)?;
+        for (id, kept) in [(1, false), (3, false), (4, true), (5, true)] {
+            assert_eq!(
+                store
+                    .get_metadata::<i32>(&prod, "track", &id.to_string())?
+                    .is_some(),
+                kept,
+                "track {id}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn a_smaller_budget_evicts_old_covers_without_a_new_insert() -> Result<(), CoreError> {
+        let dir = temp_root("store-budget");
+        let mut store = LocalStore::open_in_memory(&dir)?;
+        let prod = ProfileId::new("prod")?;
+        let old = store.put_cover(&prod, Id::from(1), Some(256), "image/jpeg", &[1; 6], 100)?;
+        let new = store.put_cover(&prod, Id::from(2), Some(256), "image/jpeg", &[2; 6], 200)?;
+
+        store.set_max_cover_cache_bytes(8);
+        store.enforce_cover_budget()?;
+        assert!(!old.exists());
+        assert!(new.is_file());
+        assert_eq!(store.get_cover(&prod, Id::from(1), Some(256), 300)?, None);
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
     fn cover_cache_evicts_least_recently_used_and_enforces_size_limit() -> Result<(), CoreError> {
         let dir = temp_root("store-test");
-        let store = LocalStore::open_in_memory(&dir)?.with_max_cover_cache_bytes(10);
+        let mut store = LocalStore::open_in_memory(&dir)?;
+        store.set_max_cover_cache_bytes(10);
         let prod = ProfileId::new("prod")?;
 
         let first = store.put_cover(&prod, Id::from(1), Some(256), "image/jpeg", &[1; 6], 100)?;

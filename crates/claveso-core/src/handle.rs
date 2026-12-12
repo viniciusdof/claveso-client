@@ -11,7 +11,7 @@ use crate::config::CoreConfig;
 use crate::ports::{PlatformAdapters, WakeupCallback};
 use crate::settings::{SettingsStore, UserSettings};
 use crate::storage::LocalStore;
-use crate::{AppSnapshot, Command, CoreError, Event, RequestId};
+use crate::{AppSnapshot, CacheUsage, Command, CoreError, Event, RequestId};
 
 const COMMAND_CHANNEL_CAPACITY: usize = 256;
 
@@ -46,7 +46,7 @@ impl Core {
     fn start_with_store(
         mut config: CoreConfig,
         adapters: PlatformAdapters,
-        store: LocalStore,
+        mut store: LocalStore,
     ) -> Result<CoreHandle, CoreError> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -77,6 +77,18 @@ impl Core {
         initial.playback.replay_gain_mode = replay_gain_mode;
         initial.playback.preamp_db = preamp_db;
         initial.ui.theme = settings.current().theme();
+        initial.ui.seek_step_ms = i64::from(settings.current().seek_step_ms());
+        initial.ui.volume_step = settings.current().volume_step();
+        store.set_max_cover_cache_bytes(settings.current().cache_max_bytes());
+        store.enforce_cover_budget()?;
+        initial.cache = CacheUsage {
+            used_bytes: store.cache_used_bytes()?,
+            max_bytes: store.max_cover_cache_bytes(),
+        };
+        initial.playback.output_device = settings.current().output_device().map(str::to_owned);
+        adapters
+            .audio
+            .set_output_device(initial.playback.output_device.clone())?;
 
         let shared = Arc::new(SharedState {
             snapshot: RwLock::new(Arc::new(initial)),

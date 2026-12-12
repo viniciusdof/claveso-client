@@ -1,6 +1,7 @@
 mod auth;
 mod history;
 mod library;
+mod local;
 mod playback;
 mod playlist;
 mod session;
@@ -420,6 +421,13 @@ impl CoreActor {
                 });
             }
             Command::FlushHistory => self.flush_history(true),
+            Command::RefreshOutputDevices => self.refresh_output_devices(request_id),
+            Command::SetOutputDevice { device } => self.set_output_device(request_id, device),
+            Command::RefreshCacheUsage => self.refresh_cache_usage(request_id),
+            Command::SetCacheLimit { max_size_mb } => {
+                self.set_cache_limit(request_id, max_size_mb);
+            }
+            Command::ClearCache => self.clear_cache(request_id),
             other => {
                 self.handle_authed_command(request_id, other).await;
             }

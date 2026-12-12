@@ -46,6 +46,41 @@ impl std::fmt::Debug for AudioSource {
     }
 }
 
+/// What kind of hardware an output device is, for picking an icon or label.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OutputKind {
+    /// Built-in or external speakers.
+    Speakers,
+    /// Headphones or a headset.
+    Headphones,
+    /// A Bluetooth device that is not headphones.
+    Bluetooth,
+    /// Audio through an HDMI or `DisplayPort` display.
+    Display,
+    /// A USB, Thunderbolt, or `FireWire` DAC or interface.
+    Usb,
+    /// A network target such as `AirPlay`.
+    Network,
+    /// A virtual, loopback, or aggregate device.
+    Virtual,
+    /// The backend could not tell.
+    #[default]
+    Other,
+}
+
+/// A local output device a backend can play to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputDevice {
+    /// Stable identifier used to select and persist the device.
+    pub id: String,
+    /// Human-readable name; several devices may share one.
+    pub name: String,
+    /// Hardware kind.
+    pub kind: OutputKind,
+    /// Whether this is the OS default device right now.
+    pub is_default: bool,
+}
+
 /// Playback lifecycle event emitted by an [`AudioBackend`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AudioEvent {
@@ -147,6 +182,20 @@ pub trait AudioBackend: Send + Sync {
     ///
     /// Returns [`CoreError::Audio`] on backend failure.
     fn stop(&self) -> Result<(), CoreError>;
+
+    /// Lists the output devices this backend can play to.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Audio`] when the devices cannot be enumerated.
+    fn output_devices(&self) -> Result<Vec<OutputDevice>, CoreError>;
+
+    /// Moves playback to the device with this id, or to the OS default for `None`, keeping the position.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Audio`] on backend failure.
+    fn set_output_device(&self, device: Option<String>) -> Result<(), CoreError>;
 }
 
 /// No-op [`AudioBackend`] for `--remote` mode and headless tests.
@@ -189,6 +238,14 @@ impl AudioBackend for NoopAudioBackend {
     }
 
     fn stop(&self) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    fn output_devices(&self) -> Result<Vec<OutputDevice>, CoreError> {
+        Ok(Vec::new())
+    }
+
+    fn set_output_device(&self, _device: Option<String>) -> Result<(), CoreError> {
         Ok(())
     }
 }

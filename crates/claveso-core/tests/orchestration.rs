@@ -15,7 +15,8 @@ use claveso_core::theme::ThemeVariant;
 use claveso_core::{
     AudioBackend, AudioEvent, AudioQuality, AuthState, ClientFlavor, Command, ConnectStatus, Core,
     CoreConfig, CoreError, Event, InMemorySecretStore, MAX_PREAMP_DB, MediaCommand, MediaControls,
-    PlatformAdapters, ProfileId, ReplayGainMode, SecretKey, SecretStore, SecretString,
+    OutputDevice, OutputKind, PlatformAdapters, ProfileId, ReplayGainMode, SecretKey, SecretStore,
+    SecretString,
 };
 use uuid::Uuid;
 
@@ -1149,6 +1150,30 @@ fn settings_file_roundtrips_preferences_across_restarts() -> Result<(), CoreErro
 }
 
 #[test]
+fn playback_steps_from_the_settings_file_reach_the_snapshot() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-steps-{}", Uuid::new_v4()));
+    let settings_path = root.join("config.toml");
+    fs::create_dir_all(&root).map_err(|err| CoreError::Storage(err.to_string()))?;
+    fs::write(
+        &settings_path,
+        "[playback]\nseek_step_secs = 30\nvolume_step = 10\n",
+    )
+    .map_err(|err| CoreError::Storage(err.to_string()))?;
+
+    let config = CoreConfig::builder(ClientFlavor::Tui, root.join("data"), root.join("cache"))
+        .settings_file(&settings_path)
+        .build()?;
+    let core = Core::start_in_memory(config, PlatformAdapters::default())?;
+    let ui = core.snapshot().ui;
+    assert_eq!(ui.seek_step_ms, 30_000);
+    assert_eq!(ui.volume_step, 10);
+
+    core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn unavailable_transcode_profile_is_reset_after_sign_in() -> Result<(), CoreError> {
     let root = std::env::temp_dir().join(format!("claveso-core-quality-{}", Uuid::new_v4()));
     let settings_path = root.join("config.toml");
@@ -1201,6 +1226,78 @@ fn relative_preamp_and_theme_commands_compound() -> Result<(), CoreError> {
     assert!(wait_until(Duration::from_secs(3), || {
         h.core.snapshot().ui.theme == ThemeVariant::Light
     }));
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn output_device_choice_reaches_the_backend_snapshot_and_settings_file() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-device-{}", Uuid::new_v4()));
+    let settings_path = root.join("config.toml");
+    let h = start_signed_in_core_with(&root, Some(settings_path.clone()))?;
+    let devices = vec![
+        OutputDevice {
+            id: "builtin".to_owned(),
+            name: "Speakers".to_owned(),
+            kind: OutputKind::Speakers,
+            is_default: true,
+        },
+        OutputDevice {
+            id: "usb-1".to_owned(),
+            name: "USB DAC".to_owned(),
+            kind: OutputKind::Usb,
+            is_default: false,
+        },
+    ];
+    h.audio.set_output_devices(devices.clone());
+
+    let _ = h.core.dispatch(Command::RefreshOutputDevices);
+    assert!(wait_until(Duration::from_secs(3), || {
+        *h.core.snapshot().playback.output_devices == devices
+    }));
+
+    let _ = h.core.dispatch(Command::SetOutputDevice {
+        device: Some("usb-1".to_owned()),
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.core.snapshot().playback.output_device.as_deref() == Some("usb-1")
+    }));
+    assert_eq!(
+        h.audio.selected_devices(),
+        vec![None, Some("usb-1".to_owned())]
+    );
+    let body =
+        fs::read_to_string(&settings_path).map_err(|err| CoreError::Storage(err.to_string()))?;
+    assert!(body.contains("output_device = \"usb-1\""), "{body}");
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn cache_limit_and_clear_update_the_snapshot_and_settings_file() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-cache-{}", Uuid::new_v4()));
+    let settings_path = root.join("config.toml");
+    let h = start_signed_in_core_with(&root, Some(settings_path.clone()))?;
+    assert_eq!(h.core.snapshot().cache.max_bytes, 200 * 1024 * 1024);
+
+    let _ = h.core.dispatch(Command::SetCacheLimit { max_size_mb: 50 });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.core.snapshot().cache.max_bytes == 50 * 1024 * 1024
+    }));
+    let body =
+        fs::read_to_string(&settings_path).map_err(|err| CoreError::Storage(err.to_string()))?;
+    assert!(body.contains("max_size_mb = 50"), "{body}");
+
+    let _ = h.core.dispatch(Command::SetCacheLimit { max_size_mb: 0 });
+    let _ = h.core.dispatch(Command::ClearCache);
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.core.snapshot().cache.used_bytes == 0
+    }));
+    assert_eq!(h.core.snapshot().cache.max_bytes, 50 * 1024 * 1024);
 
     h.core.shutdown();
     let _ = fs::remove_dir_all(&root);

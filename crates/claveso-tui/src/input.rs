@@ -43,10 +43,10 @@ impl KeyAction {
             Self::TogglePlay => "Play / Pause",
             Self::Previous => "Previous track",
             Self::Next => "Next track",
-            Self::SeekBack => "Seek back 10 s",
-            Self::SeekForward => "Seek forward 10 s",
-            Self::VolumeDown => "Volume -5%",
-            Self::VolumeUp => "Volume +5%",
+            Self::SeekBack => "Seek back",
+            Self::SeekForward => "Seek forward",
+            Self::VolumeDown => "Volume down",
+            Self::VolumeUp => "Volume up",
             Self::Shuffle => "Toggle shuffle",
             Self::Repeat => "Cycle repeat (Off → All → One)",
             Self::Popover(Popover::Lyrics) => "Lyrics",
@@ -156,10 +156,22 @@ pub(crate) fn run_global(state: &mut AppState, action: KeyAction) -> bool {
         KeyAction::TogglePlay => state.dispatch(Command::TogglePlayPause),
         KeyAction::Previous => state.dispatch(Command::Previous),
         KeyAction::Next => state.dispatch(Command::Next),
-        KeyAction::SeekBack => state.dispatch(Command::SeekBy { delta_ms: -10_000 }),
-        KeyAction::SeekForward => state.dispatch(Command::SeekBy { delta_ms: 10_000 }),
-        KeyAction::VolumeDown => state.dispatch(Command::AdjustVolume { delta: -5 }),
-        KeyAction::VolumeUp => state.dispatch(Command::AdjustVolume { delta: 5 }),
+        KeyAction::SeekBack => {
+            let delta_ms = -state.snapshot.ui.seek_step_ms;
+            state.dispatch(Command::SeekBy { delta_ms });
+        }
+        KeyAction::SeekForward => {
+            let delta_ms = state.snapshot.ui.seek_step_ms;
+            state.dispatch(Command::SeekBy { delta_ms });
+        }
+        KeyAction::VolumeDown => {
+            let delta = -state.snapshot.ui.volume_step;
+            state.dispatch(Command::AdjustVolume { delta });
+        }
+        KeyAction::VolumeUp => {
+            let delta = state.snapshot.ui.volume_step;
+            state.dispatch(Command::AdjustVolume { delta });
+        }
         KeyAction::Shuffle => state.dispatch(Command::ToggleShuffle),
         KeyAction::Repeat => state.dispatch(Command::CycleRepeat),
         KeyAction::Popover(target) => state.toggle_popover(target),

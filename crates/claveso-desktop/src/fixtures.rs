@@ -9,17 +9,26 @@ use claveso_core::testing::{
     temp_root, track,
 };
 use claveso_core::{
-    ClientFlavor, Core, CoreConfig, CoreError, CoreHandle, InMemorySecretStore, PlatformAdapters,
+    AudioBackend, ClientFlavor, Core, CoreConfig, CoreError, CoreHandle, InMemorySecretStore,
+    NoopAudioBackend, PlatformAdapters,
 };
 
 pub(crate) fn start_fake_core(
     server: &Arc<FakeServer>,
+) -> Result<(CoreHandle, PathBuf), CoreError> {
+    start_fake_core_with_audio(server, Arc::new(NoopAudioBackend))
+}
+
+pub(crate) fn start_fake_core_with_audio(
+    server: &Arc<FakeServer>,
+    audio: Arc<dyn AudioBackend>,
 ) -> Result<(CoreHandle, PathBuf), CoreError> {
     let root = temp_root("desktop-fake");
     let config = CoreConfig::builder(ClientFlavor::Desktop, root.join("data"), root.join("cache"))
         .player_mode(true)
         .build()?;
     let adapters = PlatformAdapters::builder()
+        .audio(audio)
         .secrets(Arc::new(InMemorySecretStore::default()))
         .gateway_factory(server.factory())
         .build();

@@ -514,3 +514,46 @@ fn library_lists_follow_the_server_total_across_pages() -> Result<(), CoreError>
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
+
+#[test]
+fn devices_popover_lists_local_outputs_except_in_remote_mode_and_settings_lists_cache()
+-> Result<(), CoreError> {
+    for remote_mode in [false, true] {
+        let app = TestApp::new(120, 36);
+        let server = FakeServer::new(fixtures());
+        let (wakeup, pending) = app::build_wakeup(app.proxy());
+        let (core, root) = start_fake_core(&server, remote_mode, wakeup)?;
+        let tui = crate::app::mount(&app, core.clone(), pending, remote_mode, ThemeVariant::Dark);
+        sign_in(&app);
+        app.press("escape");
+        app.press("6");
+        wait_frame(&app, Duration::from_secs(3), |s| {
+            s.contains("Quality: Original")
+        });
+
+        let labels: Vec<String> = crate::screens::settings::view(&tui.state.borrow())
+            .rows
+            .into_iter()
+            .map(|row| row.label)
+            .collect();
+        let has = |text: &str| labels.iter().any(|label| label.contains(text));
+        assert!(has("Cache: 0.0 MB of 200.0 MB"), "{labels:?}");
+        assert!(has("● Cache limit: 200 MB"), "{labels:?}");
+        assert!(!has("Output"), "{labels:?}");
+
+        app.press("shift+d");
+        let frame = wait_frame(&app, Duration::from_secs(3), |s| {
+            s.contains("Nothing playing")
+        });
+        assert!(frame.contains("Other devices"), "{frame}");
+        assert!(frame.contains("Audio settings"), "{frame}");
+        assert_eq!(
+            frame.contains("This computer") && frame.contains("System default"),
+            !remote_mode,
+            "remote_mode={remote_mode}:\n{frame}"
+        );
+        core.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    Ok(())
+}

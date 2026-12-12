@@ -1183,3 +1183,139 @@ fn oversized_wav_seeks_forward_and_reloads_on_backward_seek() -> Result<(), Core
     engine.stop()?;
     Ok(())
 }
+
+#[test]
+fn output_buffer_length_sets_the_ring_capacity() {
+    let config = crate::output::OutputConfig {
+        sample_rate: 48_000,
+        channels: 2,
+    };
+    assert_eq!(config.ring_capacity(500), 48_000);
+    assert_eq!(config.ring_capacity(100), 9_600);
+    assert_eq!(config.ring_capacity(1), 4_096);
+}
+
+#[test]
+fn audio_options_default_to_the_settings_defaults() {
+    let settings = claveso_core::UserSettings::default();
+    assert_eq!(
+        crate::AudioOptions::from_settings(&settings),
+        crate::AudioOptions::default()
+    );
+}
+
+#[test]
+fn switching_the_output_device_reopens_output_and_reloads_the_heard_track() -> Result<(), CoreError>
+{
+    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
+    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
+    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    engine.set_event_sink(Arc::new(move |ev| {
+        if let Ok(mut guard) = sink_events.lock() {
+            guard.push(ev);
+        }
+    }));
+
+    let wav = build_wav_pcm16(48_000, 2, &vec![8_000; 48_000 * 2]);
+    engine.load(make_source(30, "audio/wav", &wav, true, 0))?;
+    assert!(pump_until(
+        &factory,
+        &events,
+        Duration::from_secs(3),
+        |ev| ev
+            .iter()
+            .any(|e| matches!(e, AudioEvent::Position { position_ms, .. } if *position_ms > 0))
+    ));
+
+    engine.set_output_device(Some("USB DAC".to_owned()))?;
+    let reloaded = |ev: &[AudioEvent]| {
+        ev.iter().find_map(|e| match e {
+            AudioEvent::ReloadRequired {
+                track_id,
+                position_ms,
+            } if *track_id == Id::from(30) => Some(*position_ms),
+            _ => None,
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut position = None;
+    while Instant::now() < deadline && position.is_none() {
+        thread::sleep(Duration::from_millis(5));
+        position = events.lock().ok().and_then(|g| reloaded(&g));
+    }
+    assert!(
+        position.is_some_and(|ms| ms > 0),
+        "no reload at the heard position"
+    );
+
+    engine.load(make_source(30, "audio/wav", &wav, true, 0))?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let reopened = || {
+        factory.sessions.lock().is_ok_and(|g| {
+            g.len() == 2
+                && g.last()
+                    .is_some_and(|s| s.device.as_deref() == Some("USB DAC"))
+        })
+    };
+    while Instant::now() < deadline && !reopened() {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(reopened(), "the next load must open the chosen device");
+    engine.stop()?;
+    Ok(())
+}
+
+#[test]
+fn output_kind_prefers_headphones_then_the_connection() {
+    use claveso_core::OutputKind;
+    use cpal::{DeviceType, InterfaceType};
+
+    use crate::output::output_kind;
+
+    let cases = [
+        (
+            DeviceType::Headphones,
+            InterfaceType::Bluetooth,
+            OutputKind::Headphones,
+        ),
+        (
+            DeviceType::Unknown,
+            InterfaceType::Bluetooth,
+            OutputKind::Bluetooth,
+        ),
+        (
+            DeviceType::Speaker,
+            InterfaceType::Hdmi,
+            OutputKind::Display,
+        ),
+        (DeviceType::Unknown, InterfaceType::Usb, OutputKind::Usb),
+        (
+            DeviceType::Unknown,
+            InterfaceType::Network,
+            OutputKind::Network,
+        ),
+        (
+            DeviceType::Unknown,
+            InterfaceType::Aggregate,
+            OutputKind::Virtual,
+        ),
+        (
+            DeviceType::Speaker,
+            InterfaceType::BuiltIn,
+            OutputKind::Speakers,
+        ),
+        (
+            DeviceType::Unknown,
+            InterfaceType::Unknown,
+            OutputKind::Other,
+        ),
+    ];
+    for (device, interface, kind) in cases {
+        assert_eq!(
+            output_kind(device, interface),
+            kind,
+            "{device:?} over {interface:?}"
+        );
+    }
+}

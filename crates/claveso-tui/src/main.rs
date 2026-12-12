@@ -14,7 +14,7 @@ mod theme;
 
 use std::sync::Arc;
 
-use claveso_audio::AudioEngine;
+use claveso_audio::{AudioEngine, AudioOptions};
 use claveso_core::{AudioBackend, ClientFlavor, Command, Core, NoopAudioBackend, UserSettings};
 use opentui::prelude::*;
 use tracing::info;
@@ -51,6 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Err(err) = claveso_platform::init_file_logging(ClientFlavor::Tui) {
         eprintln!("claveso-tui: file logging disabled: {err}");
     }
+    let setup = claveso_platform::desktop_setup(ClientFlavor::Tui)?;
     let dark = Palette::new(ThemeVariant::Dark).to_opentui_theme();
     let light = Palette::new(ThemeVariant::Light).to_opentui_theme();
     let options = match args.theme {
@@ -60,24 +61,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     .with_title("Claveso");
     let app = App::new(options)?;
     let theme = args.theme.unwrap_or_else(|| {
-        UserSettings::load(&claveso_platform::config_path())
-            .ok()
-            .flatten()
-            .map_or_else(
-                || {
-                    app.theme_mode()
-                        .map_or(ThemeVariant::Dark, variant_from_mode)
-                },
-                |settings| settings.theme(),
-            )
+        setup.settings.as_ref().map_or_else(
+            || {
+                app.theme_mode()
+                    .map_or(ThemeVariant::Dark, variant_from_mode)
+            },
+            UserSettings::theme,
+        )
     });
 
-    let setup = claveso_platform::desktop_setup(ClientFlavor::Tui);
     let config = setup.config.player_mode(!args.remote_mode).build()?;
     let audio: Arc<dyn AudioBackend> = if args.remote_mode {
         Arc::new(NoopAudioBackend)
     } else {
-        Arc::new(AudioEngine::new())
+        let options = setup
+            .settings
+            .as_ref()
+            .map_or_else(AudioOptions::default, AudioOptions::from_settings);
+        Arc::new(AudioEngine::with_options(options))
     };
     let (wakeup, pending) = app::build_wakeup(app.proxy());
     let adapters = setup.adapters.audio(audio).on_wake(wakeup).build();

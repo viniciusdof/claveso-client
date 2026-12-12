@@ -30,6 +30,7 @@ pub(crate) enum EngineCommand {
     Pause,
     Resume,
     Seek(Id, u64),
+    SetOutputDevice(Option<String>),
     Stop,
     Shutdown,
 }
@@ -63,6 +64,7 @@ pub(crate) struct EngineController {
 }
 
 impl EngineController {
+    #[cfg(test)]
     pub(crate) fn spawn(output_factory: Arc<dyn OutputFactory>) -> Self {
         Self::spawn_with_config(output_factory, StreamConfig::default())
     }
@@ -214,6 +216,7 @@ struct AudioWorker {
     gain: Arc<GainAtomics>,
     cancels: Arc<Mutex<CancelRegistry>>,
     command_gen: Arc<AtomicU64>,
+    output_device: Option<String>,
     output: Option<ActiveOutput>,
     active: Option<ActiveTrack>,
     prefetched: Option<PrefetchedSource>,
@@ -244,6 +247,7 @@ impl AudioWorker {
             gain,
             cancels,
             command_gen,
+            output_device: None,
             output: None,
             active: None,
             prefetched: None,
@@ -316,6 +320,7 @@ impl AudioWorker {
             EngineCommand::Pause => self.handle_pause(true),
             EngineCommand::Resume => self.handle_pause(false),
             EngineCommand::Seek(track_id, position_ms) => self.handle_seek(track_id, position_ms),
+            EngineCommand::SetOutputDevice(device) => self.handle_set_output_device(device),
             EngineCommand::Stop => self.handle_stop(),
             EngineCommand::Shutdown => {
                 self.handle_stop();
@@ -540,6 +545,33 @@ impl AudioWorker {
         }
     }
 
+    fn handle_set_output_device(&mut self, device: Option<String>) {
+        if self.output_device == device {
+            return;
+        }
+        self.output_device = device;
+        let Some(output) = &self.output else {
+            return;
+        };
+        let consumed = output.shared.consumed_samples();
+        let config = output.config;
+        let heard = self.segments.front().map(|seg| {
+            let elapsed = consumed.saturating_sub(seg.start_sample);
+            (
+                seg.track_id,
+                seg.start_ms.saturating_add(config.samples_to_ms(elapsed)),
+            )
+        });
+        self.handle_stop();
+        if let Some((track_id, position_ms)) = heard {
+            debug!(%track_id, position_ms, "reloading on the new output device");
+            self.emit(AudioEvent::ReloadRequired {
+                track_id,
+                position_ms,
+            });
+        }
+    }
+
     fn handle_stop(&mut self) {
         self.clear_streams();
         self.output = None;
@@ -573,9 +605,11 @@ impl AudioWorker {
         if self.output.is_some() {
             return Ok(());
         }
-        let opened = self
-            .output_factory
-            .open(preferred, Arc::clone(&self.gain))?;
+        let opened = self.output_factory.open(
+            self.output_device.as_deref(),
+            preferred,
+            Arc::clone(&self.gain),
+        )?;
         self.output = Some(opened);
         Ok(())
     }
