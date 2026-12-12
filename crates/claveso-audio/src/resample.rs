@@ -99,17 +99,6 @@ impl AudioConverter {
     }
 }
 
-#[must_use]
-#[inline]
-pub(crate) fn apply_gain_and_clamp(sample: f32, gain: f32) -> f32 {
-    let scaled = sample * gain;
-    if scaled.is_finite() {
-        scaled.clamp(-1.0, 1.0)
-    } else {
-        0.0
-    }
-}
-
 fn mix_frame(input: &[f32], out_channels: usize, dst: &mut [f32]) {
     let in_channels = input.len();
     if in_channels == out_channels {
@@ -221,13 +210,5 @@ mod tests {
         assert_eq!(stereo.len(), 2);
         assert!((stereo[0] - 1.0).abs() < 1e-4);
         assert!(stereo[1] < 0.9 && stereo[1] > 0.5);
-    }
-
-    #[test]
-    fn apply_gain_clamps_peaks_and_sanitizes_nan() {
-        assert!((apply_gain_and_clamp(0.5, 0.5) - 0.25).abs() < f32::EPSILON);
-        assert!((apply_gain_and_clamp(0.9, 2.0) - 1.0).abs() < f32::EPSILON);
-        assert!((apply_gain_and_clamp(-0.9, 2.0) + 1.0).abs() < f32::EPSILON);
-        assert!((apply_gain_and_clamp(f32::NAN, 1.0)).abs() < f32::EPSILON);
     }
 }

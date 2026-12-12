@@ -1,41 +1,14 @@
-//! Pure listening-history tracker, listen-rule evaluation, and retry backoff.
+//! Pure listening-history tracker and retry backoff.
 
-use claveso_sdk::protocol::{HistoryKind, Id, ListenRule, NewHistoryEntry};
+use claveso_sdk::protocol::{HistoryKind, Id, NewHistoryEntry};
 use uuid::Uuid;
-
-/// Default server listen rule: track >= 30 s and listened >= min(50%, 4 min).
-pub const DEFAULT_LISTEN_RULE: ListenRule = ListenRule {
-    min_track_ms: 30_000,
-    percent: 50,
-    max_ms: 240_000,
-};
 
 const BASE_BACKOFF_MS: u64 = 5_000;
 const MAX_BACKOFF_MS: u64 = 30 * 60 * 1_000;
 
-/// Evaluates whether a recorded play counts as a listen under `rule`.
-#[must_use]
-pub fn is_listen(entry: &NewHistoryEntry, track_duration_ms: u64, rule: ListenRule) -> bool {
-    if entry.kind != HistoryKind::Play {
-        return false;
-    }
-    if track_duration_ms < u64::from(rule.min_track_ms) {
-        return false;
-    }
-    let share_ms = track_duration_ms
-        .saturating_mul(u64::from(rule.percent))
-        .div_ceil(100);
-    let required_ms = if rule.max_ms > 0 {
-        share_ms.min(u64::from(rule.max_ms))
-    } else {
-        share_ms
-    };
-    entry.listened_ms >= required_ms
-}
-
 /// Computes jittered exponential backoff in milliseconds for history outbox retries.
 #[must_use]
-pub fn retry_backoff_ms(attempts: u32, jitter_seed: u64) -> i64 {
+pub(crate) fn retry_backoff_ms(attempts: u32, jitter_seed: u64) -> i64 {
     let shift = attempts.min(10);
     let base = BASE_BACKOFF_MS
         .saturating_mul(1_u64 << shift)
@@ -55,13 +28,13 @@ struct ActiveListen {
 
 /// Pure state machine accumulating actual listened time for the active track.
 #[derive(Debug, Default)]
-pub struct ListenTracker {
+pub(crate) struct ListenTracker {
     active: Option<ActiveListen>,
 }
 
 impl ListenTracker {
     /// Starts tracking a newly loaded track, emitting a `Skip` entry for any prior track.
-    pub fn start_track(
+    pub(crate) fn start_track(
         &mut self,
         track_id: Id,
         now_ms: i64,
@@ -78,7 +51,7 @@ impl ListenTracker {
     }
 
     /// Marks the active track as playing at `now_ms`.
-    pub fn mark_playing(&mut self, now_ms: i64) {
+    pub(crate) fn mark_playing(&mut self, now_ms: i64) {
         if let Some(active) = &mut self.active
             && active.playing_since_ms.is_none()
         {
@@ -87,7 +60,7 @@ impl ListenTracker {
     }
 
     /// Marks the active track as paused or buffering at `now_ms`.
-    pub fn mark_paused(&mut self, now_ms: i64) {
+    pub(crate) fn mark_paused(&mut self, now_ms: i64) {
         if let Some(active) = &mut self.active
             && let Some(since) = active.playing_since_ms.take()
         {
@@ -97,7 +70,7 @@ impl ListenTracker {
     }
 
     /// Finishes the current track as a completed play or skip, returning an entry if heard.
-    pub fn finish(&mut self, kind: HistoryKind, now_ms: i64) -> Option<NewHistoryEntry> {
+    pub(crate) fn finish(&mut self, kind: HistoryKind, now_ms: i64) -> Option<NewHistoryEntry> {
         self.mark_paused(now_ms);
         let active = self.active.take()?;
         if active.accumulated_ms == 0 {
@@ -116,32 +89,6 @@ impl ListenTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn listen_rule_matches_server_thresholds() {
-        let play = NewHistoryEntry {
-            client_id: "id-1".to_owned(),
-            track_id: Id::from(1),
-            kind: HistoryKind::Play,
-            started_at: 1_000,
-            listened_ms: 100_000,
-        };
-        assert!(is_listen(&play, 200_000, DEFAULT_LISTEN_RULE));
-        assert!(!is_listen(&play, 201_000, DEFAULT_LISTEN_RULE));
-        assert!(!is_listen(&play, 29_000, DEFAULT_LISTEN_RULE));
-
-        let long_play = NewHistoryEntry {
-            listened_ms: 240_000,
-            ..play.clone()
-        };
-        assert!(is_listen(&long_play, 900_000, DEFAULT_LISTEN_RULE));
-
-        let skip = NewHistoryEntry {
-            kind: HistoryKind::Skip,
-            ..play
-        };
-        assert!(!is_listen(&skip, 200_000, DEFAULT_LISTEN_RULE));
-    }
 
     #[test]
     fn tracker_accumulates_only_playing_intervals() {

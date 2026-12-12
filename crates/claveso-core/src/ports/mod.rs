@@ -24,28 +24,28 @@ pub type WakeupCallback = Arc<dyn Fn() + Send + Sync>;
 /// Platform adapters injected into [`crate::Core::start`].
 pub struct PlatformAdapters {
     /// Audio playback implementation.
-    pub audio: Arc<dyn AudioBackend>,
+    pub(crate) audio: Arc<dyn AudioBackend>,
     /// Per-client credential store.
-    pub secrets: Arc<dyn SecretStore>,
+    pub(crate) secrets: Arc<dyn SecretStore>,
     /// OS media controls bridge.
-    pub media_controls: Arc<dyn MediaControls>,
-    /// Factory creating [`ServerGateway`] connections per server profile.
-    pub gateway_factory: Arc<dyn GatewayFactory>,
+    pub(crate) media_controls: Arc<dyn MediaControls>,
+    /// Factory creating server gateway connections per server profile.
+    pub(crate) gateway_factory: Arc<dyn GatewayFactory>,
     /// Optional UI wakeup hook invoked on state/event updates.
-    pub on_wake: Option<WakeupCallback>,
+    pub(crate) on_wake: Option<WakeupCallback>,
 }
 
 impl PlatformAdapters {
-    /// Starts building [`PlatformAdapters`] with no-op / in-memory defaults.
+    /// Starts building [`PlatformAdapters`] around `secrets`, with no-op audio and media controls.
     #[must_use]
-    pub fn builder() -> PlatformAdaptersBuilder {
-        PlatformAdaptersBuilder::default()
-    }
-}
-
-impl Default for PlatformAdapters {
-    fn default() -> Self {
-        Self::builder().build()
+    pub fn builder(secrets: Arc<dyn SecretStore>) -> PlatformAdaptersBuilder {
+        PlatformAdaptersBuilder {
+            audio: Arc::new(NoopAudioBackend),
+            secrets,
+            media_controls: Arc::new(NoopMediaControls),
+            gateway_factory: Arc::new(crate::gateway::SdkGatewayFactory),
+            on_wake: None,
+        }
     }
 }
 
@@ -66,30 +66,11 @@ pub struct PlatformAdaptersBuilder {
     on_wake: Option<WakeupCallback>,
 }
 
-impl Default for PlatformAdaptersBuilder {
-    fn default() -> Self {
-        Self {
-            audio: Arc::new(NoopAudioBackend),
-            secrets: Arc::new(InMemorySecretStore::default()),
-            media_controls: Arc::new(NoopMediaControls),
-            gateway_factory: Arc::new(crate::gateway::SdkGatewayFactory),
-            on_wake: None,
-        }
-    }
-}
-
 impl PlatformAdaptersBuilder {
     /// Sets the [`AudioBackend`] implementation.
     #[must_use]
     pub fn audio(mut self, audio: Arc<dyn AudioBackend>) -> Self {
         self.audio = audio;
-        self
-    }
-
-    /// Sets the [`SecretStore`] implementation.
-    #[must_use]
-    pub fn secrets(mut self, secrets: Arc<dyn SecretStore>) -> Self {
-        self.secrets = secrets;
         self
     }
 

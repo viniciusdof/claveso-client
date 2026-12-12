@@ -118,11 +118,6 @@ pub enum Event {
         lyrics: Option<Lyrics>,
     },
 
-    /// Non-error informational notice for the UI.
-    Notice {
-        /// Human-readable message.
-        message: String,
-    },
     /// Error from a dispatched command or background task.
     Error {
         /// Correlated request id when caused by a specific command.

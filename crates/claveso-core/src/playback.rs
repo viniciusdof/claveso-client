@@ -1,38 +1,34 @@
-//! Pure playback orchestration, `ReplayGain` 2.0, and Connect reconciliation.
+//! Pure playback orchestration and Connect reconciliation.
 
 use claveso_sdk::ConnectState;
-use claveso_sdk::protocol::{
-    Id, Playback, Repeat, ReplayGain, ServerInfo, SessionCommand, SessionState,
-};
+use claveso_sdk::protocol::{Id, Playback, Repeat, ServerInfo, SessionCommand, SessionState};
 
-use crate::config::{AudioQuality, ReplayGainMode};
+use crate::config::AudioQuality;
 
 /// Drift threshold in milliseconds before sending a periodic `PlayerReport`.
-pub const REPORT_DRIFT_THRESHOLD_MS: u64 = 3_000;
+pub(crate) const REPORT_DRIFT_THRESHOLD_MS: u64 = 3_000;
 
 /// Seek tolerance in milliseconds before forcing a local seek during Connect reconciliation.
-pub const SEEK_RECONCILE_THRESHOLD_MS: u64 = 2_000;
-
-const MAX_LINEAR_GAIN: f64 = 16.0;
+pub(crate) const SEEK_RECONCILE_THRESHOLD_MS: u64 = 2_000;
 
 /// Active local playback state tracked by the orchestrator.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ActivePlayback {
+pub(crate) struct ActivePlayback {
     /// Current zero-based queue index.
-    pub queue_index: usize,
+    pub(crate) queue_index: usize,
     /// Currently loaded track identifier.
-    pub track_id: Id,
+    pub(crate) track_id: Id,
     /// Whether local output is currently paused.
-    pub paused: bool,
+    pub(crate) paused: bool,
     /// Last known playback position in milliseconds.
-    pub position_ms: u64,
+    pub(crate) position_ms: u64,
     /// Last applied volume percentage (`0..=100`).
-    pub volume: u8,
+    pub(crate) volume: u8,
 }
 
 /// Desired action on the local [`crate::AudioBackend`] derived from Connect state.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PlaybackAction {
+pub(crate) enum PlaybackAction {
     /// Local output already matches session state.
     None,
     /// Stop local output and release active playback.
@@ -61,12 +57,9 @@ pub enum PlaybackAction {
 
 /// Selected streaming strategy for opening a track from the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StreamPlan {
+pub(crate) enum StreamPlan {
     /// Stream the original file directly (supports HTTP `Range`).
-    Original {
-        /// Initial byte offset.
-        offset_bytes: u64,
-    },
+    Original,
     /// Stream a live server transcode starting at `start_ms`.
     Transcode {
         /// Validated profile identifier advertised by the server.
@@ -76,49 +69,9 @@ pub enum StreamPlan {
     },
 }
 
-/// Computes a peak-protected linear `ReplayGain` 2.0 multiplier.
-#[must_use]
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "clamped finite f64 gain fits cleanly in f32"
-)]
-pub fn compute_replay_gain_linear(
-    mode: ReplayGainMode,
-    preamp_db: f64,
-    rg: Option<ReplayGain>,
-) -> f32 {
-    if mode == ReplayGainMode::Off {
-        return 1.0;
-    }
-    let Some(rg) = rg else {
-        return 1.0;
-    };
-    let (gain_db, peak) = match mode {
-        ReplayGainMode::Off => return 1.0,
-        ReplayGainMode::Track => (rg.track_gain_db, rg.track_peak),
-        ReplayGainMode::Album => (
-            rg.album_gain_db.unwrap_or(rg.track_gain_db),
-            rg.album_peak.unwrap_or(rg.track_peak),
-        ),
-    };
-    let effective_db = if preamp_db.is_finite() {
-        gain_db + preamp_db
-    } else {
-        gain_db
-    };
-    if !effective_db.is_finite() {
-        return 1.0;
-    }
-    let mut linear = 10_f64.powf(effective_db / 20.0);
-    if peak.is_finite() && peak > 0.0 {
-        linear = linear.min(1.0 / peak);
-    }
-    linear.clamp(0.0, MAX_LINEAR_GAIN) as f32
-}
-
 /// Resolves the streaming plan against server-advertised transcode profiles.
 #[must_use]
-pub fn resolve_stream_plan(
+pub(crate) fn resolve_stream_plan(
     quality: &AudioQuality,
     server_info: &ServerInfo,
     start_ms: u64,
@@ -135,7 +88,7 @@ pub fn resolve_stream_plan(
             start_ms,
         };
     }
-    StreamPlan::Original { offset_bytes: 0 }
+    StreamPlan::Original
 }
 
 /// Returns whether `quality` can be streamed from the advertised server capabilities.
@@ -155,7 +108,7 @@ pub(crate) fn quality_offered(quality: &AudioQuality, server_info: Option<&Serve
 
 /// Reconciles local playback state with the authoritative Connect `session`.
 #[must_use]
-pub fn reconcile_connect(
+pub(crate) fn reconcile_connect(
     current: Option<&ActivePlayback>,
     connect: &ConnectState,
     player_mode: bool,
@@ -234,7 +187,7 @@ pub fn reconcile_connect(
 
 /// Computes the next `(queue_index, track_id)` to prefetch for gapless playback.
 #[must_use]
-pub fn next_prefetch_track(session: &SessionState) -> Option<(usize, Id)> {
+pub(crate) fn next_prefetch_track(session: &SessionState) -> Option<(usize, Id)> {
     let current_index = session.playback.index()?;
     if session.queue.is_empty() {
         return None;
@@ -273,7 +226,11 @@ pub fn next_prefetch_track(session: &SessionState) -> Option<(usize, Id)> {
 
 /// Returns whether position drift warrants a `SessionCommand::PlayerReport`.
 #[must_use]
-pub const fn should_report_drift(reported_ms: u64, actual_ms: u64, threshold_ms: u64) -> bool {
+pub(crate) const fn should_report_drift(
+    reported_ms: u64,
+    actual_ms: u64,
+    threshold_ms: u64,
+) -> bool {
     reported_ms.abs_diff(actual_ms) >= threshold_ms
 }
 
@@ -338,29 +295,6 @@ mod tests {
     }
 
     #[test]
-    fn replay_gain_applies_peak_limiting_and_album_fallback() {
-        let loud = ReplayGain {
-            track_gain_db: 6.0,
-            track_peak: 0.8,
-            album_gain_db: None,
-            album_peak: None,
-        };
-        let gain = compute_replay_gain_linear(ReplayGainMode::Track, 0.0, Some(loud));
-        assert!(
-            (gain - 1.25).abs() < 1e-4,
-            "positive gain must not clip peak"
-        );
-
-        let album_fallback = compute_replay_gain_linear(ReplayGainMode::Album, 0.0, Some(loud));
-        assert!((album_fallback - 1.25).abs() < 1e-4);
-
-        assert!(
-            (compute_replay_gain_linear(ReplayGainMode::Off, 6.0, Some(loud)) - 1.0).abs()
-                < f32::EPSILON
-        );
-    }
-
-    #[test]
     fn stream_plan_validates_advertised_transcode_profiles() {
         let info = sample_server_info(true);
         assert_eq!(
@@ -384,7 +318,7 @@ mod tests {
                 &info,
                 4_000,
             ),
-            StreamPlan::Original { offset_bytes: 0 }
+            StreamPlan::Original
         );
         assert_eq!(
             resolve_stream_plan(
@@ -394,7 +328,7 @@ mod tests {
                 &sample_server_info(false),
                 4_000,
             ),
-            StreamPlan::Original { offset_bytes: 0 }
+            StreamPlan::Original
         );
     }
 

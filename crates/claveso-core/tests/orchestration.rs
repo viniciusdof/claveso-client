@@ -112,9 +112,8 @@ fn start_signed_in_core_with(
         builder = builder.settings_file(path);
     }
     let config = builder.build()?;
-    let adapters = PlatformAdapters::builder()
+    let adapters = PlatformAdapters::builder(Arc::clone(&secrets) as Arc<dyn SecretStore>)
         .audio(Arc::clone(&audio) as Arc<dyn AudioBackend>)
-        .secrets(Arc::clone(&secrets) as Arc<dyn SecretStore>)
         .gateway_factory(server.factory())
         .build();
 
@@ -284,8 +283,7 @@ fn auto_restore_and_media_commands_work_across_restart() -> Result<(), CoreError
     let config = CoreConfig::builder(ClientFlavor::Tui, root.join("data"), root.join("cache"))
         .device_name("MacBook (TUI)")
         .build()?;
-    let adapters = PlatformAdapters::builder()
-        .secrets(secrets as Arc<dyn SecretStore>)
+    let adapters = PlatformAdapters::builder(secrets as Arc<dyn SecretStore>)
         .media_controls(Arc::clone(&media) as Arc<dyn MediaControls>)
         .gateway_factory(server.factory())
         .build();
@@ -906,9 +904,8 @@ fn signed_in_playlist_core() -> Result<PlaylistHarness, CoreError> {
     let server = FakeServer::new(playlist_fixtures());
     let config =
         CoreConfig::builder(ClientFlavor::Tui, root.join("data"), root.join("cache")).build()?;
-    let adapters = PlatformAdapters::builder()
+    let adapters = PlatformAdapters::builder(Arc::new(InMemorySecretStore::default()))
         .audio(Arc::new(FakeAudioBackend::default()))
-        .secrets(Arc::new(InMemorySecretStore::default()))
         .gateway_factory(server.factory())
         .build();
     let core = Core::start(config, adapters)?;
@@ -1102,7 +1099,10 @@ fn settings_file_roundtrips_preferences_across_restarts() -> Result<(), CoreErro
     let config = CoreConfig::builder(ClientFlavor::Tui, root.join("data"), root.join("cache"))
         .settings_file(&settings_path)
         .build()?;
-    let core = Core::start_in_memory(config, PlatformAdapters::default())?;
+    let core = Core::start_in_memory(
+        config,
+        PlatformAdapters::builder(Arc::new(InMemorySecretStore::default())).build(),
+    )?;
 
     let _ = core.dispatch(Command::SetAudioQuality {
         quality: AudioQuality::Transcode {
@@ -1132,7 +1132,10 @@ fn settings_file_roundtrips_preferences_across_restarts() -> Result<(), CoreErro
     let config = CoreConfig::builder(ClientFlavor::Tui, root.join("data"), root.join("cache"))
         .settings_file(&settings_path)
         .build()?;
-    let restarted = Core::start_in_memory(config, PlatformAdapters::default())?;
+    let restarted = Core::start_in_memory(
+        config,
+        PlatformAdapters::builder(Arc::new(InMemorySecretStore::default())).build(),
+    )?;
     let snapshot = restarted.snapshot();
     assert_eq!(
         snapshot.playback.audio_quality,
@@ -1163,7 +1166,10 @@ fn playback_steps_from_the_settings_file_reach_the_snapshot() -> Result<(), Core
     let config = CoreConfig::builder(ClientFlavor::Tui, root.join("data"), root.join("cache"))
         .settings_file(&settings_path)
         .build()?;
-    let core = Core::start_in_memory(config, PlatformAdapters::default())?;
+    let core = Core::start_in_memory(
+        config,
+        PlatformAdapters::builder(Arc::new(InMemorySecretStore::default())).build(),
+    )?;
     let ui = core.snapshot().ui;
     assert_eq!(ui.seek_step_ms, 30_000);
     assert_eq!(ui.volume_step, 10);

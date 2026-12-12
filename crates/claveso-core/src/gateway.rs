@@ -10,7 +10,7 @@ use claveso_sdk::protocol::{
     PlaylistDetail, SearchQuery, SearchResults, ServerInfo, SessionCommand, SignInResponse, Track,
 };
 use claveso_sdk::{Client, Connect, ConnectState, SdkError, TrackStream};
-use tokio::sync::{RwLock, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 use tracing::instrument;
 
 use crate::CoreError;
@@ -35,28 +35,13 @@ impl GatewayFactory for SdkGatewayFactory {
             builder = builder.with_token(token);
         }
         let client = builder.build().map_err(map_sdk_error)?;
-        Ok(Arc::new(SdkGateway::new(client)))
+        Ok(Arc::new(SdkGateway { client }))
     }
 }
 
-/// [`ServerGateway`] implementation backed by [`claveso_sdk::Client`].
 #[derive(Debug)]
-pub struct SdkGateway {
-    client: RwLock<Client>,
-}
-
-impl SdkGateway {
-    /// Wraps an initialized [`claveso_sdk::Client`].
-    #[must_use]
-    pub fn new(client: Client) -> Self {
-        Self {
-            client: RwLock::new(client),
-        }
-    }
-
-    async fn client(&self) -> Client {
-        self.client.read().await.clone()
-    }
+struct SdkGateway {
+    client: Client,
 }
 
 struct SdkConnect {
@@ -126,7 +111,7 @@ fn spawn_stream_reader(track_id: Id, start_ms: u64, mut stream: TrackStream) -> 
 impl ServerGateway for SdkGateway {
     #[instrument(skip(self))]
     async fn info(&self) -> Result<ServerInfo, CoreError> {
-        self.client().await.info().await.map_err(map_sdk_error)
+        self.client.info().await.map_err(map_sdk_error)
     }
 
     #[instrument(skip(self, password), fields(username, device_name))]
@@ -136,8 +121,8 @@ impl ServerGateway for SdkGateway {
         password: &str,
         device_name: &str,
     ) -> Result<SignInResponse, CoreError> {
-        let mut client = self.client.write().await;
-        client
+        self.client
+            .clone()
             .sign_in(username, password, device_name)
             .await
             .map_err(map_sdk_error)
@@ -145,71 +130,53 @@ impl ServerGateway for SdkGateway {
 
     #[instrument(skip(self))]
     async fn sign_out(&self) -> Result<(), CoreError> {
-        let mut client = self.client.write().await;
-        client.sign_out().await.map_err(map_sdk_error)
+        self.client.clone().sign_out().await.map_err(map_sdk_error)
     }
 
     #[instrument(skip(self))]
     async fn me(&self) -> Result<CurrentUser, CoreError> {
-        self.client().await.me().await.map_err(map_sdk_error)
+        self.client.me().await.map_err(map_sdk_error)
     }
 
     #[instrument(skip(self), fields(player))]
     async fn connect(&self, player: bool) -> Result<Box<dyn GatewayConnect>, CoreError> {
-        let connect = self
-            .client()
-            .await
-            .connect(player)
-            .await
-            .map_err(map_sdk_error)?;
+        let connect = self.client.connect(player).await.map_err(map_sdk_error)?;
         Ok(Box::new(SdkConnect { inner: connect }))
     }
 
     #[instrument(skip(self))]
     async fn artists(&self, query: &ArtistListQuery) -> Result<Page<Artist>, CoreError> {
-        self.client()
-            .await
-            .artists(query)
-            .await
-            .map_err(map_sdk_error)
+        self.client.artists(query).await.map_err(map_sdk_error)
     }
 
     #[instrument(skip(self), fields(artist_id = %id))]
     async fn artist(&self, id: Id) -> Result<ArtistDetail, CoreError> {
-        self.client().await.artist(id).await.map_err(map_sdk_error)
+        self.client.artist(id).await.map_err(map_sdk_error)
     }
 
     #[instrument(skip(self))]
     async fn albums(&self, query: &ListQuery) -> Result<Page<Album>, CoreError> {
-        self.client()
-            .await
-            .albums(query)
-            .await
-            .map_err(map_sdk_error)
+        self.client.albums(query).await.map_err(map_sdk_error)
     }
 
     #[instrument(skip(self), fields(album_id = %id))]
     async fn album(&self, id: Id) -> Result<AlbumDetail, CoreError> {
-        self.client().await.album(id).await.map_err(map_sdk_error)
+        self.client.album(id).await.map_err(map_sdk_error)
     }
 
     #[instrument(skip(self), fields(track_id = %id))]
     async fn track(&self, id: Id) -> Result<Track, CoreError> {
-        self.client().await.track(id).await.map_err(map_sdk_error)
+        self.client.track(id).await.map_err(map_sdk_error)
     }
 
     #[instrument(skip(self))]
     async fn search(&self, query: &SearchQuery) -> Result<SearchResults, CoreError> {
-        self.client()
-            .await
-            .search(query)
-            .await
-            .map_err(map_sdk_error)
+        self.client.search(query).await.map_err(map_sdk_error)
     }
 
     #[instrument(skip(self), fields(track_id = %id))]
     async fn lyrics(&self, id: Id) -> Result<Option<Lyrics>, CoreError> {
-        match self.client().await.lyrics(id).await {
+        match self.client.lyrics(id).await {
             Ok(lyrics) => Ok(Some(lyrics)),
             Err(SdkError::NotFound(_)) => Ok(None),
             Err(err) => Err(map_sdk_error(err)),
@@ -223,8 +190,7 @@ impl ServerGateway for SdkGateway {
         size: Option<u32>,
     ) -> Result<CoverPayload, CoreError> {
         let cover = self
-            .client()
-            .await
+            .client
             .album_cover(album_id, size)
             .await
             .map_err(map_sdk_error)?;
@@ -236,20 +202,12 @@ impl ServerGateway for SdkGateway {
 
     #[instrument(skip(self))]
     async fn playlists(&self, query: &PageQuery) -> Result<Page<Playlist>, CoreError> {
-        self.client()
-            .await
-            .playlists(query)
-            .await
-            .map_err(map_sdk_error)
+        self.client.playlists(query).await.map_err(map_sdk_error)
     }
 
     #[instrument(skip(self), fields(playlist_id = %id))]
     async fn playlist(&self, id: Id) -> Result<PlaylistDetail, CoreError> {
-        self.client()
-            .await
-            .playlist(id)
-            .await
-            .map_err(map_sdk_error)
+        self.client.playlist(id).await.map_err(map_sdk_error)
     }
 
     #[instrument(skip(self, tracks), fields(track_count = tracks.len()))]
@@ -258,8 +216,7 @@ impl ServerGateway for SdkGateway {
         name: &str,
         tracks: &[Id],
     ) -> Result<PlaylistDetail, CoreError> {
-        self.client()
-            .await
+        self.client
             .create_playlist(name, tracks)
             .await
             .map_err(map_sdk_error)
@@ -272,8 +229,7 @@ impl ServerGateway for SdkGateway {
         revision: i64,
         name: &str,
     ) -> Result<PlaylistDetail, CoreError> {
-        self.client()
-            .await
+        self.client
             .rename_playlist(id, revision, name)
             .await
             .map_err(map_sdk_error)
@@ -281,11 +237,7 @@ impl ServerGateway for SdkGateway {
 
     #[instrument(skip(self), fields(playlist_id = %id))]
     async fn delete_playlist(&self, id: Id) -> Result<(), CoreError> {
-        self.client()
-            .await
-            .delete_playlist(id)
-            .await
-            .map_err(map_sdk_error)
+        self.client.delete_playlist(id).await.map_err(map_sdk_error)
     }
 
     #[instrument(skip(self, tracks), fields(playlist_id = %id, track_count = tracks.len()))]
@@ -295,8 +247,7 @@ impl ServerGateway for SdkGateway {
         revision: i64,
         tracks: &[Id],
     ) -> Result<PlaylistDetail, CoreError> {
-        self.client()
-            .await
+        self.client
             .add_to_playlist(id, revision, tracks)
             .await
             .map_err(map_sdk_error)
@@ -309,8 +260,7 @@ impl ServerGateway for SdkGateway {
         revision: i64,
         position: usize,
     ) -> Result<PlaylistDetail, CoreError> {
-        self.client()
-            .await
+        self.client
             .remove_from_playlist(id, revision, position)
             .await
             .map_err(map_sdk_error)
@@ -324,8 +274,7 @@ impl ServerGateway for SdkGateway {
         from: usize,
         to: usize,
     ) -> Result<PlaylistDetail, CoreError> {
-        self.client()
-            .await
+        self.client
             .move_in_playlist(id, revision, from, to)
             .await
             .map_err(map_sdk_error)
@@ -336,8 +285,7 @@ impl ServerGateway for SdkGateway {
         &self,
         entries: &[NewHistoryEntry],
     ) -> Result<HistoryReceipt, CoreError> {
-        self.client()
-            .await
+        self.client
             .record_history(entries)
             .await
             .map_err(map_sdk_error)
@@ -345,18 +293,13 @@ impl ServerGateway for SdkGateway {
 
     #[instrument(skip(self))]
     async fn history(&self, query: &PageQuery) -> Result<Page<HistoryEntry>, CoreError> {
-        self.client()
-            .await
-            .history(query)
-            .await
-            .map_err(map_sdk_error)
+        self.client.history(query).await.map_err(map_sdk_error)
     }
 
     #[instrument(skip(self), fields(track_id = %track_id, offset))]
     async fn stream(&self, track_id: Id, offset: u64) -> Result<AudioSource, CoreError> {
         let stream = self
-            .client()
-            .await
+            .client
             .stream(track_id, offset)
             .await
             .map_err(map_sdk_error)?;
@@ -371,8 +314,7 @@ impl ServerGateway for SdkGateway {
         start_ms: u64,
     ) -> Result<AudioSource, CoreError> {
         let stream = self
-            .client()
-            .await
+            .client
             .transcode(track_id, profile, start_ms)
             .await
             .map_err(map_sdk_error)?;
@@ -380,9 +322,7 @@ impl ServerGateway for SdkGateway {
     }
 }
 
-/// Converts a [`claveso_sdk::SdkError`] into [`CoreError`].
-#[must_use]
-pub fn map_sdk_error(err: SdkError) -> CoreError {
+pub(crate) fn map_sdk_error(err: SdkError) -> CoreError {
     match err {
         SdkError::InvalidBaseUrl(msg) => CoreError::InvalidConfig(msg),
         SdkError::Unauthorized(_) => CoreError::AuthRequired,

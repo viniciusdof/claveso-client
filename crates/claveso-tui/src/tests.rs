@@ -470,8 +470,7 @@ fn persisted_theme_is_applied_and_saved_on_toggle() -> Result<(), CoreError> {
     let app = TestApp::new(120, 36);
     let server = FakeServer::new(fixtures());
     let (wakeup, pending) = app::build_wakeup(app.proxy());
-    let adapters = PlatformAdapters::builder()
-        .secrets(Arc::new(InMemorySecretStore::default()))
+    let adapters = PlatformAdapters::builder(Arc::new(InMemorySecretStore::default()))
         .gateway_factory(server.factory())
         .on_wake(wakeup)
         .build();

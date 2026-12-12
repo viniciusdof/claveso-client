@@ -46,6 +46,24 @@ impl AudioStreamReader for ChunkedReader {
     }
 }
 
+struct FailingReader {
+    chunks: VecDeque<Bytes>,
+    failed: bool,
+}
+
+impl AudioStreamReader for FailingReader {
+    fn next_chunk(&mut self) -> Result<Option<Bytes>, CoreError> {
+        if let Some(chunk) = self.chunks.pop_front() {
+            return Ok(Some(chunk));
+        }
+        if !self.failed {
+            self.failed = true;
+            return Err(CoreError::Audio("simulated stream failure".to_owned()));
+        }
+        Ok(None)
+    }
+}
+
 fn build_wav_pcm16(sample_rate: u32, channels: u16, samples: &[i16]) -> Vec<u8> {
     let data_bytes = u32::try_from(samples.len() * 2).unwrap_or(0);
     let riff_size = 36_u32.saturating_add(data_bytes);
@@ -1267,55 +1285,48 @@ fn switching_the_output_device_reopens_output_and_reloads_the_heard_track() -> R
 }
 
 #[test]
-fn output_kind_prefers_headphones_then_the_connection() {
-    use claveso_core::OutputKind;
-    use cpal::{DeviceType, InterfaceType};
+fn decode_error_drops_the_stream_so_later_seeks_do_not_reload() -> Result<(), CoreError> {
+    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
+    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
+    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    engine.set_event_sink(Arc::new(move |ev| {
+        if let Ok(mut guard) = sink_events.lock() {
+            guard.push(ev);
+        }
+    }));
 
-    use crate::output::output_kind;
+    let wav = build_wav_pcm16(48_000, 2, &vec![8_000; 48_000 * 2]);
+    let mut source = make_source(31, "audio/wav", &wav, false, 0);
+    source.reader = Box::new(FailingReader {
+        chunks: VecDeque::from(vec![Bytes::copy_from_slice(&wav[..2_048])]),
+        failed: false,
+    });
+    engine.load(source)?;
 
-    let cases = [
-        (
-            DeviceType::Headphones,
-            InterfaceType::Bluetooth,
-            OutputKind::Headphones,
-        ),
-        (
-            DeviceType::Unknown,
-            InterfaceType::Bluetooth,
-            OutputKind::Bluetooth,
-        ),
-        (
-            DeviceType::Speaker,
-            InterfaceType::Hdmi,
-            OutputKind::Display,
-        ),
-        (DeviceType::Unknown, InterfaceType::Usb, OutputKind::Usb),
-        (
-            DeviceType::Unknown,
-            InterfaceType::Network,
-            OutputKind::Network,
-        ),
-        (
-            DeviceType::Unknown,
-            InterfaceType::Aggregate,
-            OutputKind::Virtual,
-        ),
-        (
-            DeviceType::Speaker,
-            InterfaceType::BuiltIn,
-            OutputKind::Speakers,
-        ),
-        (
-            DeviceType::Unknown,
-            InterfaceType::Unknown,
-            OutputKind::Other,
-        ),
-    ];
-    for (device, interface, kind) in cases {
-        assert_eq!(
-            output_kind(device, interface),
-            kind,
-            "{device:?} over {interface:?}"
-        );
-    }
+    let track = Id::from(31);
+    assert!(pump_until(
+        &factory,
+        &events,
+        Duration::from_secs(3),
+        |ev| {
+            ev.iter()
+                .any(|e| matches!(e, AudioEvent::Error { track_id, .. } if *track_id == track))
+        }
+    ));
+
+    let mark = events.lock().map_or(0, |g| g.len());
+    engine.seek(track, 1_000)?;
+    let _ = factory.pump_samples(4_096);
+    thread::sleep(Duration::from_millis(100));
+    let _ = factory.pump_samples(4_096);
+    let after = events.lock().map_or_default(|g| g[mark..].to_vec());
+    assert!(
+        !after
+            .iter()
+            .any(|e| matches!(e, AudioEvent::ReloadRequired { .. })),
+        "a stream dropped by a decode error must not request a reload: {after:?}"
+    );
+    engine.stop()?;
+    Ok(())
 }

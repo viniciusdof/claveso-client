@@ -2,27 +2,27 @@
 
 mod actor;
 mod clock;
-pub mod command;
-pub mod config;
-pub mod error;
-pub mod event;
+mod command;
+mod config;
+mod error;
+mod event;
 mod file;
 pub mod format;
-pub mod gateway;
-pub mod handle;
-pub mod history;
+mod gateway;
+mod handle;
+mod history;
 mod paging;
-pub mod playback;
-pub mod ports;
+mod playback;
+mod ports;
+mod replay_gain;
 mod settings;
-pub mod snapshot;
-pub mod storage;
+mod snapshot;
+mod storage;
 #[cfg(feature = "test-support")]
 pub mod testing;
 pub mod theme;
 
 pub use claveso_sdk::protocol;
-pub use claveso_sdk::{ConnectState, ConnectStatus as SdkConnectStatus};
 pub use command::{Command, RequestId, SecretString};
 pub use config::{
     AudioQuality, ClientFlavor, CoreConfig, CoreConfigBuilder, MAX_PREAMP_DB, MIN_PREAMP_DB,
@@ -30,16 +30,9 @@ pub use config::{
 };
 pub use error::CoreError;
 pub use event::Event;
-pub use gateway::{SdkGateway, SdkGatewayFactory, map_sdk_error};
 pub use handle::{Core, CoreHandle, EventSubscription};
-pub use history::{DEFAULT_LISTEN_RULE, ListenTracker, is_listen, retry_backoff_ms};
 pub use paging::{
-    PAGE_LIMIT, absorb_page, album_query, artist_query, is_page_complete, next_page_offset,
-    page_query,
-};
-pub use playback::{
-    ActivePlayback, PlaybackAction, StreamPlan, compute_replay_gain_linear, next_prefetch_track,
-    reconcile_connect, resolve_stream_plan, should_report_drift,
+    absorb_page, album_query, artist_query, is_page_complete, next_page_offset, page_query,
 };
 pub use ports::{
     AudioBackend, AudioEvent, AudioEventSink, AudioSource, AudioStreamReader, CoverPayload,
@@ -53,7 +46,6 @@ pub use snapshot::{
     AppSnapshot, AuthState, CacheUsage, ConnectSnapshot, ConnectStatus, LocalPosition, NowPlaying,
     PlaybackLocalState, UiPreferences,
 };
-pub use storage::{LocalStore, PendingHistoryRow};
 
 #[cfg(test)]
 mod tests {
@@ -199,7 +191,7 @@ mod tests {
     fn core_handle_dispatches_updates_and_wakes_ui() -> Result<(), CoreError> {
         let wakes = Arc::new(AtomicUsize::new(0));
         let wakes_clone = Arc::clone(&wakes);
-        let adapters = PlatformAdapters::builder()
+        let adapters = PlatformAdapters::builder(Arc::new(InMemorySecretStore::default()))
             .on_wake(Arc::new(move || {
                 wakes_clone.fetch_add(1, Ordering::SeqCst);
             }))
@@ -231,7 +223,10 @@ mod tests {
 
     #[test]
     fn core_handle_reports_validation_auth_and_shutdown_errors() -> Result<(), CoreError> {
-        let core = Core::start_in_memory(test_config()?, PlatformAdapters::default())?;
+        let core = Core::start_in_memory(
+            test_config()?,
+            PlatformAdapters::builder(Arc::new(InMemorySecretStore::default())).build(),
+        )?;
         let events = core.subscribe();
 
         let invalid_req = core.dispatch(Command::SetReplayGain {
@@ -274,7 +269,10 @@ mod tests {
             .build()
             .map_err(|err| CoreError::RuntimeInit(err.to_string()))?;
         outer.block_on(async {
-            let core = Core::start_in_memory(test_config()?, PlatformAdapters::default())?;
+            let core = Core::start_in_memory(
+                test_config()?,
+                PlatformAdapters::builder(Arc::new(InMemorySecretStore::default())).build(),
+            )?;
             core.shutdown();
             drop(core);
             Ok::<(), CoreError>(())

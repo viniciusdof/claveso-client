@@ -221,7 +221,6 @@ impl AppState {
                     self.modal = None;
                 }
             }
-            Event::Notice { message } => self.banner = Some(Banner::Info(message)),
             Event::Error { request_id, error } => {
                 if request_id.is_some_and(|id| self.covers.take_failed(id)) {
                     return;

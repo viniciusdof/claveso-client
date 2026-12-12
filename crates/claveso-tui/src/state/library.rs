@@ -187,7 +187,6 @@ impl AppState {
                     self.set_banner(Banner::Info("Signed in".to_owned()));
                 }
             }
-            Event::Notice { message } => self.set_banner(Banner::Info(message)),
             Event::Error { request_id, error } => {
                 if request_id.is_some() && request_id == self.pending.sign_in {
                     self.pending.sign_in = None;

@@ -1,15 +1,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use claveso_core::{CoreError, OutputDevice, OutputKind};
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{
-    DeviceType, ErrorKind, FromSample, InterfaceType, Sample, SampleFormat, SizedSample, Stream,
-    StreamConfig,
-};
-use rtrb::{Consumer, Producer, RingBuffer};
-
-use crate::resample::apply_gain_and_clamp;
+use claveso_core::CoreError;
+use cpal::{FromSample, Sample, Stream};
+use rtrb::{Consumer, Producer};
 
 pub(crate) const DEFAULT_BUFFER_MS: u32 = 500;
 const GAIN_RAMP_STEP: f32 = 0.002;
@@ -79,7 +73,6 @@ impl GainAtomics {
     }
 }
 
-/// Lock-free state shared between the decoder thread and the real-time output callback.
 pub(crate) struct OutputShared {
     gain: Arc<GainAtomics>,
     paused: AtomicBool,
@@ -121,30 +114,68 @@ impl OutputShared {
     pub(crate) fn has_stream_error(&self) -> bool {
         self.stream_error.load(Ordering::Acquire)
     }
-}
 
-/// Active audio output pipeline owned exclusively by the audio worker thread.
-pub(crate) struct ActiveOutput {
-    pub(crate) config: OutputConfig,
-    pub(crate) producer: Producer<f32>,
-    pub(crate) shared: Arc<OutputShared>,
-    pub(crate) produced_samples: u64,
-    _stream: OutputHandle,
-}
+    pub(crate) fn report_stream_error(&self) {
+        self.stream_error.store(true, Ordering::Release);
+    }
 
-impl ActiveOutput {
-    pub(crate) fn flush_queued(&self) {
-        self.shared.discard_before(self.produced_samples);
+    pub(crate) fn volume_linear(&self) -> f32 {
+        self.gain.volume_linear()
     }
 }
 
-pub(crate) enum OutputHandle {
-    Cpal(#[allow(dead_code, reason = "kept alive for the lifetime of the audio output")] Stream),
-    #[cfg(test)]
-    Headless,
+pub(crate) struct ActiveOutput {
+    pub(crate) config: OutputConfig,
+    pub(crate) shared: Arc<OutputShared>,
+    pub(crate) produced_samples: u64,
+    producer: Producer<f32>,
+    _stream: Option<Stream>,
 }
 
-/// Abstraction creating an audio output sink (`cpal` in production, headless in tests).
+impl ActiveOutput {
+    pub(crate) const fn new(
+        config: OutputConfig,
+        producer: Producer<f32>,
+        shared: Arc<OutputShared>,
+        stream: Option<Stream>,
+    ) -> Self {
+        Self {
+            config,
+            shared,
+            produced_samples: 0,
+            producer,
+            _stream: stream,
+        }
+    }
+
+    pub(crate) fn flush_queued(&self) {
+        self.shared.discard_before(self.produced_samples);
+    }
+
+    pub(crate) fn push(&mut self, pcm: &[f32]) -> usize {
+        let mut pushed = 0;
+        while pushed < pcm.len() {
+            let remaining = &pcm[pushed..];
+            let count = remaining.len().min(self.producer.slots());
+            if count == 0 {
+                break;
+            }
+            let Ok(mut chunk) = self.producer.write_chunk(count) else {
+                break;
+            };
+            let (first, second) = chunk.as_mut_slices();
+            let first_len = first.len();
+            first.copy_from_slice(&remaining[..first_len]);
+            second.copy_from_slice(&remaining[first_len..first_len + second.len()]);
+            let written = first_len + second.len();
+            chunk.commit_all();
+            pushed += written;
+            self.produced_samples = self.produced_samples.saturating_add(written as u64);
+        }
+        pushed
+    }
+}
+
 pub(crate) trait OutputFactory: Send + Sync {
     fn open(
         &self,
@@ -154,169 +185,6 @@ pub(crate) trait OutputFactory: Send + Sync {
     ) -> Result<ActiveOutput, CoreError>;
 }
 
-/// Production [`OutputFactory`] opening a named or the default `cpal` output device.
-pub(crate) struct CpalOutputFactory {
-    pub(crate) buffer_ms: u32,
-}
-
-pub(crate) fn list_output_devices() -> Result<Vec<OutputDevice>, CoreError> {
-    let host = cpal::default_host();
-    let default_id = host
-        .default_output_device()
-        .and_then(|device| device.id().ok())
-        .map(|id| id.to_string());
-    Ok(identified_output_devices(&host)?
-        .into_iter()
-        .filter_map(|(id, device)| {
-            let description = device.description().ok()?;
-            Some(OutputDevice {
-                is_default: default_id.as_deref() == Some(id.as_str()),
-                kind: output_kind(description.device_type(), description.interface_type()),
-                name: description.name().to_owned(),
-                id,
-            })
-        })
-        .collect())
-}
-
-pub(crate) fn output_kind(device: DeviceType, interface: InterfaceType) -> OutputKind {
-    match (device, interface) {
-        (
-            DeviceType::Headphones
-            | DeviceType::Headset
-            | DeviceType::Earpiece
-            | DeviceType::HearingAid,
-            _,
-        ) => OutputKind::Headphones,
-        (DeviceType::Virtual, _) | (_, InterfaceType::Virtual | InterfaceType::Aggregate) => {
-            OutputKind::Virtual
-        }
-        (_, InterfaceType::Bluetooth) => OutputKind::Bluetooth,
-        (_, InterfaceType::Hdmi | InterfaceType::DisplayPort) => OutputKind::Display,
-        (_, InterfaceType::Usb | InterfaceType::Thunderbolt | InterfaceType::FireWire) => {
-            OutputKind::Usb
-        }
-        (_, InterfaceType::Network) => OutputKind::Network,
-        (DeviceType::Speaker, _) | (_, InterfaceType::BuiltIn) => OutputKind::Speakers,
-        _ => OutputKind::Other,
-    }
-}
-
-fn identified_output_devices(host: &cpal::Host) -> Result<Vec<(String, cpal::Device)>, CoreError> {
-    let devices = host
-        .output_devices()
-        .map_err(|err| CoreError::Audio(format!("failed to list audio output devices: {err}")))?;
-    Ok(devices
-        .filter_map(|device| Some((device.id().ok()?.to_string(), device)))
-        .collect())
-}
-
-fn find_output_device(host: &cpal::Host, wanted: Option<&str>) -> Result<cpal::Device, CoreError> {
-    let Some(wanted) = wanted else {
-        return host.default_output_device().ok_or_else(|| {
-            CoreError::Audio("no default audio output device available".to_owned())
-        });
-    };
-    identified_output_devices(host)?
-        .into_iter()
-        .find(|(id, _)| id == wanted)
-        .map(|(_, device)| device)
-        .ok_or_else(|| {
-            CoreError::Audio(format!(
-                "audio output device \"{wanted}\" is not connected; choose another in Devices"
-            ))
-        })
-}
-
-impl OutputFactory for CpalOutputFactory {
-    fn open(
-        &self,
-        device: Option<&str>,
-        preferred: OutputConfig,
-        gain: Arc<GainAtomics>,
-    ) -> Result<ActiveOutput, CoreError> {
-        let host = cpal::default_host();
-        let device = find_output_device(&host, device)?;
-        let supported = device
-            .default_output_config()
-            .map_err(|err| CoreError::Audio(format!("failed to query output config: {err}")))?;
-
-        let sample_format = supported.sample_format();
-        let mut config: StreamConfig = supported.into();
-        if config.sample_rate == 0 {
-            config.sample_rate = preferred.sample_rate.max(44_100);
-        }
-        let output_config = OutputConfig {
-            sample_rate: config.sample_rate,
-            channels: usize::from(config.channels).max(1),
-        };
-
-        let (producer, consumer) =
-            RingBuffer::<f32>::new(output_config.ring_capacity(self.buffer_ms));
-        let shared = Arc::new(OutputShared::new(gain));
-        let stream = match sample_format {
-            SampleFormat::F32 => build_cpal_stream::<f32>(&device, config, consumer, &shared)?,
-            SampleFormat::F64 => build_cpal_stream::<f64>(&device, config, consumer, &shared)?,
-            SampleFormat::I16 => build_cpal_stream::<i16>(&device, config, consumer, &shared)?,
-            SampleFormat::I32 => build_cpal_stream::<i32>(&device, config, consumer, &shared)?,
-            SampleFormat::U16 => build_cpal_stream::<u16>(&device, config, consumer, &shared)?,
-            SampleFormat::U32 => build_cpal_stream::<u32>(&device, config, consumer, &shared)?,
-            SampleFormat::I8 => build_cpal_stream::<i8>(&device, config, consumer, &shared)?,
-            SampleFormat::U8 => build_cpal_stream::<u8>(&device, config, consumer, &shared)?,
-            other => {
-                return Err(CoreError::Audio(format!(
-                    "unsupported output sample format: {other:?}"
-                )));
-            }
-        };
-        stream.play().map_err(|err| {
-            CoreError::Audio(format!("failed to start audio output stream: {err}"))
-        })?;
-
-        Ok(ActiveOutput {
-            config: output_config,
-            producer,
-            shared,
-            produced_samples: 0,
-            _stream: OutputHandle::Cpal(stream),
-        })
-    }
-}
-
-fn build_cpal_stream<T>(
-    device: &cpal::Device,
-    config: StreamConfig,
-    mut consumer: Consumer<f32>,
-    shared: &Arc<OutputShared>,
-) -> Result<Stream, CoreError>
-where
-    T: SizedSample + FromSample<f32>,
-{
-    let data_shared = Arc::clone(shared);
-    let err_shared = Arc::clone(shared);
-    let mut current_gain = data_shared.gain.volume_linear();
-
-    device
-        .build_output_stream(
-            config,
-            move |data: &mut [T], _| {
-                render_output_callback(data, &mut consumer, &data_shared, &mut current_gain);
-            },
-            move |err| {
-                // Avoid allocations or logging on the real-time error callback thread.
-                if !matches!(
-                    err.kind(),
-                    ErrorKind::Xrun | ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied
-                ) {
-                    err_shared.stream_error.store(true, Ordering::Release);
-                }
-            },
-            None,
-        )
-        .map_err(|err| CoreError::Audio(format!("failed to build audio output stream: {err}")))
-}
-
-/// Lock-free, allocation-free PCM render loop executed inside the real-time audio callback.
 pub(crate) fn render_output_callback<T>(
     data: &mut [T],
     consumer: &mut Consumer<f32>,
@@ -399,9 +267,22 @@ pub(crate) fn step_gain(current: f32, target: f32) -> f32 {
     }
 }
 
+#[must_use]
+#[inline]
+fn apply_gain_and_clamp(sample: f32, gain: f32) -> f32 {
+    let scaled = sample * gain;
+    if scaled.is_finite() {
+        scaled.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod test_support {
     use std::sync::Mutex;
+
+    use rtrb::RingBuffer;
 
     use super::*;
 
@@ -464,7 +345,7 @@ pub(crate) mod test_support {
             let (producer, consumer) =
                 RingBuffer::<f32>::new(self.config.ring_capacity(DEFAULT_BUFFER_MS));
             let shared = Arc::new(OutputShared::new(gain));
-            let current_gain = shared.gain.volume_linear();
+            let current_gain = shared.volume_linear();
             if let Ok(mut guard) = self.sessions.lock() {
                 guard.push(CaptureSession {
                     device: device.map(str::to_owned),
@@ -474,19 +355,15 @@ pub(crate) mod test_support {
                     rendered: Vec::new(),
                 });
             }
-            Ok(ActiveOutput {
-                config: self.config,
-                producer,
-                shared,
-                produced_samples: 0,
-                _stream: OutputHandle::Headless,
-            })
+            Ok(ActiveOutput::new(self.config, producer, shared, None))
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use rtrb::RingBuffer;
+
     use super::*;
 
     #[test]
@@ -495,6 +372,29 @@ mod tests {
         assert!((volume_percent_to_linear(50) - 0.25).abs() < f32::EPSILON);
         assert!((volume_percent_to_linear(100) - 1.0).abs() < f32::EPSILON);
         assert!((volume_percent_to_linear(250) - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn apply_gain_clamps_peaks_and_sanitizes_nan() {
+        assert!((apply_gain_and_clamp(0.5, 0.5) - 0.25).abs() < f32::EPSILON);
+        assert!((apply_gain_and_clamp(0.9, 2.0) - 1.0).abs() < f32::EPSILON);
+        assert!((apply_gain_and_clamp(-0.9, 2.0) + 1.0).abs() < f32::EPSILON);
+        assert!((apply_gain_and_clamp(f32::NAN, 1.0)).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn push_fills_the_ring_and_counts_produced_samples() {
+        let (producer, _consumer) = RingBuffer::<f32>::new(4);
+        let shared = Arc::new(OutputShared::new(Arc::new(GainAtomics::default())));
+        let config = OutputConfig {
+            sample_rate: 48_000,
+            channels: 2,
+        };
+        let mut output = ActiveOutput::new(config, producer, shared, None);
+        assert_eq!(output.push(&[0.1; 3]), 3);
+        assert_eq!(output.push(&[0.2; 3]), 1);
+        assert_eq!(output.push(&[0.3; 1]), 0);
+        assert_eq!(output.produced_samples, 4);
     }
 
     #[test]

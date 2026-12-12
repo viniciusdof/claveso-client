@@ -7,13 +7,13 @@ use super::CoreActor;
 use crate::clock::now_unix_ms;
 use crate::config::{MAX_PREAMP_DB, MIN_PREAMP_DB};
 use crate::playback::{
-    ActivePlayback, PlaybackAction, REPORT_DRIFT_THRESHOLD_MS, StreamPlan,
-    compute_replay_gain_linear, next_prefetch_track, resolve_stream_plan, should_report_drift,
-    toggle_command,
+    ActivePlayback, PlaybackAction, REPORT_DRIFT_THRESHOLD_MS, StreamPlan, next_prefetch_track,
+    resolve_stream_plan, should_report_drift, toggle_command,
 };
 use crate::ports::{
     AudioEvent, AudioSource, MediaCommand, MediaMetadata, MediaPlaybackState, ServerGateway,
 };
+use crate::replay_gain::compute_replay_gain_linear;
 use crate::snapshot::LocalPosition;
 use crate::{AppSnapshot, CoreError, ReplayGainMode, RequestId};
 
@@ -232,11 +232,11 @@ impl CoreActor {
         let plan = self
             .server_info
             .as_ref()
-            .map_or(StreamPlan::Original { offset_bytes: 0 }, |info| {
+            .map_or(StreamPlan::Original, |info| {
                 resolve_stream_plan(&snapshot.playback.audio_quality, info, start_ms)
             });
         match plan {
-            StreamPlan::Original { offset_bytes } => gateway.stream(track_id, offset_bytes).await,
+            StreamPlan::Original => gateway.stream(track_id, 0).await,
             StreamPlan::Transcode { profile, start_ms } => {
                 gateway.transcode(track_id, &profile, start_ms).await
             }

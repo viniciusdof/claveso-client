@@ -56,9 +56,7 @@ pub fn desktop_setup_with_media(
     Ok(DesktopSetup {
         config: CoreConfig::builder(flavor, paths.data_dir, paths.cache_dir)
             .settings_file(settings_file),
-        adapters: PlatformAdapters::builder()
-            .secrets(secrets)
-            .media_controls(media_controls),
+        adapters: PlatformAdapters::builder(secrets).media_controls(media_controls),
         settings,
     })
 }

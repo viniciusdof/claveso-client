@@ -11,6 +11,7 @@ use claveso_sdk::{ConnectState, ConnectStatus as SdkConnectStatus};
 use tokio::sync::watch;
 use uuid::Uuid;
 
+use crate::ports::{CoverPayload, GatewayConnect, GatewayFactory, ServerGateway};
 use crate::protocol::{
     Album, AlbumDetail, AlbumRef, Artist, ArtistDetail, ArtistListQuery, ArtistRef, ConnectDevice,
     CurrentUser, DeviceStatus, HistoryEntry, HistoryReceipt, Id, Invitations, ListQuery, Lyrics,
@@ -20,8 +21,7 @@ use crate::protocol::{
 };
 use crate::{
     AudioBackend, AudioEvent, AudioEventSink, AudioSource, AudioStreamReader, CoreError,
-    CoverPayload, GatewayConnect, GatewayFactory, MediaCommand, MediaCommandSink, MediaControls,
-    MediaMetadata, MediaPlaybackState, OutputDevice, ServerGateway,
+    MediaCommand, MediaCommandSink, MediaControls, MediaMetadata, MediaPlaybackState, OutputDevice,
 };
 
 /// Unique per call, so parallel tests never share profile data.

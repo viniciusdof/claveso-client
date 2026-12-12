@@ -20,8 +20,7 @@ pub(crate) fn start_fake_core(
     let config = CoreConfig::builder(ClientFlavor::Tui, root.join("data"), root.join("cache"))
         .player_mode(!remote_mode)
         .build()?;
-    let adapters = PlatformAdapters::builder()
-        .secrets(Arc::new(InMemorySecretStore::default()))
+    let adapters = PlatformAdapters::builder(Arc::new(InMemorySecretStore::default()))
         .gateway_factory(server.factory())
         .on_wake(wakeup)
         .build();

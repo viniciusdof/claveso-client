@@ -27,9 +27,8 @@ pub(crate) fn start_fake_core_with_audio(
     let config = CoreConfig::builder(ClientFlavor::Desktop, root.join("data"), root.join("cache"))
         .player_mode(true)
         .build()?;
-    let adapters = PlatformAdapters::builder()
+    let adapters = PlatformAdapters::builder(Arc::new(InMemorySecretStore::default()))
         .audio(audio)
-        .secrets(Arc::new(InMemorySecretStore::default()))
         .gateway_factory(server.factory())
         .build();
     let core = Core::start_in_memory(config, adapters)?;

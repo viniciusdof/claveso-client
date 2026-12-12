@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
@@ -22,15 +21,11 @@ pub(crate) struct StreamCancelHandle {
 
 impl StreamCancelHandle {
     pub(crate) fn cancel(&self) {
-        self.shared.cancelled.store(true, Ordering::Release);
-        if let Ok(mut state) = self.shared.state.lock() {
-            state.cancelled = true;
-            self.shared.condvar.notify_all();
-        }
+        self.shared.cancel();
     }
 
     pub(crate) fn is_cancelled(&self) -> bool {
-        self.shared.cancelled.load(Ordering::Acquire)
+        self.shared.state.lock().is_ok_and(|state| state.cancelled)
     }
 
     pub(crate) fn set_on_stall(&self, hook: StallHook) {
@@ -41,8 +36,16 @@ impl StreamCancelHandle {
 struct StreamShared {
     state: Mutex<StreamState>,
     condvar: Condvar,
-    cancelled: AtomicBool,
     on_stall: OnceLock<StallHook>,
+}
+
+impl StreamShared {
+    fn cancel(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.cancelled = true;
+            self.condvar.notify_all();
+        }
+    }
 }
 
 enum BufferStorage {
@@ -138,7 +141,6 @@ impl ProgressiveMediaSource {
                 error: None,
             }),
             condvar: Condvar::new(),
-            cancelled: AtomicBool::new(false),
             on_stall: OnceLock::new(),
         });
 
@@ -174,11 +176,7 @@ impl ProgressiveMediaSource {
 
 impl Drop for ProgressiveMediaSource {
     fn drop(&mut self) {
-        self.shared.cancelled.store(true, Ordering::Release);
-        if let Ok(mut state) = self.shared.state.lock() {
-            state.cancelled = true;
-            self.shared.condvar.notify_all();
-        }
+        self.shared.cancel();
     }
 }
 
@@ -189,9 +187,6 @@ fn run_reader_loop(
     max_readahead_bytes: usize,
 ) {
     loop {
-        if shared.cancelled.load(Ordering::Acquire) {
-            return;
-        }
         {
             let Ok(mut state) = shared.state.lock() else {
                 return;
