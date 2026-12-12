@@ -746,14 +746,11 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-
-    fn temp_cache_dir() -> PathBuf {
-        std::env::temp_dir().join(format!("claveso-store-test-{}", Uuid::new_v4()))
-    }
+    use crate::testing::temp_root;
 
     #[test]
     fn profiles_and_history_outbox_roundtrip() -> Result<(), CoreError> {
-        let dir = temp_cache_dir();
+        let dir = temp_root("store-test");
         let store = LocalStore::open_in_memory(&dir)?;
         let prod = ProfileId::new("prod")?;
         let profile = ServerProfile {
@@ -815,7 +812,7 @@ mod tests {
 
     #[test]
     fn cover_cache_evicts_least_recently_used_and_enforces_size_limit() -> Result<(), CoreError> {
-        let dir = temp_cache_dir();
+        let dir = temp_root("store-test");
         let store = LocalStore::open_in_memory(&dir)?.with_max_cover_cache_bytes(10);
         let prod = ProfileId::new("prod")?;
 

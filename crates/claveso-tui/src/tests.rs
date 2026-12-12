@@ -1,83 +1,17 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use claveso_core::protocol::{
-    Album, ArtistDetail, ConnectDevice, Id, SearchResults, SessionCommand, Track,
-};
-use claveso_core::testing::{
-    FakeServer, Fixtures, album, album_detail, artist, artist_ref, device, playlist, synced_lyrics,
-    track,
-};
-use claveso_core::{ClientFlavor, Core, CoreConfig, CoreError, CoreHandle, PlatformAdapters};
+use claveso_core::protocol::{Id, SessionCommand};
+use claveso_core::testing::{FakeServer, album, artist_ref, track};
+use claveso_core::{CoreError, CoreHandle};
 use opentui::testing::TestApp;
 
 use crate::app;
+use crate::fixtures::{fixtures, start_fake_core};
 use crate::screens::Action;
 use crate::state::Route;
 use crate::theme::ThemeVariant;
-
-fn fixtures() -> Fixtures {
-    let daft_punk = artist_ref(10, "Daft Punk");
-    let discovery = Album {
-        release_date: Some("2001".to_owned()),
-        has_cover: false,
-        ..album(55, "Discovery", &daft_punk)
-    };
-    let homework = Album {
-        release_date: Some("1997".to_owned()),
-        has_cover: false,
-        ..album(56, "Homework", &daft_punk)
-    };
-    let get_lucky = Track {
-        genres: vec!["Electronic".to_owned()],
-        has_lyrics: true,
-        ..track(101, "Get Lucky", &discovery)
-    };
-    let instant_crush = Track {
-        genres: vec!["Electronic".to_owned()],
-        track_number: Some(2),
-        ..track(102, "Instant Crush", &discovery)
-    };
-    let around_the_world = Track {
-        genres: vec!["House".to_owned()],
-        duration_ms: 429_000,
-        ..track(103, "Around the World", &homework)
-    };
-    let discovery = album_detail(discovery, vec![get_lucky.clone(), instant_crush]);
-    let homework = album_detail(homework, vec![around_the_world]);
-    Fixtures {
-        username: "vinicius".to_owned(),
-        devices: vec![
-            device(77, "MacBook (TUI)", true),
-            ConnectDevice {
-                shared: true,
-                ..device(88, "Living Room Speaker", true)
-            },
-        ],
-        artists: vec![artist(10, "Daft Punk")],
-        artist_details: vec![ArtistDetail {
-            artist: artist(10, "Daft Punk"),
-            albums: vec![discovery.album.clone()],
-            bio: Some("French electronic duo.".to_owned()),
-            url: None,
-        }],
-        albums: vec![discovery.album.clone(), homework.album.clone()],
-        search: SearchResults {
-            artists: Vec::new(),
-            albums: vec![discovery.album.clone()],
-            tracks: vec![get_lucky.clone()],
-        },
-        album_details: vec![discovery, homework],
-        lyrics: [(
-            Id::from(101),
-            synced_lyrics(&[(0, "We're up all night"), (10_000, "To get lucky")]),
-        )]
-        .into(),
-        cover: None,
-        playlists: vec![playlist(300, "Favorites", &[get_lucky])],
-        ..Fixtures::default()
-    }
-}
 
 fn capture_text(app: &TestApp) -> String {
     let cap = app.render();
@@ -101,27 +35,15 @@ fn wait_frame(app: &TestApp, timeout: Duration, mut pred: impl FnMut(&str) -> bo
     last
 }
 
-fn mount_test_tui(remote_mode: bool) -> Result<(TestApp, CoreHandle, Arc<FakeServer>), CoreError> {
+fn mount_test_tui(
+    remote_mode: bool,
+) -> Result<(TestApp, CoreHandle, Arc<FakeServer>, PathBuf), CoreError> {
     let app = TestApp::new(120, 36);
     let server = FakeServer::new(fixtures());
-    let root = std::env::temp_dir().join(format!(
-        "claveso-tui-test-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    let config = CoreConfig::builder(ClientFlavor::Tui, root.join("data"), root.join("cache"))
-        .player_mode(!remote_mode)
-        .build()?;
     let (wakeup, pending) = app::build_wakeup(app.proxy());
-    let adapters = PlatformAdapters::builder()
-        .gateway_factory(server.factory())
-        .on_wake(wakeup)
-        .build();
-    let core = Core::start_in_memory(config, adapters)?;
+    let (core, root) = start_fake_core(&server, remote_mode, wakeup)?;
     let _tui = app::mount(&app, core.clone(), pending, remote_mode, ThemeVariant::Dark);
-    Ok((app, core, server))
+    Ok((app, core, server, root))
 }
 
 fn sign_in(app: &TestApp) -> String {
@@ -144,7 +66,7 @@ fn seek_count(server: &FakeServer) -> usize {
 
 #[test]
 fn signed_out_login_browse_play_lyrics_queue_and_devices_flow() -> Result<(), CoreError> {
-    let (app, core, server) = mount_test_tui(false)?;
+    let (app, core, server, root) = mount_test_tui(false)?;
 
     let screen = capture_text(&app);
     assert!(
@@ -211,12 +133,13 @@ fn signed_out_login_browse_play_lyrics_queue_and_devices_flow() -> Result<(), Co
     );
 
     core.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
 #[test]
 fn search_playlists_crud_help_and_remote_mode_work() -> Result<(), CoreError> {
-    let (app, core, _server) = mount_test_tui(true)?;
+    let (app, core, _server, root) = mount_test_tui(true)?;
     let initial = capture_text(&app);
     assert!(
         initial.contains("REMOTE"),
@@ -298,12 +221,13 @@ fn search_playlists_crud_help_and_remote_mode_work() -> Result<(), CoreError> {
     assert!(help.contains("Play / Pause"), "expected help:\n{help}");
 
     core.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
 #[test]
 fn back_navigation_tabs_context_keys_and_rejections_work() -> Result<(), CoreError> {
-    let (app, core, _server) = mount_test_tui(false)?;
+    let (app, core, _server, root) = mount_test_tui(false)?;
     let _ = sign_in(&app);
 
     app.press("2");
@@ -375,12 +299,13 @@ fn back_navigation_tabs_context_keys_and_rejections_work() -> Result<(), CoreErr
     assert!(renamed.contains("Top Picks"), "expected rename:\n{renamed}");
 
     core.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
 #[test]
 fn selection_resets_when_entering_a_route() -> Result<(), CoreError> {
-    let (app, core, _server) = mount_test_tui(false)?;
+    let (app, core, _server, root) = mount_test_tui(false)?;
     let _ = sign_in(&app);
 
     app.press("j");
@@ -399,12 +324,13 @@ fn selection_resets_when_entering_a_route() -> Result<(), CoreError> {
     );
 
     core.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
 #[test]
 fn core_wakeups_keep_focus_on_the_active_sign_in_field() -> Result<(), CoreError> {
-    let (app, core, server) = mount_test_tui(false)?;
+    let (app, core, server, root) = mount_test_tui(false)?;
     let _ = sign_in(&app);
 
     app.press("shift+p");
@@ -432,12 +358,13 @@ fn core_wakeups_keep_focus_on_the_active_sign_in_field() -> Result<(), CoreError
     );
 
     core.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
 #[test]
 fn seek_keys_compound_and_progress_scrub_seeks_once() -> Result<(), CoreError> {
-    let (app, core, server) = mount_test_tui(false)?;
+    let (app, core, server, root) = mount_test_tui(false)?;
     let _ = sign_in(&app);
 
     app.press("2");
@@ -473,6 +400,7 @@ fn seek_keys_compound_and_progress_scrub_seeks_once() -> Result<(), CoreError> {
     );
 
     core.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -481,12 +409,9 @@ fn core_only(core: &CoreHandle) -> crate::state::AppState {
 }
 
 #[test]
-fn screens_are_pure_over_snapshots_and_reject_non_track_rows() {
-    let root = std::env::temp_dir().join(format!("claveso-tui-pure-{}", std::process::id()));
-    let config = CoreConfig::builder(ClientFlavor::Tui, root.join("d"), root.join("c"))
-        .build()
-        .expect("config");
-    let core = Core::start_in_memory(config, PlatformAdapters::default()).expect("core");
+fn screens_are_pure_over_snapshots_and_reject_non_track_rows() -> Result<(), CoreError> {
+    let server = FakeServer::new(fixtures());
+    let (core, root) = start_fake_core(&server, false, Arc::new(|| {}))?;
     let mut state = core_only(&core);
 
     let home = crate::screens::home::view(&state);
@@ -521,4 +446,6 @@ fn screens_are_pure_over_snapshots_and_reject_non_track_rows() {
     assert!(!module(&disc, "homework"));
 
     core.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
 }

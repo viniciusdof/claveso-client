@@ -54,12 +54,12 @@ mod tests {
     use std::time::Duration;
 
     use claveso_sdk::protocol::Playback;
-    use uuid::Uuid;
 
     use super::*;
+    use crate::testing::temp_root;
 
     fn test_config() -> Result<CoreConfig, CoreError> {
-        let root = std::env::temp_dir().join(format!("claveso-core-unit-{}", Uuid::new_v4()));
+        let root = temp_root("core-unit");
         CoreConfig::builder(ClientFlavor::Tui, root.join("data"), root.join("cache"))
             .device_name("Test Device")
             .build()

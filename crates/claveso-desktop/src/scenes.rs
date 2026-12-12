@@ -41,7 +41,7 @@ fn pump_until(s: &mut AppState, what: &str, mut ready: impl FnMut(&AppState) -> 
 
 fn signed_out(s: &mut AppState) {
     match start_fake_core(&FakeServer::new(fixtures())) {
-        Ok(core) => s.attach_core(core),
+        Ok((core, _)) => s.attach_core(core),
         Err(err) => s.banner = Some(Banner::Error(err.to_string())),
     }
 }

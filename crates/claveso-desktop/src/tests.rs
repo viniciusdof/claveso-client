@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,9 +12,10 @@ use crate::shell;
 use crate::state::{AppState, COVER_LARGE, COVER_THUMB, Detail, Modal, Popover, Route};
 use crate::theme::ThemeVariant;
 
-fn mount_headless_app() -> Result<(Runtime<AppState>, CoreHandle, Arc<FakeServer>), CoreError> {
+fn mount_headless_app()
+-> Result<(Runtime<AppState>, CoreHandle, Arc<FakeServer>, PathBuf), CoreError> {
     let server = FakeServer::new(fixtures());
-    let core = start_fake_core(&server)?;
+    let (core, root) = start_fake_core(&server)?;
     let mut state = AppState::default();
     state.attach_image_cache(Arc::new(|| {}));
     state.attach_core(core.clone());
@@ -23,7 +25,7 @@ fn mount_headless_app() -> Result<(Runtime<AppState>, CoreHandle, Arc<FakeServer
     };
     let mut rt = Runtime::new(state, shell::view, (1440.0, 900.0), env);
     rt.frame(0.0);
-    Ok((rt, core, server))
+    Ok((rt, core, server, root))
 }
 
 fn wait_state(rt: &mut Runtime<AppState>, mut pred: impl FnMut(&AppState) -> bool) -> bool {
@@ -60,10 +62,10 @@ fn tap(rt: &mut Runtime<AppState>, key: &str) -> Result<(), String> {
     Ok(())
 }
 
-type SignedInApp = (Runtime<AppState>, CoreHandle, Arc<FakeServer>);
+type SignedInApp = (Runtime<AppState>, CoreHandle, Arc<FakeServer>, PathBuf);
 
 fn signed_in_app() -> Result<SignedInApp, String> {
-    let (mut rt, core, server) = mount_headless_app().map_err(|e| e.to_string())?;
+    let (mut rt, core, server, root) = mount_headless_app().map_err(|e| e.to_string())?;
     assert_eq!(rt.state.modal, Some(Modal::SignIn));
     assert!(rt.find("signin-modal").is_some());
 
@@ -81,7 +83,7 @@ fn signed_in_app() -> Result<SignedInApp, String> {
         }),
         "expected Home to bootstrap albums, playlists, and decoded album cover after sign-in"
     );
-    Ok((rt, core, server))
+    Ok((rt, core, server, root))
 }
 
 fn open_album(rt: &mut Runtime<AppState>) -> Result<(), String> {
@@ -107,7 +109,7 @@ fn play_album(rt: &mut Runtime<AppState>) -> Result<(), String> {
 
 #[test]
 fn headless_rune_desktop_sign_in_browse_play_song_and_transfer() -> Result<(), String> {
-    let (mut rt, core, server) = signed_in_app()?;
+    let (mut rt, core, server, root) = signed_in_app()?;
 
     tap(&mut rt, "filter-Albums")?;
     assert!(rt.find("home-albums-row").is_some());
@@ -167,12 +169,13 @@ fn headless_rune_desktop_sign_in_browse_play_song_and_transfer() -> Result<(), S
     assert!(rt.find("settings-connect-card").is_some());
 
     core.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
 #[test]
 fn album_filter_add_to_playlist_and_player_links() -> Result<(), String> {
-    let (mut rt, core, _server) = signed_in_app()?;
+    let (mut rt, core, _server, root) = signed_in_app()?;
     open_album(&mut rt)?;
     assert!(rt.find("album-meta-artist-10").is_some());
 
@@ -221,6 +224,7 @@ fn album_filter_add_to_playlist_and_player_links() -> Result<(), String> {
     assert_eq!(rt.state.route, Route::AlbumDetail(Id::from(55)));
 
     core.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -234,7 +238,7 @@ fn seek_count(server: &FakeServer) -> usize {
 
 #[test]
 fn add_profile_modal_stays_open_and_profile_switch_resets_library() -> Result<(), String> {
-    let (mut rt, core, _server) = signed_in_app()?;
+    let (mut rt, core, _server, root) = signed_in_app()?;
     open_album(&mut rt)?;
     assert_ne!(rt.state.history_stack.len(), 0);
 
@@ -272,13 +276,14 @@ fn add_profile_modal_stays_open_and_profile_switch_resets_library() -> Result<()
     assert!(matches!(rt.state.library.detail, Detail::None));
 
     core.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
 #[test]
 fn slider_drag_seeks_once_on_release_and_playlist_can_be_renamed_and_deleted() -> Result<(), String>
 {
-    let (mut rt, core, server) = signed_in_app()?;
+    let (mut rt, core, server, root) = signed_in_app()?;
     open_album(&mut rt)?;
     play_album(&mut rt)?;
 
@@ -340,12 +345,13 @@ fn slider_drag_seeks_once_on_release_and_playlist_can_be_renamed_and_deleted() -
     );
 
     core.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
 #[test]
 fn global_shortcuts_match_the_tui_keymap() -> Result<(), String> {
-    let (mut rt, core, server) = signed_in_app()?;
+    let (mut rt, core, server, root) = signed_in_app()?;
     let base = core.snapshot().connect.session.volume;
     for key in ["-", "-", "-", "z", "x"] {
         crate::input::run(
@@ -375,12 +381,13 @@ fn global_shortcuts_match_the_tui_keymap() -> Result<(), String> {
     assert!(rt.find("help-modal").is_some());
 
     core.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
 #[test]
 fn windows_caption_insets_clear_profile_button() -> Result<(), String> {
-    let (mut rt, core, _server) = signed_in_app()?;
+    let (mut rt, core, _server, root) = signed_in_app()?;
     let (x_default, _) = rt
         .find("top-profile")
         .ok_or("top-profile button not found")?;
@@ -406,6 +413,7 @@ fn windows_caption_insets_clear_profile_button() -> Result<(), String> {
     );
 
     core.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -413,7 +421,7 @@ fn windows_caption_insets_clear_profile_button() -> Result<(), String> {
 fn album_detail_scrolls_to_reach_later_tracks() -> Result<(), String> {
     for (w, h) in [(960.0, 640.0), (1440.0, 900.0)] {
         let server = FakeServer::new(fixtures());
-        let core = start_fake_core(&server).map_err(|e| e.to_string())?;
+        let (core, root) = start_fake_core(&server).map_err(|e| e.to_string())?;
         let mut state = AppState::default();
         state.attach_image_cache(Arc::new(|| {}));
         state.attach_core(core.clone());
@@ -486,6 +494,7 @@ fn album_detail_scrolls_to_reach_later_tracks() -> Result<(), String> {
         );
 
         core.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
     }
     Ok(())
 }
@@ -499,7 +508,7 @@ fn responsive_layouts_fit_across_window_sizes() -> Result<(), String> {
         (1440.0, 900.0),
     ] {
         let server = FakeServer::new(fixtures());
-        let core = start_fake_core(&server).map_err(|e| e.to_string())?;
+        let (core, root) = start_fake_core(&server).map_err(|e| e.to_string())?;
         let mut state = AppState::default();
         state.attach_image_cache(Arc::new(|| {}));
         state.attach_core(core.clone());
@@ -596,6 +605,7 @@ fn responsive_layouts_fit_across_window_sizes() -> Result<(), String> {
         );
 
         core.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
     }
     Ok(())
 }

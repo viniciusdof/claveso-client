@@ -1,6 +1,8 @@
 //! Terminal UI client for Claveso powered by `anomalyco/opentui`.
 
 mod app;
+#[cfg(test)]
+mod fixtures;
 mod input;
 mod overlays;
 mod screens;

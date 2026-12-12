@@ -1,24 +1,21 @@
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use claveso_core::protocol::{
     Album, ArtistDetail, ConnectDevice, Credit, Id, Role, SearchResults, Track,
 };
 use claveso_core::testing::{
     FakeServer, Fixtures, album, album_detail, artist, artist_ref, device, playlist, synced_lyrics,
-    track,
+    temp_root, track,
 };
 use claveso_core::{
     ClientFlavor, Core, CoreConfig, CoreError, CoreHandle, InMemorySecretStore, PlatformAdapters,
 };
 
-pub(crate) fn start_fake_core(server: &Arc<FakeServer>) -> Result<CoreHandle, CoreError> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let root = std::env::temp_dir().join(format!(
-        "claveso-desktop-fake-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
+pub(crate) fn start_fake_core(
+    server: &Arc<FakeServer>,
+) -> Result<(CoreHandle, PathBuf), CoreError> {
+    let root = temp_root("desktop-fake");
     let config = CoreConfig::builder(ClientFlavor::Desktop, root.join("data"), root.join("cache"))
         .player_mode(true)
         .build()?;
@@ -26,7 +23,8 @@ pub(crate) fn start_fake_core(server: &Arc<FakeServer>) -> Result<CoreHandle, Co
         .secrets(Arc::new(InMemorySecretStore::default()))
         .gateway_factory(server.factory())
         .build();
-    Core::start_in_memory(config, adapters)
+    let core = Core::start_in_memory(config, adapters)?;
+    Ok((core, root))
 }
 
 pub(crate) fn fixtures() -> Fixtures {

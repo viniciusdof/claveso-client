@@ -1,6 +1,7 @@
 //! Offline fakes shared by the client test suites behind the `test-support` feature.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -8,6 +9,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use claveso_sdk::{ConnectState, ConnectStatus as SdkConnectStatus};
 use tokio::sync::watch;
+use uuid::Uuid;
 
 use crate::protocol::{
     Album, AlbumDetail, AlbumRef, Artist, ArtistDetail, ArtistListQuery, ArtistRef, ConnectDevice,
@@ -21,6 +23,12 @@ use crate::{
     CoverPayload, GatewayConnect, GatewayFactory, MediaCommand, MediaCommandSink, MediaControls,
     MediaMetadata, MediaPlaybackState, ServerGateway,
 };
+
+/// Unique per call, so parallel tests never share profile data.
+#[must_use]
+pub fn temp_root(label: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("claveso-{label}-{}", Uuid::new_v4()))
+}
 
 /// A valid 1x1 PNG so image decoders accept fake covers.
 pub const TINY_PNG: &[u8] = &[

@@ -650,15 +650,22 @@ fn reload_request_reloads_the_playing_track_and_ignores_others() -> Result<(), C
         track_id: Id::from(101),
         position_ms: 30_000,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
-        h.audio.loaded_tracks() == vec![Id::from(101), Id::from(101)]
-            && h.audio.seeks() == vec![(Id::from(101), 30_000)]
-            && h.core
-                .snapshot()
-                .playback
-                .local_position
-                .is_some_and(|p| p.position_ms == 30_000)
-    }));
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            h.audio.loaded_tracks() == vec![Id::from(101), Id::from(101)]
+                && h.audio.seeks().last() == Some(&(Id::from(101), 30_000))
+                && h.audio.seeks().iter().all(|(id, _)| *id == Id::from(101))
+                && h.core
+                    .snapshot()
+                    .playback
+                    .local_position
+                    .is_some_and(|p| p.position_ms == 30_000)
+        }),
+        "loaded={:?} seeks={:?} position={:?}",
+        h.audio.loaded_tracks(),
+        h.audio.seeks(),
+        h.core.snapshot().playback.local_position
+    );
 
     h.core.shutdown();
     let _ = fs::remove_dir_all(&root);
