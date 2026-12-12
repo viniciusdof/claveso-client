@@ -23,28 +23,12 @@ jobs:
         include:
           - platform: linux-amd64
             runner: ubuntu-24.04
-            recipe: dist tui
           - platform: linux-arm64
             runner: ubuntu-24.04-arm
-            recipe: dist tui
           - platform: darwin-arm64
             runner: macos-15
-            recipe: dist tui
           - platform: windows-amd64
             runner: windows-2025
-            recipe: dist tui
-          - platform: desktop-linux-amd64
-            runner: ubuntu-24.04
-            recipe: dist desktop
-          - platform: desktop-linux-arm64
-            runner: ubuntu-24.04-arm
-            recipe: dist desktop
-          - platform: desktop-darwin-arm64
-            runner: macos-15
-            recipe: dist desktop
-          - platform: desktop-windows-amd64
-            runner: windows-2025
-            recipe: dist desktop
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
@@ -58,7 +42,10 @@ jobs:
         with:
           install_args: rust just mr-boxington github:anomalyco/opentui
       - uses: jdx/mr-boxington-action@03efec5a4a796908e6d590288858f9781069173b # v1.8.1
-      - run: just ${{ matrix.recipe }}
+      - name: Package the TUI client
+        run: just dist tui
+      - name: Package the desktop client
+        run: just dist desktop
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.platform }}
