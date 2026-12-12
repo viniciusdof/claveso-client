@@ -367,7 +367,7 @@ fn wav_fixture_decodes_resamples_and_applies_replay_gain() -> Result<(), CoreErr
         ..make_source(1, "audio/wav", &wav, true, 0)
     })?;
 
-    assert!(pump_until(
+    assert!(pump_at_playback_speed(
         &factory,
         &events,
         Duration::from_secs(3),
