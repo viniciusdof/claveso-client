@@ -4,7 +4,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use claveso_core::AudioStreamReader;
+use claveso_core::{AudioStreamReader, StreamCancelHook};
 use symphonia::core::io::MediaSource;
 
 const MAX_SEEKABLE_BUFFER_BYTES: usize = 64 * 1024 * 1024;
@@ -21,11 +21,14 @@ pub(crate) struct StreamCancelHandle {
 
 impl StreamCancelHandle {
     pub(crate) fn cancel(&self) {
-        self.shared.cancel();
+        self.shared.cancel(true);
     }
 
     pub(crate) fn is_cancelled(&self) -> bool {
-        self.shared.state.lock().is_ok_and(|state| state.cancelled)
+        self.shared
+            .state
+            .lock()
+            .is_ok_and(|state| state.cancel_requested)
     }
 
     pub(crate) fn set_on_stall(&self, hook: StallHook) {
@@ -37,13 +40,18 @@ struct StreamShared {
     state: Mutex<StreamState>,
     condvar: Condvar,
     on_stall: OnceLock<StallHook>,
+    on_cancel: Option<StreamCancelHook>,
 }
 
 impl StreamShared {
-    fn cancel(&self) {
+    fn cancel(&self, requested: bool) {
         if let Ok(mut state) = self.state.lock() {
             state.cancelled = true;
-            self.condvar.notify_all();
+            state.cancel_requested |= requested;
+        }
+        self.condvar.notify_all();
+        if let Some(hook) = &self.on_cancel {
+            hook();
         }
     }
 }
@@ -64,6 +72,7 @@ struct StreamState {
     storage: BufferStorage,
     eof: bool,
     cancelled: bool,
+    cancel_requested: bool,
     error: Option<String>,
 }
 
@@ -116,6 +125,7 @@ impl ProgressiveMediaSource {
         let seekable = content_length
             .and_then(|len| usize::try_from(len).ok())
             .is_some_and(|len| len <= max_seekable_bytes);
+        let on_cancel = reader.cancel_hook();
 
         let storage = if seekable {
             let initial_cap = content_length
@@ -138,10 +148,12 @@ impl ProgressiveMediaSource {
                 storage,
                 eof: false,
                 cancelled: false,
+                cancel_requested: false,
                 error: None,
             }),
             condvar: Condvar::new(),
             on_stall: OnceLock::new(),
+            on_cancel,
         });
 
         let bg_shared = Arc::clone(&shared);
@@ -176,7 +188,7 @@ impl ProgressiveMediaSource {
 
 impl Drop for ProgressiveMediaSource {
     fn drop(&mut self) {
-        self.shared.cancel();
+        self.shared.cancel(false);
     }
 }
 
@@ -481,5 +493,62 @@ mod tests {
             ProgressiveMediaSource::spawn_with_limits(reader, Some(16), 32, 16, 16);
         let mut out = Vec::new();
         assert!(src.read_to_end(&mut out).is_err());
+    }
+
+    struct HookReader {
+        release: Arc<std::sync::atomic::AtomicBool>,
+        dropped: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl AudioStreamReader for HookReader {
+        fn next_chunk(&mut self) -> Result<Option<Bytes>, CoreError> {
+            while !self.release.load(std::sync::atomic::Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Ok(None)
+        }
+
+        fn cancel_hook(&self) -> Option<StreamCancelHook> {
+            let release = Arc::clone(&self.release);
+            Some(Arc::new(move || {
+                release.store(true, std::sync::atomic::Ordering::Release);
+            }))
+        }
+    }
+
+    impl Drop for HookReader {
+        fn drop(&mut self) {
+            self.dropped
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    #[test]
+    fn cancelling_closes_a_stalled_transport_through_the_reader_hook() {
+        let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (source, cancel) = ProgressiveMediaSource::spawn_with_config(
+            Box::new(HookReader {
+                release: Arc::clone(&release),
+                dropped: Arc::clone(&dropped),
+            }),
+            None,
+            StreamConfig::default(),
+        );
+        thread::sleep(Duration::from_millis(20));
+        assert!(!dropped.load(std::sync::atomic::Ordering::Acquire));
+
+        cancel.cancel();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline
+            && !dropped.load(std::sync::atomic::Ordering::Acquire)
+        {
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            dropped.load(std::sync::atomic::Ordering::Acquire),
+            "the reader thread must exit once the cancel hook closes the transport"
+        );
+        drop(source);
     }
 }

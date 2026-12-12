@@ -45,18 +45,6 @@ CREATE TABLE IF NOT EXISTS pending_history (
 CREATE INDEX IF NOT EXISTS idx_pending_history_due
     ON pending_history (profile_id, next_retry_at);
 
-CREATE TABLE IF NOT EXISTS metadata_cache (
-    profile_id TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    item_id TEXT NOT NULL,
-    payload TEXT NOT NULL,
-    updated_at INTEGER NOT NULL,
-    PRIMARY KEY (profile_id, kind, item_id)
-) STRICT;
-
-CREATE INDEX IF NOT EXISTS idx_metadata_cache_age
-    ON metadata_cache (updated_at);
-
 CREATE TABLE IF NOT EXISTS cover_cache (
     profile_id TEXT NOT NULL,
     album_id INTEGER NOT NULL,
@@ -71,9 +59,24 @@ CREATE INDEX IF NOT EXISTS idx_cover_cache_lru
     ON cover_cache (last_accessed);
 ";
 
+const CACHE_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS metadata_cache (
+    profile_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (profile_id, kind, item_id)
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_metadata_cache_age
+    ON metadata_cache (updated_at);
+";
+
 /// Thread-safe SQLite store and on-disk cover cache.
 pub struct LocalStore {
     conn: Mutex<Connection>,
+    metadata: Mutex<Connection>,
     cache_dir: PathBuf,
     max_cover_cache_bytes: u64,
 }
@@ -88,7 +91,7 @@ impl std::fmt::Debug for LocalStore {
 }
 
 impl LocalStore {
-    /// Opens or creates `claveso.db` in WAL mode under `data_dir`.
+    /// Opens or creates the persistence database under `data_dir` and the metadata cache under `cache_dir`.
     ///
     /// # Errors
     ///
@@ -98,7 +101,13 @@ impl LocalStore {
         fs::create_dir_all(cache_dir).map_err(storage_err)?;
         let db_path = data_dir.join("claveso.db");
         let conn = Connection::open(&db_path).map_err(storage_err)?;
-        Self::init(conn, cache_dir.to_path_buf(), DEFAULT_MAX_COVER_CACHE_BYTES)
+        let metadata = Connection::open(cache_dir.join("metadata.db")).map_err(storage_err)?;
+        Self::init(
+            conn,
+            metadata,
+            cache_dir.to_path_buf(),
+            DEFAULT_MAX_COVER_CACHE_BYTES,
+        )
     }
 
     /// Opens an isolated in-memory SQLite store for tests.
@@ -109,25 +118,36 @@ impl LocalStore {
     pub fn open_in_memory(cache_dir: &Path) -> Result<Self, CoreError> {
         fs::create_dir_all(cache_dir).map_err(storage_err)?;
         let conn = Connection::open_in_memory().map_err(storage_err)?;
-        Self::init(conn, cache_dir.to_path_buf(), DEFAULT_MAX_COVER_CACHE_BYTES)
+        let metadata = Connection::open_in_memory().map_err(storage_err)?;
+        Self::init(
+            conn,
+            metadata,
+            cache_dir.to_path_buf(),
+            DEFAULT_MAX_COVER_CACHE_BYTES,
+        )
     }
 
     fn init(
         conn: Connection,
+        metadata: Connection,
         cache_dir: PathBuf,
         max_cover_cache_bytes: u64,
     ) -> Result<Self, CoreError> {
-        conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(storage_err)?;
-        conn.pragma_update(None, "synchronous", "NORMAL")
-            .map_err(storage_err)?;
-        conn.pragma_update(None, "foreign_keys", "ON")
-            .map_err(storage_err)?;
-        conn.pragma_update(None, "busy_timeout", 5_000)
-            .map_err(storage_err)?;
+        for db in [&conn, &metadata] {
+            db.pragma_update(None, "journal_mode", "WAL")
+                .map_err(storage_err)?;
+            db.pragma_update(None, "synchronous", "NORMAL")
+                .map_err(storage_err)?;
+            db.pragma_update(None, "foreign_keys", "ON")
+                .map_err(storage_err)?;
+            db.pragma_update(None, "busy_timeout", 5_000)
+                .map_err(storage_err)?;
+        }
         conn.execute_batch(SCHEMA).map_err(storage_err)?;
+        metadata.execute_batch(CACHE_SCHEMA).map_err(storage_err)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            metadata: Mutex::new(metadata),
             cache_dir,
             max_cover_cache_bytes,
         })
@@ -167,11 +187,16 @@ impl LocalStore {
     ///
     /// Returns [`CoreError::Storage`] on database or file system failure.
     pub fn clear_cache(&self) -> Result<(), CoreError> {
+        {
+            let mut metadata = self.metadata_lock()?;
+            let tx = metadata.transaction().map_err(storage_err)?;
+            tx.execute("DELETE FROM metadata_cache", [])
+                .map_err(storage_err)?;
+            tx.commit().map_err(storage_err)?;
+        }
         let mut conn = self.lock()?;
         let tx = conn.transaction().map_err(storage_err)?;
         tx.execute("DELETE FROM cover_cache", [])
-            .map_err(storage_err)?;
-        tx.execute("DELETE FROM metadata_cache", [])
             .map_err(storage_err)?;
         tx.commit().map_err(storage_err)?;
         drop(conn);
@@ -185,6 +210,12 @@ impl LocalStore {
         self.conn
             .lock()
             .map_err(|_| CoreError::Storage("storage lock poisoned".to_owned()))
+    }
+
+    fn metadata_lock(&self) -> Result<MutexGuard<'_, Connection>, CoreError> {
+        self.metadata
+            .lock()
+            .map_err(|_| CoreError::Storage("metadata cache lock poisoned".to_owned()))
     }
 
     fn profile_cover_dir(&self, profile_id: &ProfileId) -> PathBuf {

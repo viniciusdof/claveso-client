@@ -39,7 +39,7 @@ pub use ports::{
     GatewayConnect, GatewayFactory, InMemorySecretStore, MediaCommand, MediaCommandSink,
     MediaControls, MediaMetadata, MediaPlaybackState, NoopAudioBackend, NoopMediaControls,
     OutputDevice, OutputKind, PlatformAdapters, PlatformAdaptersBuilder, SecretKey, SecretStore,
-    ServerGateway, WakeupCallback,
+    ServerGateway, StreamCancelHook, WakeupCallback,
 };
 pub use settings::{CACHE_LIMIT_CHOICES_MB, UserSettings};
 pub use snapshot::{

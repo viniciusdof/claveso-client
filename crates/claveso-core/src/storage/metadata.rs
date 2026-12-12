@@ -16,7 +16,7 @@ impl LocalStore {
     ///
     /// Returns [`CoreError::Storage`] on database failure.
     pub fn trim_metadata(&self, max_rows: u32) -> Result<(), CoreError> {
-        let conn = self.lock()?;
+        let conn = self.metadata_lock()?;
         conn.execute(
             "DELETE FROM metadata_cache WHERE rowid IN (
                 SELECT rowid FROM metadata_cache ORDER BY updated_at DESC LIMIT -1 OFFSET ?1
@@ -46,7 +46,7 @@ impl LocalStore {
                 "metadata cache entry exceeds size limit".to_owned(),
             ));
         }
-        let conn = self.lock()?;
+        let conn = self.metadata_lock()?;
         conn.execute(
             "INSERT INTO metadata_cache (profile_id, kind, item_id, payload, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5)
@@ -70,7 +70,7 @@ impl LocalStore {
         kind: &str,
         item_id: &str,
     ) -> Result<Option<T>, CoreError> {
-        let conn = self.lock()?;
+        let conn = self.metadata_lock()?;
         let payload: Option<String> = conn
             .query_row(
                 "SELECT payload FROM metadata_cache

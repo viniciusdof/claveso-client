@@ -109,6 +109,15 @@ impl LocalStore {
     ///
     /// Returns [`CoreError::Storage`] on write failure.
     pub fn remove_profile(&self, profile_id: &ProfileId) -> Result<(), CoreError> {
+        {
+            let metadata = self.metadata_lock()?;
+            metadata
+                .execute(
+                    "DELETE FROM metadata_cache WHERE profile_id = ?1",
+                    params![profile_id.as_str()],
+                )
+                .map_err(storage_err)?;
+        }
         let mut conn = self.lock()?;
         let tx = conn.transaction().map_err(storage_err)?;
         tx.execute(
@@ -118,11 +127,6 @@ impl LocalStore {
         .map_err(storage_err)?;
         tx.execute(
             "DELETE FROM pending_history WHERE profile_id = ?1",
-            params![profile_id.as_str()],
-        )
-        .map_err(storage_err)?;
-        tx.execute(
-            "DELETE FROM metadata_cache WHERE profile_id = ?1",
             params![profile_id.as_str()],
         )
         .map_err(storage_err)?;

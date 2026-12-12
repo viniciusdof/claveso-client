@@ -72,6 +72,35 @@ fn profiles_and_history_outbox_roundtrip() -> Result<(), CoreError> {
 }
 
 #[test]
+fn metadata_cache_uses_a_database_under_cache_dir() -> Result<(), CoreError> {
+    let root = temp_root("store-metadata-dir");
+    let data = root.join("data");
+    let cache = root.join("cache");
+    let store = LocalStore::open(&data, &cache)?;
+    let prod = ProfileId::new("prod")?;
+    store.put_metadata(&prod, "track", "1", &"payload", 100)?;
+    assert!(cache.join("metadata.db").is_file());
+
+    let data_db = rusqlite::Connection::open(data.join("claveso.db"))
+        .map_err(|err| CoreError::Storage(err.to_string()))?;
+    let tables: i64 = data_db
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'metadata_cache'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|err| CoreError::Storage(err.to_string()))?;
+    assert_eq!(tables, 0, "metadata must not live in the data database");
+    assert_eq!(
+        store.get_metadata::<String>(&prod, "track", "1")?,
+        Some("payload".to_owned())
+    );
+
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn clear_cache_keeps_profiles_and_pending_history() -> Result<(), CoreError> {
     let dir = temp_root("store-clear");
     let store = LocalStore::open_in_memory(&dir)?;

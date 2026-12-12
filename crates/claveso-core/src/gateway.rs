@@ -16,6 +16,7 @@ use tracing::instrument;
 use crate::CoreError;
 use crate::ports::{
     AudioSource, AudioStreamReader, CoverPayload, GatewayConnect, GatewayFactory, ServerGateway,
+    StreamCancelHook,
 };
 
 const STREAM_CHANNEL_CHUNKS: usize = 16;
@@ -65,6 +66,7 @@ impl GatewayConnect for SdkConnect {
 
 struct ChannelAudioReader {
     rx: mpsc::Receiver<Result<Bytes, CoreError>>,
+    cancel: watch::Sender<bool>,
 }
 
 impl AudioStreamReader for ChannelAudioReader {
@@ -75,15 +77,28 @@ impl AudioStreamReader for ChannelAudioReader {
             None => Ok(None),
         }
     }
+
+    fn cancel_hook(&self) -> Option<StreamCancelHook> {
+        let cancel = self.cancel.clone();
+        Some(Arc::new(move || {
+            cancel.send(true).ok();
+        }))
+    }
 }
 
 fn spawn_stream_reader(track_id: Id, start_ms: u64, mut stream: TrackStream) -> AudioSource {
     let content_type = stream.content_type().map(str::to_owned);
     let content_length = stream.content_length();
     let (tx, rx) = mpsc::channel(STREAM_CHANNEL_CHUNKS);
+    let (cancel_tx, mut cancel_rx) = watch::channel(false);
     tokio::spawn(async move {
         loop {
-            match stream.chunk().await {
+            let chunk = tokio::select! {
+                biased;
+                _ = cancel_rx.changed() => break,
+                chunk = stream.chunk() => chunk,
+            };
+            match chunk {
                 Ok(Some(chunk)) => {
                     if tx.send(Ok(chunk)).await.is_err() {
                         break;
@@ -103,7 +118,10 @@ fn spawn_stream_reader(track_id: Id, start_ms: u64, mut stream: TrackStream) -> 
         content_length,
         start_ms,
         gain_linear: 1.0,
-        reader: Box::new(ChannelAudioReader { rx }),
+        reader: Box::new(ChannelAudioReader {
+            rx,
+            cancel: cancel_tx,
+        }),
     }
 }
 

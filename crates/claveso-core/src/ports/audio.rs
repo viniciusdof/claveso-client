@@ -8,6 +8,9 @@ use crate::CoreError;
 /// Callback delivering events from an [`AudioBackend`] back into `claveso-core`.
 pub type AudioEventSink = Arc<dyn Fn(AudioEvent) + Send + Sync>;
 
+/// Hook a backend calls to tear down a stream transport the listener abandoned.
+pub type StreamCancelHook = Arc<dyn Fn() + Send + Sync>;
+
 /// Byte-chunk reader decoupling [`AudioBackend`] implementations from `claveso-sdk`.
 pub trait AudioStreamReader: Send {
     /// Pulls the next chunk of audio bytes; returns `Ok(None)` at end of stream.
@@ -16,6 +19,11 @@ pub trait AudioStreamReader: Send {
     ///
     /// Returns [`CoreError::Audio`] or [`CoreError::Disconnected`] if reading fails.
     fn next_chunk(&mut self) -> Result<Option<Bytes>, CoreError>;
+
+    /// Returns a hook that closes the transport so a stalled read ends promptly.
+    fn cancel_hook(&self) -> Option<StreamCancelHook> {
+        None
+    }
 }
 
 /// Stream descriptor and metadata passed to [`AudioBackend::load`] or [`AudioBackend::prefetch`].

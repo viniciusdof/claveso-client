@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use claveso_core::{CoreError, SecretKey, SecretStore};
-use tracing::{debug, warn};
+use tracing::debug;
 
 const KEYRING_SERVICE: &str = "claveso";
 
@@ -209,6 +209,7 @@ fn restrict_permissions(path: &Path, mode: u32) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
+        use tracing::warn;
         if let Err(err) = fs::set_permissions(path, fs::Permissions::from_mode(mode)) {
             warn!(error = %err, path = %path.display(), "could not restrict secret file permissions");
         }

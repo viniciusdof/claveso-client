@@ -1,27 +1,22 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
 
 use claveso_core::protocol::Id;
 use claveso_core::{AudioEvent, AudioSource, CoreError};
-use tracing::{debug, warn};
+use tracing::debug;
 
 use super::AudioWorker;
-use crate::decode::{SeekOutcome, hint_from_content_type};
+use super::Opening;
+use crate::decode::hint_from_content_type;
 use crate::output::OutputConfig;
-use crate::segments::{self, TrackSegment};
+use crate::segments;
 use crate::stream::ProgressiveMediaSource;
-use crate::track::{ActiveTrack, PendingSource, safe_gain};
+use crate::track::{PendingSource, safe_gain};
 
 impl AudioWorker {
     pub(super) fn handle_set_gain(&mut self, track_id: Id, gain: f32) {
-        let gain = safe_gain(gain);
-        if let Some(active) = self.active.as_mut().filter(|a| a.track_id == track_id) {
-            active.gain = gain;
-        }
-        if let Some(next) = self.prefetched.as_mut().filter(|p| p.track_id == track_id) {
-            next.gain = gain;
-        }
+        self.decode
+            .set_gain(self.decode_epoch, track_id, safe_gain(gain));
     }
 
     pub(super) fn handle_adopt(&mut self, track_id: Id) {
@@ -62,6 +57,7 @@ impl AudioWorker {
         self.stall_reported.store(false, Ordering::Release);
         let pending = self.spawn_source(source);
         let cancel = pending.cancel.clone();
+        let track_id = pending.track_id;
         self.controls
             .with_cancels(|registry| registry.active = Some(cancel.clone()));
         // Check again after registering so a concurrent stop/load cancels this probe too.
@@ -70,67 +66,29 @@ impl AudioWorker {
             return;
         }
 
-        let (decoder, opened) = pending.open_decoder();
-        let track_id = opened.track_id;
-        let decoder = match decoder {
-            Ok(decoder) => decoder,
-            Err(err) => {
-                if !opened.cancel.is_cancelled() {
-                    warn!(%track_id, error = %err, "failed to open audio stream");
-                    self.emit(AudioEvent::Error {
-                        track_id,
-                        message: err.to_string(),
-                    });
-                }
-                return;
-            }
-        };
-
-        let spec = decoder.spec();
-        if let Err(err) = self.ensure_output(OutputConfig {
-            sample_rate: spec.sample_rate,
-            channels: spec.channels,
-        }) {
-            warn!(%track_id, error = %err, "failed to open audio output");
-            self.emit(AudioEvent::Error {
-                track_id,
-                message: err.to_string(),
-            });
-            return;
+        if let Some(output) = &self.output {
+            output.flush_queued();
+            output.shared.set_paused(true);
         }
-
-        let Some(output) = &self.output else {
-            return;
-        };
-        output.flush_queued();
-        output.shared.set_paused(true);
-        let out_cfg = output.config;
-        let start_sample = output.produced_samples;
+        self.segments.clear();
         self.paused = false;
         self.priming = true;
         self.buffering = false;
+        self.seeking = false;
         self.reporter.reset();
-        self.segments.clear();
-        self.segments.push_back(TrackSegment::new(
-            track_id,
-            start_sample,
-            opened.start_ms,
-            false,
-        ));
-        self.active = Some(ActiveTrack::new(decoder, opened, out_cfg));
+        self.active = Some(track_id);
+        self.opening = Some(Opening { seek: None });
         self.update_adoption_candidate();
+        self.decode.load(pending, self.decode_epoch);
     }
 
     pub(super) fn handle_prefetch(&mut self, source: AudioSource) {
-        if let Some(old) = self.prefetched.take() {
-            old.cancel.cancel();
-        }
         let pending = self.spawn_source(source);
         let cancel = pending.cancel.clone();
         self.controls
             .with_cancels(|registry| registry.prefetched = Some(cancel));
         debug!(track_id = %pending.track_id, "prefetched stream buffering started");
-        self.prefetched = Some(pending);
+        self.decode.prepare(pending, self.decode_epoch);
     }
 
     pub(super) fn handle_pause(&mut self, paused: bool) {
@@ -150,58 +108,23 @@ impl AudioWorker {
     }
 
     pub(super) fn handle_seek(&mut self, track_id: Id, position_ms: u64) {
-        if self.segments.front().map(|s| s.track_id) != Some(track_id) {
+        if let Some(opening) = self.opening.as_mut() {
+            if self.active == Some(track_id) {
+                opening.seek = Some(position_ms);
+            }
             return;
         }
-        let Some(active) = self.active.as_mut().filter(|a| a.track_id == track_id) else {
+        if self.segments.front().map(|segment| segment.track_id) != Some(track_id) {
+            return;
+        }
+        if self.active != Some(track_id) {
             self.emit(AudioEvent::ReloadRequired {
                 track_id,
                 position_ms,
             });
             return;
-        };
-        self.pending_pcm.clear();
-        self.pending_offset = 0;
-        if let Some(output) = &self.output {
-            output.flush_queued();
-            output.shared.set_paused(true);
-            self.priming = true;
         }
-        match active.decoder.seek(position_ms) {
-            Ok(SeekOutcome::Sought(actual_ms)) => {
-                active.converter.reset();
-                if let Some(output) = &self.output {
-                    self.segments.clear();
-                    self.segments.push_back(TrackSegment::new(
-                        track_id,
-                        output.produced_samples,
-                        actual_ms,
-                        false,
-                    ));
-                }
-                self.update_adoption_candidate();
-                self.reporter.mark(track_id, actual_ms, Instant::now());
-                self.emit(AudioEvent::Position {
-                    track_id,
-                    position_ms: actual_ms,
-                });
-            }
-            Ok(SeekOutcome::ReloadRequired) => {
-                self.emit(AudioEvent::ReloadRequired {
-                    track_id,
-                    position_ms,
-                });
-            }
-            Err(err) => {
-                if !active.cancel.is_cancelled() {
-                    warn!(%track_id, position_ms, error = %err, "local audio seek failed");
-                    self.emit(AudioEvent::Error {
-                        track_id,
-                        message: err.to_string(),
-                    });
-                }
-            }
-        }
+        self.start_seek(track_id, position_ms);
     }
 
     pub(super) fn handle_set_output_device(&mut self, device: Option<String>) {
@@ -238,13 +161,12 @@ impl AudioWorker {
     }
 
     pub(super) fn clear_streams(&mut self) {
-        if let Some(active) = self.active.take() {
-            active.cancel.cancel();
-        }
-        if let Some(prefetched) = self.prefetched.take() {
-            prefetched.cancel.cancel();
-        }
         self.controls.cancel_streams();
+        self.decode.stop();
+        self.decode_epoch += 1;
+        self.active = None;
+        self.opening = None;
+        self.seeking = false;
         self.pending_pcm.clear();
         self.pending_offset = 0;
         self.segments.clear();

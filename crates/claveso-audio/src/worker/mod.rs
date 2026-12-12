@@ -6,33 +6,46 @@ use std::time::{Duration, Instant};
 
 use claveso_core::AudioEvent;
 use claveso_core::protocol::Id;
-use tracing::{debug, warn};
+use tracing::warn;
 
 use crate::controller::{Controls, EngineCommand, emit_to};
-
-use crate::output::{ActiveOutput, OutputFactory};
+use crate::decode::DecodedSpec;
+use crate::output::{ActiveOutput, OutputConfig, OutputFactory};
 use crate::segments::{self, PositionReporter, TrackSegment};
-use crate::stream::{StallHook, StreamConfig};
-use crate::track::{ActiveTrack, Decoded, PendingSource};
+use crate::stream::{StallHook, StreamCancelHandle, StreamConfig};
+
+use self::decoder::{DecodeEvent, DecodeLink, DecodePoll};
 
 const IDLE_POLL: Duration = Duration::from_millis(5);
 
 pub(crate) mod commands;
+mod decoder;
 
+struct Opening {
+    seek: Option<u64>,
+}
+
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each flag gates an independent playback state"
+)]
 pub(crate) struct AudioWorker {
     output_factory: Arc<dyn OutputFactory>,
     stream_config: StreamConfig,
     controls: Arc<Controls>,
+    decode: DecodeLink,
+    decode_epoch: u64,
+    opening: Option<Opening>,
     output_device: Option<String>,
     output: Option<ActiveOutput>,
-    active: Option<ActiveTrack>,
-    prefetched: Option<PendingSource>,
+    active: Option<Id>,
     segments: VecDeque<TrackSegment>,
     pending_pcm: Vec<f32>,
     pending_offset: usize,
     paused: bool,
     priming: bool,
     buffering: bool,
+    seeking: bool,
     stall_reported: Arc<AtomicBool>,
     reporter: PositionReporter,
 }
@@ -47,16 +60,19 @@ impl AudioWorker {
             output_factory,
             stream_config,
             controls,
+            decode: DecodeLink::spawn(),
+            decode_epoch: 0,
+            opening: None,
             output_device: None,
             output: None,
             active: None,
-            prefetched: None,
             segments: VecDeque::new(),
             pending_pcm: Vec::with_capacity(16_384),
             pending_offset: 0,
             paused: false,
             priming: false,
             buffering: false,
+            seeking: false,
             stall_reported: Arc::new(AtomicBool::new(false)),
             reporter: PositionReporter::new(Instant::now()),
         }
@@ -66,8 +82,8 @@ impl AudioWorker {
         loop {
             if self.active.is_none() && self.segments.is_empty() {
                 match rx.recv() {
-                    Ok(cmd) => {
-                        if !self.handle_command(cmd) {
+                    Ok(command) => {
+                        if !self.handle_command(command) {
                             return;
                         }
                     }
@@ -75,28 +91,35 @@ impl AudioWorker {
                 }
             }
 
-            while let Ok(cmd) = rx.try_recv() {
-                if !self.handle_command(cmd) {
+            let mut worked = false;
+            while let Ok(command) = rx.try_recv() {
+                if !self.handle_command(command) {
                     return;
+                }
+                worked = true;
+            }
+
+            if self.pending_offset >= self.pending_pcm.len() {
+                match self.decode.poll() {
+                    DecodePoll::Event(event) => {
+                        self.handle_decode(event);
+                        worked = true;
+                    }
+                    DecodePoll::Empty => {}
+                    DecodePoll::Gone => worked |= self.handle_decode_gone(),
                 }
             }
 
             self.check_output_progress();
 
             if self.pending_offset < self.pending_pcm.len() {
-                self.push_pending_pcm();
+                worked |= self.push_pending_pcm() > 0;
             }
 
-            if self.pending_offset < self.pending_pcm.len() {
-                if !self.wait_briefly(rx) {
-                    return;
-                }
+            if worked {
                 continue;
             }
-
-            if self.active.is_some() {
-                self.decode_next_chunk();
-            } else if !self.segments.is_empty() && !self.wait_briefly(rx) {
+            if !self.wait_briefly(rx) {
                 return;
             }
         }
@@ -104,7 +127,7 @@ impl AudioWorker {
 
     fn wait_briefly(&mut self, rx: &Receiver<EngineCommand>) -> bool {
         match rx.recv_timeout(IDLE_POLL) {
-            Ok(cmd) => self.handle_command(cmd),
+            Ok(command) => self.handle_command(command),
             Err(RecvTimeoutError::Timeout) => true,
             Err(RecvTimeoutError::Disconnected) => false,
         }
@@ -129,46 +152,165 @@ impl AudioWorker {
         true
     }
 
-    fn decode_next_chunk(&mut self) {
-        let Some(out_cfg) = self.output.as_ref().map(|o| o.config) else {
+    fn handle_decode(&mut self, event: DecodeEvent) {
+        if event.epoch() != self.decode_epoch {
             return;
-        };
-        let Some(active) = &mut self.active else {
-            return;
-        };
-        let track_id = active.track_id;
-
-        match active.decode_into(out_cfg, &mut self.pending_pcm) {
-            Ok(Decoded::Pcm) => {
-                self.pending_offset = 0;
-                self.push_pending_pcm();
-            }
-            Ok(Decoded::Eof) => {
-                if active.cancel.is_cancelled() {
-                    self.active = None;
-                } else {
-                    self.on_active_track_eof();
-                }
-            }
-            Err(err) => {
-                let cancelled = active.cancel.is_cancelled();
+        }
+        match event {
+            DecodeEvent::Opened {
+                track_id,
+                start_ms,
+                spec,
+                ..
+            } => self.handle_opened(track_id, start_ms, spec),
+            DecodeEvent::OpenFailed {
+                track_id,
+                cancelled,
+                message,
+                ..
+            } => {
+                self.opening = None;
                 self.active = None;
                 if !cancelled {
-                    warn!(%track_id, error = %err, "audio decode failed");
-                    self.emit(AudioEvent::Error {
-                        track_id,
-                        message: err.to_string(),
-                    });
+                    warn!(%track_id, error = %message, "failed to open audio stream");
+                    self.emit(AudioEvent::Error { track_id, message });
+                    self.controls
+                        .with_cancels(|registry| registry.active = None);
+                }
+            }
+            DecodeEvent::Pcm { samples, .. } => {
+                if self.seeking {
+                    self.decode.recycle(samples);
+                } else if self.pending_pcm.is_empty() {
+                    self.pending_pcm = samples;
+                } else {
+                    self.pending_pcm.extend_from_slice(&samples);
+                }
+            }
+            DecodeEvent::Eof { .. } => self.on_active_track_eof(),
+            DecodeEvent::TrackSwitched {
+                track_id,
+                start_ms,
+                cancel,
+                ..
+            } => self.handle_track_switched(track_id, start_ms, cancel),
+            DecodeEvent::Sought {
+                track_id,
+                actual_ms,
+                ..
+            } => self.handle_sought(track_id, actual_ms),
+            DecodeEvent::ReloadRequired {
+                track_id,
+                position_ms,
+                ..
+            } => {
+                self.seeking = false;
+                self.emit(AudioEvent::ReloadRequired {
+                    track_id,
+                    position_ms,
+                });
+            }
+            DecodeEvent::SeekFailed {
+                track_id,
+                cancelled,
+                message,
+                ..
+            } => {
+                self.seeking = false;
+                if !cancelled {
+                    warn!(%track_id, error = %message, "local audio seek failed");
+                    self.emit(AudioEvent::Error { track_id, message });
+                }
+            }
+            DecodeEvent::TrackError {
+                track_id,
+                cancelled,
+                message,
+                ..
+            } => {
+                self.active = None;
+                self.opening = None;
+                if !cancelled {
+                    warn!(%track_id, error = %message, "audio decode failed");
+                    self.emit(AudioEvent::Error { track_id, message });
                 }
                 self.clear_streams();
             }
         }
     }
 
+    fn handle_opened(&mut self, track_id: Id, start_ms: u64, spec: DecodedSpec) {
+        let Some(opening) = self.opening.take() else {
+            return;
+        };
+        let preferred = OutputConfig {
+            sample_rate: spec.sample_rate,
+            channels: spec.channels,
+        };
+        if let Err(err) = self.ensure_output(preferred) {
+            warn!(%track_id, error = %err, "failed to open audio output");
+            self.emit(AudioEvent::Error {
+                track_id,
+                message: err.to_string(),
+            });
+            self.clear_streams();
+            return;
+        }
+        let Some(output) = &self.output else {
+            return;
+        };
+        let start_sample = output.produced_samples;
+        let config = output.config;
+        output.flush_queued();
+        output.shared.set_paused(true);
+        self.segments.clear();
+        self.segments
+            .push_back(TrackSegment::new(track_id, start_sample, start_ms, false));
+        self.priming = true;
+        self.buffering = false;
+        self.reporter.reset();
+        self.decode.start(self.decode_epoch, config);
+        self.update_adoption_candidate();
+        if let Some(position_ms) = opening.seek {
+            self.start_seek(track_id, position_ms);
+        }
+    }
+
+    fn handle_sought(&mut self, track_id: Id, actual_ms: u64) {
+        self.seeking = false;
+        self.pending_pcm.clear();
+        self.pending_offset = 0;
+        let Some(produced) = self.output.as_ref().map(|o| o.produced_samples) else {
+            return;
+        };
+        self.segments.clear();
+        self.segments
+            .push_back(TrackSegment::new(track_id, produced, actual_ms, false));
+        self.update_adoption_candidate();
+        self.reporter.mark(track_id, actual_ms, Instant::now());
+        self.emit(AudioEvent::Position {
+            track_id,
+            position_ms: actual_ms,
+        });
+    }
+
+    fn start_seek(&mut self, track_id: Id, position_ms: u64) {
+        self.pending_pcm.clear();
+        self.pending_offset = 0;
+        self.seeking = true;
+        if let Some(output) = &self.output {
+            output.flush_queued();
+            output.shared.set_paused(true);
+            self.priming = true;
+        }
+        self.decode.seek(self.decode_epoch, track_id, position_ms);
+    }
+
     fn on_active_track_eof(&mut self) {
         let produced = self.output.as_ref().map_or(0, |o| o.produced_samples);
         segments::close_last(&mut self.segments, produced);
         self.active = None;
+        self.opening = None;
         if self.priming {
             self.priming = false;
             if let Some(output) = &self.output
@@ -178,45 +320,41 @@ impl AudioWorker {
             }
         }
 
-        let Some(next) = self.prefetched.take() else {
-            self.controls
-                .with_cancels(|registry| registry.active = None);
-            return;
-        };
-        let Some(out_cfg) = self.output.as_ref().map(|o| o.config) else {
-            next.cancel.cancel();
-            return;
-        };
-
-        let cancel = next.cancel.clone();
-        self.controls.with_cancels(|registry| {
-            registry.active = Some(cancel);
-            registry.prefetched = None;
-        });
-        let (decoder, opened) = next.open_decoder();
-        match decoder {
-            Ok(decoder) => {
-                debug!(track_id = %opened.track_id, "promoted prefetched track gaplessly");
-                self.segments.push_back(TrackSegment::new(
-                    opened.track_id,
-                    produced,
-                    opened.start_ms,
-                    true,
-                ));
-                self.active = Some(ActiveTrack::new(decoder, opened, out_cfg));
-            }
-            Err(err) => {
-                if !opened.cancel.is_cancelled() {
-                    warn!(track_id = %opened.track_id, error = %err, "failed to open prefetched track");
-                }
-                opened.cancel.cancel();
-            }
-        }
+        self.controls
+            .with_cancels(|registry| registry.active = None);
     }
 
-    fn push_pending_pcm(&mut self) {
-        let Some(output) = &mut self.output else {
+    fn handle_track_switched(&mut self, track_id: Id, start_ms: u64, cancel: StreamCancelHandle) {
+        self.active = Some(track_id);
+        let Some(produced) = self.output.as_ref().map(|o| o.produced_samples) else {
             return;
+        };
+        self.segments
+            .push_back(TrackSegment::new(track_id, produced, start_ms, true));
+        self.controls
+            .with_cancels(|registry| registry.active = Some(cancel));
+        self.update_adoption_candidate();
+    }
+
+    fn handle_decode_gone(&mut self) -> bool {
+        let Some(track_id) = self
+            .active
+            .or_else(|| self.segments.front().map(|segment| segment.track_id))
+        else {
+            return false;
+        };
+        warn!(%track_id, "audio decoder thread stopped");
+        self.emit(AudioEvent::Error {
+            track_id,
+            message: "audio decoder thread stopped".to_owned(),
+        });
+        self.clear_streams();
+        true
+    }
+
+    fn push_pending_pcm(&mut self) -> usize {
+        let Some(output) = &mut self.output else {
+            return 0;
         };
         let written = output.push(&self.pending_pcm[self.pending_offset..]);
         self.pending_offset += written;
@@ -227,9 +365,11 @@ impl AudioWorker {
             }
         }
         if self.pending_offset >= self.pending_pcm.len() {
-            self.pending_pcm.clear();
+            let buffer = std::mem::take(&mut self.pending_pcm);
             self.pending_offset = 0;
+            self.decode.recycle(buffer);
         }
+        written
     }
 
     fn check_output_progress(&mut self) {
@@ -315,5 +455,11 @@ impl AudioWorker {
                 },
             );
         })
+    }
+}
+
+impl Drop for AudioWorker {
+    fn drop(&mut self) {
+        self.handle_stop();
     }
 }

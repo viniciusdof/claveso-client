@@ -153,7 +153,7 @@ fn create_controls(hwnd: Option<NonZeroIsize>) -> Option<OsMediaControls> {
     };
 
     let config = PlatformConfig {
-        dbus_name: "org.claveso.client",
+        dbus_name: "com.viniciusdof.claveso",
         display_name: "Claveso",
         hwnd: raw_hwnd,
     };
