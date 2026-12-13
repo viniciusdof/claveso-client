@@ -1,18 +1,23 @@
 use claveso_core::Command;
 use claveso_core::format as fmt;
 use claveso_core::page_query;
+use claveso_core::protocol::FavoriteKind;
 
 use super::{Action, Row, ScreenView, play_track};
 use crate::state::{AppState, Route};
 
-fn empty(mut view: ScreenView, placeholder: &str) -> ScreenView {
+pub(crate) fn empty(mut view: ScreenView, placeholder: &str) -> ScreenView {
     if view.rows.is_empty() {
         view.intro = Some(placeholder.to_owned());
     }
     view
 }
 
-fn load_more(total: i64, cursor: i64, query: impl Fn(i64) -> Command + 'static) -> Option<Row> {
+pub(crate) fn load_more(
+    total: i64,
+    cursor: i64,
+    query: impl Fn(i64) -> Command + 'static,
+) -> Option<Row> {
     if total <= cursor {
         return None;
     }
@@ -24,7 +29,14 @@ fn load_more(total: i64, cursor: i64, query: impl Fn(i64) -> Command + 'static) 
 }
 
 pub(crate) fn albums(state: &AppState) -> ScreenView {
-    let mut out = ScreenView::new("Albums", fmt::plural(state.library.albums_total, "album"));
+    let mut out = ScreenView::new(
+        "Albums",
+        format!(
+            "{}{}",
+            fmt::plural(state.library.albums_total, "album"),
+            filter_note(&state.library.filter)
+        ),
+    );
     out.rows = state
         .library
         .albums
@@ -39,6 +51,7 @@ pub(crate) fn albums(state: &AppState) -> ScreenView {
                 ),
                 Action::Go(Route::AlbumDetail(album.id)),
             )
+            .favorite(FavoriteKind::Album, album.id, album.favorite)
         })
         .collect();
     empty(out, "No albums in this library yet.")
@@ -47,7 +60,11 @@ pub(crate) fn albums(state: &AppState) -> ScreenView {
 pub(crate) fn artists(state: &AppState) -> ScreenView {
     let mut out = ScreenView::new(
         "Artists",
-        fmt::plural(state.library.artists_total, "artist"),
+        format!(
+            "{}{}",
+            fmt::plural(state.library.artists_total, "artist"),
+            filter_note(&state.library.filter)
+        ),
     );
     out.rows = state
         .library
@@ -59,9 +76,39 @@ pub(crate) fn artists(state: &AppState) -> ScreenView {
                 "",
                 Action::Go(Route::ArtistDetail(artist.id)),
             )
+            .favorite(FavoriteKind::Artist, artist.id, artist.favorite)
         })
         .collect();
     empty(out, "No artists in this library yet.")
+}
+
+pub(crate) fn filter_note(filter: &claveso_core::LibraryFilter) -> String {
+    let mut parts = Vec::new();
+    if filter.favorites_only {
+        parts.push("Favorites".to_owned());
+    }
+    if filter.sort != claveso_core::protocol::AlbumSort::Title {
+        parts.push(format!("Sort: {sort}", sort = sort_label(filter.sort)));
+    }
+    let query = filter.to_query_string();
+    if !query.is_empty() {
+        parts.push(query);
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", parts.join(" · "))
+    }
+}
+
+fn sort_label(sort: claveso_core::protocol::AlbumSort) -> &'static str {
+    match sort {
+        claveso_core::protocol::AlbumSort::Title => "Title",
+        claveso_core::protocol::AlbumSort::Artist => "Artist",
+        claveso_core::protocol::AlbumSort::ReleaseDate => "Release Date",
+        claveso_core::protocol::AlbumSort::Added => "Added",
+        claveso_core::protocol::AlbumSort::Random => "Random",
+    }
 }
 
 pub(crate) fn playlists(state: &AppState) -> ScreenView {
@@ -119,7 +166,13 @@ pub(crate) fn history(state: &AppState) -> ScreenView {
                 None => fmt::history_outcome(entry),
             };
             match entry.track_id {
-                Some(id) => Row::new(title, desc, play_track(id)).track(id),
+                Some(id) => {
+                    let mut row = Row::new(title, desc, play_track(id)).track(id);
+                    if let Some(track) = &entry.track {
+                        row = row.favorite(FavoriteKind::Track, track.id, track.favorite);
+                    }
+                    row
+                }
                 None => Row::new(title, desc, Action::None),
             }
         })

@@ -37,6 +37,44 @@ pub(super) fn playlist_name(state: &AppState, rename: Option<Id>) -> OverlayView
     }
 }
 
+pub(super) fn filters(state: &AppState) -> OverlayView {
+    OverlayView {
+        title: " Library Filters ".to_owned(),
+        hint: "[Enter] Apply  [Esc] Cancel".to_owned(),
+        body: OverlayBody::Prompt {
+            label: "genre:Jazz year:1974 compilation:only|exclude|any",
+            value: state.library.filter.to_query_string(),
+        },
+    }
+}
+
+pub(super) fn genres(state: &AppState) -> OverlayView {
+    let mut rows = vec![Row::new("All genres", "", Action::SelectGenre(None))];
+    rows.extend(
+        state
+            .library
+            .genres
+            .iter()
+            .map(|genre| Row::new(genre.clone(), "", Action::SelectGenre(Some(genre.clone())))),
+    );
+    let highlight = state.library.filter.genre.as_ref().map_or(0, |current| {
+        state
+            .library
+            .genres
+            .iter()
+            .position(|genre| genre == current)
+            .map_or(0, |index| index + 1)
+    });
+    OverlayView {
+        title: " Pick a Genre ".to_owned(),
+        hint: "[Enter] Apply  [Esc] Cancel".to_owned(),
+        body: OverlayBody::List {
+            rows,
+            highlight: Some(highlight),
+        },
+    }
+}
+
 pub(super) fn add_to_playlist(state: &AppState) -> OverlayView {
     let mut rows = vec![Row::new(
         "+ New playlist…",

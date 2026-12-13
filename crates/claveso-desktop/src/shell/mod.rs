@@ -9,6 +9,16 @@ use crate::theme::{RADIUS, TYPE_CAPTION, size, space};
 use crate::{icons, overlays, screens};
 
 pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
+    let started = std::time::Instant::now();
+    let out = build(state, cx);
+    tracing::trace!(
+        elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0,
+        "shell view"
+    );
+    out
+}
+
+fn build(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let p = state.palette();
     cx.caption_color(p.soft);
     let insets = cx.chrome_insets();
@@ -46,8 +56,10 @@ fn main_pane(state: &AppState, compact: bool) -> El {
         Route::Home => screens::home::view(state),
         Route::Search => screens::search::view(state),
         Route::Albums => screens::library::albums(state),
+        Route::Tracks => screens::tracks::view(state),
         Route::Artists => screens::library::artists(state),
         Route::Playlists => screens::library::playlists(state),
+        Route::Favorites => screens::favorites::view(state),
         Route::History => screens::library::history(state),
         Route::AlbumDetail(id) => screens::album::view(state, id, compact),
         Route::ArtistDetail(id) => screens::artist::view(state, id),
@@ -69,7 +81,7 @@ fn main_pane(state: &AppState, compact: bool) -> El {
     if let Some(banner) = &state.banner {
         pane = pane.child(banner_view(state, banner));
     }
-    if matches!(state.route, Route::AlbumDetail(_)) {
+    if matches!(state.route, Route::AlbumDetail(_) | Route::Tracks) {
         pane.child(body.grow(1.0).shrink().min_h(0.0))
     } else {
         pane.child(

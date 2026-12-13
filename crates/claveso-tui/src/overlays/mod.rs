@@ -49,6 +49,8 @@ pub(crate) fn view(state: &AppState) -> Option<OverlayView> {
     Some(match state.overlay()? {
         Overlay::Modal(Modal::SignIn) => modals::sign_in(),
         Overlay::Modal(Modal::NewPlaylist) => modals::playlist_name(state, None),
+        Overlay::Modal(Modal::Filters) => modals::filters(state),
+        Overlay::Modal(Modal::Genres) => modals::genres(state),
         Overlay::Modal(Modal::RenamePlaylist(id)) => modals::playlist_name(state, Some(id)),
         Overlay::Modal(Modal::AddToPlaylist) => modals::add_to_playlist(state),
         Overlay::Modal(Modal::ConfirmDeletePlaylist(id)) => modals::confirm_delete(state, id),

@@ -1,4 +1,5 @@
 use claveso_core::format as fmt;
+use claveso_core::protocol::FavoriteKind;
 
 use super::{Action, Row, ScreenView, play_track};
 use crate::state::{AppState, Route};
@@ -34,6 +35,7 @@ pub(crate) fn view(state: &AppState) -> ScreenView {
                 play_track(track.id),
             )
             .track(track.id)
+            .favorite(FavoriteKind::Track, track.id, track.favorite)
         }));
     }
     if !res.albums.is_empty() {
@@ -44,6 +46,7 @@ pub(crate) fn view(state: &AppState) -> ScreenView {
                     fmt::artists(&album.artists),
                     Action::Go(Route::AlbumDetail(album.id)),
                 )
+                .favorite(FavoriteKind::Album, album.id, album.favorite)
             }));
     }
     if !res.artists.is_empty() {
@@ -54,7 +57,15 @@ pub(crate) fn view(state: &AppState) -> ScreenView {
                     "",
                     Action::Go(Route::ArtistDetail(artist.id)),
                 )
+                .favorite(FavoriteKind::Artist, artist.id, artist.favorite)
             }));
+    }
+    if state.search_next.is_some() {
+        out.rows.push(Row::new(
+            "Load more…",
+            "Next page of results",
+            Action::LoadMoreSearch,
+        ));
     }
     out
 }

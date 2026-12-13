@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use claveso_core::protocol::{
-    Album, ArtistDetail, ConnectDevice, Credit, HistoryEntry, HistoryKind, Id, Role, SearchResults,
-    Track,
+    Album, Artist, ArtistDetail, ConnectDevice, Credit, Favorite, HistoryEntry, HistoryKind, Id,
+    Role, SearchResults, Track,
 };
 use claveso_core::testing::{
     FakeServer, Fixtures, album, album_detail, artist, artist_ref, device, playlist, synced_lyrics,
@@ -59,6 +59,31 @@ pub(crate) fn fixtures() -> Fixtures {
     };
     let ram = album_detail(ram, vec![instant_crush.clone()]);
     let embedded = track(777, "Embedded Only", &ram.album);
+    let aerodynamic = track(888, "Aerodynamic", &ram.album);
+    let digital_love = Track {
+        genres: vec!["Electronic".to_owned()],
+        ..track(889, "Digital Love", &ram.album)
+    };
+    let favorites = vec![
+        Favorite::Track {
+            track: Track {
+                favorite: true,
+                ..instant_crush.clone()
+            },
+        },
+        Favorite::Album {
+            album: Album {
+                favorite: true,
+                ..ram.album.clone()
+            },
+        },
+        Favorite::Artist {
+            artist: Artist {
+                favorite: true,
+                ..artist(10, "Daft Punk")
+            },
+        },
+    ];
     Fixtures {
         username: "vinicius".to_owned(),
         devices: vec![
@@ -91,6 +116,8 @@ pub(crate) fn fixtures() -> Fixtures {
         )]
         .into(),
         playlists: vec![playlist(300, "Late Night Vinyl", &[instant_crush])],
+        tracks: vec![aerodynamic, digital_love],
+        favorites,
         history: vec![HistoryEntry {
             track_id: Some(Id::from(777)),
             track: Some(embedded),

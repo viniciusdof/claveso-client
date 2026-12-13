@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use claveso_sdk::protocol::{
-    Album, AlbumDetail, Artist, ArtistDetail, HistoryEntry, Id, Lyrics, Page, Playlist,
-    PlaylistDetail, SearchResults, Track,
+    Album, AlbumDetail, Artist, ArtistDetail, Favorite, FavoriteKind, HistoryEntry, Id, Lyrics,
+    Page, Playlist, PlaylistDetail, SearchResults, Track,
 };
 
 use crate::{CoreError, RequestId};
@@ -53,6 +53,27 @@ pub enum Event {
         /// Track metadata.
         track: Box<Track>,
     },
+    /// Page of tracks returned for [`crate::Command::LoadTracks`].
+    TracksLoaded {
+        /// Correlated command request id.
+        request_id: RequestId,
+        /// Page of tracks.
+        page: Page<Track>,
+    },
+    /// Genres returned for [`crate::Command::LoadGenres`].
+    GenresLoaded {
+        /// Correlated command request id.
+        request_id: RequestId,
+        /// Genre names, sorted.
+        genres: Vec<String>,
+    },
+    /// Page of favorites returned for [`crate::Command::LoadFavorites`].
+    FavoritesLoaded {
+        /// Correlated command request id.
+        request_id: RequestId,
+        /// Tracks, albums, and artists mixed newest first.
+        page: Page<Favorite>,
+    },
     /// Search results returned for [`crate::Command::Search`].
     SearchCompleted {
         /// Correlated command request id.
@@ -96,6 +117,17 @@ pub enum Event {
         request_id: RequestId,
         /// Page of history entries.
         page: Page<HistoryEntry>,
+    },
+    /// Favorite mark changed after [`crate::Command::SetFavorite`].
+    FavoriteChanged {
+        /// Correlated command request id.
+        request_id: RequestId,
+        /// What the favorite points at.
+        kind: FavoriteKind,
+        /// Identifier of the track, album, or artist.
+        id: Id,
+        /// Whether it is now favorited.
+        favorite: bool,
     },
     /// Album cover cached on disk and ready to display.
     CoverReady {

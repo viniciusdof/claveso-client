@@ -4,9 +4,10 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use claveso_sdk::ConnectState;
 use claveso_sdk::protocol::{
-    Album, AlbumDetail, Artist, ArtistDetail, ArtistListQuery, CurrentUser, HistoryEntry,
-    HistoryReceipt, Id, ListQuery, Lyrics, NewHistoryEntry, Page, PageQuery, Playlist,
-    PlaylistDetail, SearchQuery, SearchResults, ServerInfo, SessionCommand, SignInResponse, Track,
+    Album, AlbumDetail, Artist, ArtistDetail, ArtistListQuery, CurrentUser, Favorite, FavoriteKind,
+    HistoryEntry, HistoryReceipt, Id, ListQuery, Lyrics, NewHistoryEntry, Page, PageQuery,
+    Playlist, PlaylistDetail, SearchQuery, SearchResults, ServerInfo, SessionCommand,
+    SignInResponse, Track, TrackListQuery, UserListenRule,
 };
 use tokio::sync::watch;
 
@@ -20,6 +21,8 @@ pub struct CoverPayload {
     pub content_type: String,
     /// Encoded image bytes.
     pub bytes: Bytes,
+    /// Validator to send back as `if_none_match`; changes when the cover is replaced.
+    pub etag: Option<String>,
 }
 
 /// Async Connect session handle abstracted behind [`ServerGateway`].
@@ -74,6 +77,26 @@ pub trait ServerGateway: Send + Sync {
     /// Fetches an album and its tracks.
     async fn album(&self, id: Id) -> Result<AlbumDetail, CoreError>;
 
+    /// Adds or removes the user's favorite mark on a track, album, or artist.
+    async fn set_favorite(
+        &self,
+        kind: FavoriteKind,
+        id: Id,
+        favorite: bool,
+    ) -> Result<(), CoreError>;
+
+    /// Fetches a page of tracks, by title.
+    async fn tracks_page(&self, query: &TrackListQuery) -> Result<Page<Track>, CoreError>;
+
+    /// Lists the genres of the tracks the user can access.
+    async fn genres(&self) -> Result<Vec<String>, CoreError>;
+
+    /// Fetches the listen rule that applies to the signed-in user.
+    async fn listen_rule(&self) -> Result<UserListenRule, CoreError>;
+
+    /// Fetches the user's favorites, newest first.
+    async fn favorites(&self, query: &PageQuery) -> Result<Page<Favorite>, CoreError>;
+
     /// Fetches several tracks in one request.
     async fn tracks(&self, ids: &[Id]) -> Result<Vec<Track>, CoreError>;
 
@@ -86,9 +109,13 @@ pub trait ServerGateway: Send + Sync {
     /// Fetches lyrics for a track.
     async fn lyrics(&self, id: Id) -> Result<Option<Lyrics>, CoreError>;
 
-    /// Fetches an album cover image.
-    async fn album_cover(&self, album_id: Id, size: Option<u32>)
-    -> Result<CoverPayload, CoreError>;
+    /// Fetches an album cover image, or `None` when `if_none_match` still matches it.
+    async fn album_cover(
+        &self,
+        album_id: Id,
+        size: Option<u32>,
+        if_none_match: Option<&str>,
+    ) -> Result<Option<CoverPayload>, CoreError>;
 
     /// Fetches a page of user playlists.
     async fn playlists(&self, query: &PageQuery) -> Result<Page<Playlist>, CoreError>;

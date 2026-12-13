@@ -35,6 +35,11 @@ pub(crate) enum KeyAction {
     MoveUp,
     MoveDown,
     Filter,
+    Favorite,
+    FavoritesOnly,
+    Sort,
+    LibraryFilters,
+    Genres,
 }
 
 impl KeyAction {
@@ -60,6 +65,8 @@ impl KeyAction {
             Self::Go(Route::Artists) => "Go to Artists",
             Self::Go(Route::Playlists) => "Go to Playlists",
             Self::Go(Route::History) => "Go to History",
+            Self::Go(Route::Tracks) => "Go to Tracks",
+            Self::Go(Route::Favorites) => "Go to Favorites",
             Self::Go(_) => "Go to Settings",
             Self::NewPlaylist => "New playlist",
             Self::Theme => "Toggle dark / light theme",
@@ -79,6 +86,11 @@ impl KeyAction {
             Self::MoveUp => "Move playlist entry up",
             Self::MoveDown => "Move playlist entry down",
             Self::Filter => "Filter album tracks",
+            Self::LibraryFilters => "Filter library (genre/year/compilation)",
+            Self::Genres => "Pick a genre",
+            Self::Favorite => "Favorite / unfavorite selection",
+            Self::FavoritesOnly => "Show favorites only in Albums and Artists",
+            Self::Sort => "Cycle album sort (Title → Artist → Date → Added)",
         }
     }
 }
@@ -120,6 +132,8 @@ pub(crate) const KEYMAP: &[Binding] = &[
     bind(&["4"], "4", KeyAction::Go(Route::Playlists)),
     bind(&["5"], "5", KeyAction::Go(Route::History)),
     bind(&["6"], "6", KeyAction::Go(Route::Settings)),
+    bind(&["7"], "7", KeyAction::Go(Route::Tracks)),
+    bind(&["8"], "8", KeyAction::Go(Route::Favorites)),
     bind(&["n"], "n", KeyAction::NewPlaylist),
     bind(&["t"], "t", KeyAction::Theme),
     bind(&["?"], "?", KeyAction::Help),
@@ -142,6 +156,11 @@ pub(crate) const TERMINAL_KEYMAP: &[Binding] = &[
     bind(&["shift+k"], "K", KeyAction::MoveUp),
     bind(&["shift+j"], "J", KeyAction::MoveDown),
     bind(&["f"], "f", KeyAction::Filter),
+    bind(&["s"], "s", KeyAction::Favorite),
+    bind(&["shift+s"], "S", KeyAction::FavoritesOnly),
+    bind(&["shift+o"], "O", KeyAction::Sort),
+    bind(&["shift+f"], "F", KeyAction::LibraryFilters),
+    bind(&["g"], "g", KeyAction::Genres),
 ];
 
 pub(crate) fn lookup(map: &[Binding], key: &KeyEvent) -> Option<KeyAction> {

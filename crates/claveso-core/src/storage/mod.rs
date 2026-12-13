@@ -17,6 +17,7 @@ use tracing::debug;
 use crate::CoreError;
 use crate::config::ProfileId;
 
+pub(crate) use self::covers::CoverImage;
 pub(crate) use self::history::PendingHistoryRow;
 
 /// Default total cover cache budget in bytes (200 MiB).
@@ -52,6 +53,7 @@ CREATE TABLE IF NOT EXISTS cover_cache (
     file_name TEXT NOT NULL,
     byte_len INTEGER NOT NULL,
     last_accessed INTEGER NOT NULL,
+    etag TEXT,
     PRIMARY KEY (profile_id, album_id, size)
 ) STRICT;
 

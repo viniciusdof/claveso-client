@@ -7,7 +7,11 @@ use super::LocalStore;
 use crate::config::{ProfileId, ServerProfile};
 use crate::protocol::HistoryKind;
 use crate::testing::temp_root;
-use crate::{CoreError, storage::covers::MAX_COVER_BYTES, storage::history::MAX_HISTORY_ATTEMPTS};
+use crate::{
+    CoreError,
+    storage::covers::{CoverImage, MAX_COVER_BYTES},
+    storage::history::MAX_HISTORY_ATTEMPTS,
+};
 
 #[test]
 fn profiles_and_history_outbox_roundtrip() -> Result<(), CoreError> {
@@ -107,7 +111,17 @@ fn clear_cache_keeps_profiles_and_pending_history() -> Result<(), CoreError> {
     let prod = ProfileId::new("prod")?;
     store.put_metadata(&prod, "track", "1", &"payload", 100)?;
     assert_eq!(store.cache_used_bytes()?, 0);
-    let cover = store.put_cover(&prod, Id::from(1), Some(256), "image/jpeg", &[1; 6], 100)?;
+    let cover = store.put_cover(
+        &prod,
+        Id::from(1),
+        Some(256),
+        &CoverImage {
+            content_type: "image/jpeg",
+            bytes: &[1; 6],
+            etag: None,
+        },
+        100,
+    )?;
     assert_eq!(store.cache_used_bytes()?, 6);
 
     store.clear_cache()?;
@@ -148,14 +162,70 @@ fn a_smaller_budget_evicts_old_covers_without_a_new_insert() -> Result<(), CoreE
     let dir = temp_root("store-budget");
     let mut store = LocalStore::open_in_memory(&dir)?;
     let prod = ProfileId::new("prod")?;
-    let old = store.put_cover(&prod, Id::from(1), Some(256), "image/jpeg", &[1; 6], 100)?;
-    let new = store.put_cover(&prod, Id::from(2), Some(256), "image/jpeg", &[2; 6], 200)?;
+    let old = store.put_cover(
+        &prod,
+        Id::from(1),
+        Some(256),
+        &CoverImage {
+            content_type: "image/jpeg",
+            bytes: &[1; 6],
+            etag: None,
+        },
+        100,
+    )?;
+    let new = store.put_cover(
+        &prod,
+        Id::from(2),
+        Some(256),
+        &CoverImage {
+            content_type: "image/jpeg",
+            bytes: &[2; 6],
+            etag: None,
+        },
+        200,
+    )?;
 
     store.set_max_cover_cache_bytes(8);
     store.enforce_cover_budget()?;
     assert!(!old.exists());
     assert!(new.is_file());
-    assert_eq!(store.get_cover(&prod, Id::from(1), Some(256), 300)?, None);
+    assert!(store.get_cover(&prod, Id::from(1), Some(256))?.is_none());
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn cover_etag_is_stored_and_touch_does_not_rewrite_the_file() -> Result<(), CoreError> {
+    let dir = temp_root("store-cover-etag");
+    let store = LocalStore::open_in_memory(&dir)?;
+    let prod = ProfileId::new("prod")?;
+    let path = store.put_cover(
+        &prod,
+        Id::from(1),
+        Some(256),
+        &CoverImage {
+            content_type: "image/jpeg",
+            bytes: &[1; 4],
+            etag: Some("\"v1\""),
+        },
+        100,
+    )?;
+
+    let cached = store
+        .get_cover(&prod, Id::from(1), Some(256))?
+        .ok_or_else(|| CoreError::Storage("cover missing".to_owned()))?;
+    assert_eq!(cached.etag.as_deref(), Some("\"v1\""));
+    assert_eq!(cached.last_accessed, 100);
+    assert_eq!(cached.path, path);
+
+    store.touch_cover(&prod, Id::from(1), Some(256), 900)?;
+    let cached = store
+        .get_cover(&prod, Id::from(1), Some(256))?
+        .ok_or_else(|| CoreError::Storage("cover missing".to_owned()))?;
+    assert_eq!(cached.last_accessed, 900);
+    assert_eq!(cached.path, path);
+    assert!(path.is_file());
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())
@@ -168,29 +238,81 @@ fn cover_cache_evicts_least_recently_used_and_enforces_size_limit() -> Result<()
     store.set_max_cover_cache_bytes(10);
     let prod = ProfileId::new("prod")?;
 
-    let first = store.put_cover(&prod, Id::from(1), Some(256), "image/jpeg", &[1; 6], 100)?;
+    let first = store.put_cover(
+        &prod,
+        Id::from(1),
+        Some(256),
+        &CoverImage {
+            content_type: "image/jpeg",
+            bytes: &[1; 6],
+            etag: None,
+        },
+        100,
+    )?;
     assert!(first.is_file());
-    let second = store.put_cover(&prod, Id::from(2), Some(256), "image/png", &[2; 6], 200)?;
+    let second = store.put_cover(
+        &prod,
+        Id::from(2),
+        Some(256),
+        &CoverImage {
+            content_type: "image/png",
+            bytes: &[2; 6],
+            etag: None,
+        },
+        200,
+    )?;
     assert!(second.is_file());
     assert!(
         !first.exists(),
         "oldest cover should be evicted under budget"
     );
-    assert_eq!(store.get_cover(&prod, Id::from(1), Some(256), 300)?, None);
+    assert!(store.get_cover(&prod, Id::from(1), Some(256))?.is_none());
     assert_eq!(
-        store.get_cover(&prod, Id::from(2), Some(256), 300)?,
+        store
+            .get_cover(&prod, Id::from(2), Some(256))?
+            .map(|cover| cover.path),
         Some(second)
     );
 
     let oversized = vec![0u8; MAX_COVER_BYTES + 1];
     assert!(matches!(
-        store.put_cover(&prod, Id::from(3), None, "image/jpeg", &oversized, 400),
+        store.put_cover(
+            &prod,
+            Id::from(3),
+            None,
+            &CoverImage {
+                content_type: "image/jpeg",
+                bytes: &oversized,
+                etag: None,
+            },
+            400,
+        ),
         Err(CoreError::Storage(_))
     ));
 
-    let jpg_path = store.put_cover(&prod, Id::from(4), Some(256), "image/jpeg", &[3; 4], 500)?;
+    let jpg_path = store.put_cover(
+        &prod,
+        Id::from(4),
+        Some(256),
+        &CoverImage {
+            content_type: "image/jpeg",
+            bytes: &[3; 4],
+            etag: None,
+        },
+        500,
+    )?;
     assert!(jpg_path.is_file());
-    let png_path = store.put_cover(&prod, Id::from(4), Some(256), "image/png", &[4; 4], 600)?;
+    let png_path = store.put_cover(
+        &prod,
+        Id::from(4),
+        Some(256),
+        &CoverImage {
+            content_type: "image/png",
+            bytes: &[4; 4],
+            etag: None,
+        },
+        600,
+    )?;
     assert!(png_path.is_file());
     assert!(!jpg_path.exists(), "replaced format file should be removed");
 

@@ -1,12 +1,16 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use claveso_core::protocol::{Album, Id, PlaylistDetail, Track};
+use claveso_core::protocol::SearchQuery;
+use claveso_core::protocol::{Album, AlbumSort, Favorite, Id, Page, PlaylistDetail, Track};
 use claveso_core::{
-    AuthState, Command, Event, absorb_page, album_query, artist_query, next_page_offset, page_query,
+    AuthState, Command, Event, absorb_page, absorb_search, album_query, artist_query,
+    next_page_offset, next_search_offset, page_query, tracks_query,
 };
 
-use super::{AppState, Banner, COVER_LARGE, COVER_THUMB, Detail, Library, Modal, Route};
+use super::{
+    AppState, Banner, COVER_LARGE, COVER_THUMB, Detail, Library, Modal, Route, SEARCH_LIMIT,
+};
 
 const HOME_ALBUM_COVERS: usize = 5;
 
@@ -75,7 +79,7 @@ impl AppState {
                         next_page_offset(self.library.albums_total, self.library.albums_cursor)
                 {
                     self.dispatch(Command::LoadAlbums {
-                        query: album_query(Some(offset)),
+                        query: album_query(&self.library.filter, Some(offset)),
                     });
                 }
             }
@@ -115,10 +119,12 @@ impl AppState {
                         next_page_offset(self.library.artists_total, self.library.artists_cursor)
                 {
                     self.dispatch(Command::LoadArtists {
-                        query: artist_query(Some(offset)),
+                        query: artist_query(&self.library.filter, Some(offset)),
                     });
                 }
             }
+            Event::TracksLoaded { page, .. } => self.absorb_tracks(page),
+            Event::FavoritesLoaded { page, .. } => self.absorb_favorites(page),
             Event::HistoryLoaded { page, .. } => {
                 for track in page.items.iter().filter_map(|entry| entry.track.as_ref()) {
                     self.ensure_track_cover(track, COVER_THUMB);
@@ -167,20 +173,13 @@ impl AppState {
             }
             Event::SearchCompleted {
                 request_id,
+                query,
                 results,
-                ..
             } => {
                 if self.pending.search != Some(request_id) {
                     return;
                 }
-                self.remember_tracks(&results.tracks);
-                for album in &results.albums {
-                    self.ensure_album_cover(album, COVER_THUMB);
-                }
-                for track in &results.tracks {
-                    self.ensure_track_cover(track, COVER_THUMB);
-                }
-                self.library.search_results = Some(*results);
+                self.apply_search_page(query, *results);
             }
             Event::PlaylistLoaded { detail, .. } => self.apply_playlist_detail(detail),
             Event::PlaylistUpdated { detail, .. } => {
@@ -200,6 +199,19 @@ impl AppState {
             } => {
                 self.library.track_lyrics.insert(track_id, lyrics);
             }
+            Event::FavoriteChanged {
+                kind, id, favorite, ..
+            } => {
+                self.apply_favorite(kind, id, favorite);
+                if self.route == Route::Favorites {
+                    self.dispatch(Command::LoadFavorites {
+                        query: page_query(None),
+                    });
+                }
+            }
+            Event::GenresLoaded { genres, .. } => {
+                self.library.genres = genres;
+            }
             Event::CoverReady {
                 request_id,
                 album_id,
@@ -218,6 +230,7 @@ impl AppState {
                 }
             }
             Event::Error { request_id, error } => {
+                self.tracks_loading = false;
                 if request_id.is_some_and(|id| self.covers.take_failed(id)) {
                     return;
                 }
@@ -229,8 +242,57 @@ impl AppState {
             Event::AlbumsLoaded { .. }
             | Event::ArtistsLoaded { .. }
             | Event::PlaylistsLoaded { .. }
+            | Event::TracksLoaded { .. }
+            | Event::FavoritesLoaded { .. }
             | Event::HistoryLoaded { .. } => {}
         }
+    }
+
+    fn absorb_tracks(&mut self, page: Page<Track>) {
+        self.tracks_loading = false;
+        self.remember_tracks(&page.items);
+        absorb_page(
+            &mut self.library.tracks,
+            &mut self.library.tracks_total,
+            &mut self.library.tracks_cursor,
+            page,
+        );
+    }
+
+    pub(crate) fn maybe_load_more_tracks(&mut self, near_end: bool) {
+        if !near_end
+            || self.tracks_loading
+            || self.library.tracks_total <= self.library.tracks_cursor
+        {
+            return;
+        }
+        self.tracks_loading = true;
+        self.dispatch(Command::LoadTracks {
+            query: tracks_query(&self.library.filter, Some(self.library.tracks_cursor)),
+        });
+    }
+
+    fn absorb_favorites(&mut self, page: Page<Favorite>) {
+        for favorite in &page.items {
+            match favorite {
+                Favorite::Track { track } => {
+                    self.ensure_track_cover(track, COVER_THUMB);
+                    self.library.track_cache.insert(track.id, track.clone());
+                }
+                Favorite::Album { album } => self.ensure_album_cover(album, COVER_THUMB),
+                Favorite::Artist { .. } => {}
+            }
+        }
+        absorb_page(
+            &mut self.library.favorites,
+            &mut self.library.favorites_total,
+            &mut self.library.favorites_cursor,
+            page,
+        );
+        let mut seen = HashSet::new();
+        self.library
+            .favorites
+            .retain(|favorite| seen.insert(favorite_key(favorite)));
     }
 
     fn apply_playlist_detail(&mut self, detail: Box<PlaylistDetail>) {
@@ -308,6 +370,73 @@ impl AppState {
         self.popover = None;
     }
 
+    pub(crate) fn toggle_favorites(&mut self) {
+        self.library.filter.favorites_only = !self.library.filter.favorites_only;
+        self.reload_lists();
+    }
+
+    pub(crate) fn cycle_album_sort(&mut self) {
+        self.library.filter.sort = match self.library.filter.sort {
+            AlbumSort::Title => AlbumSort::Artist,
+            AlbumSort::Artist => AlbumSort::ReleaseDate,
+            AlbumSort::ReleaseDate => AlbumSort::Added,
+            AlbumSort::Added | AlbumSort::Random => AlbumSort::Title,
+        };
+        self.reload_lists();
+    }
+
+    pub(crate) fn reload_lists(&mut self) {
+        self.library.albums.clear();
+        self.library.albums_total = 0;
+        self.library.albums_cursor = 0;
+        self.library.artists.clear();
+        self.library.artists_total = 0;
+        self.library.artists_cursor = 0;
+        self.library.tracks.clear();
+        self.library.tracks_total = 0;
+        self.library.tracks_cursor = 0;
+        self.load_library_lists();
+    }
+
+    fn apply_search_page(&mut self, query: String, page: claveso_core::protocol::SearchResults) {
+        self.remember_tracks(&page.tracks);
+        for album in &page.albums {
+            self.ensure_album_cover(album, COVER_THUMB);
+        }
+        for track in &page.tracks {
+            self.ensure_track_cover(track, COVER_THUMB);
+        }
+        self.library.search_query = query;
+        let next = next_search_offset(self.library.search_offset, SEARCH_LIMIT, &page);
+        if self.library.search_offset == 0 {
+            self.library.search_results = Some(page);
+        } else if let Some(existing) = &mut self.library.search_results {
+            absorb_search(existing, page);
+        } else {
+            self.library.search_results = Some(page);
+        }
+        self.library.search_next = next;
+    }
+
+    pub(crate) fn load_more_search(&mut self) {
+        let Some(offset) = self.library.search_next else {
+            return;
+        };
+        if self.library.search_query.is_empty() {
+            return;
+        }
+        self.library.search_offset = offset;
+        self.library.search_next = None;
+        self.pending.search = self.request(Command::Search {
+            query: SearchQuery {
+                q: self.library.search_query.clone(),
+                limit: Some(SEARCH_LIMIT),
+                library_id: None,
+                offset: Some(offset),
+            },
+        });
+    }
+
     fn remember_tracks(&mut self, tracks: &[Track]) {
         for track in tracks {
             self.library.track_cache.insert(track.id, track.clone());
@@ -371,5 +500,13 @@ impl AppState {
         if album_ref.has_cover {
             self.covers.request(self.core.as_ref(), album_ref.id, size);
         }
+    }
+}
+
+fn favorite_key(favorite: &Favorite) -> (u8, Id) {
+    match favorite {
+        Favorite::Track { track } => (0, track.id),
+        Favorite::Album { album } => (1, album.id),
+        Favorite::Artist { artist } => (2, artist.id),
     }
 }

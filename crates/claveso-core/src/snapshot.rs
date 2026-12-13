@@ -172,6 +172,8 @@ pub struct AppSnapshot {
     pub queue_tracks: Arc<HashMap<Id, Track>>,
     /// Local audio backend state and preferences.
     pub playback: PlaybackLocalState,
+    /// Listen rule that applies to the signed-in user, once fetched.
+    pub listen_rule: Option<claveso_sdk::protocol::UserListenRule>,
     /// Number of queued listening history entries waiting to flush.
     pub pending_history_count: usize,
     /// Presentation preferences persisted in `config.toml`.

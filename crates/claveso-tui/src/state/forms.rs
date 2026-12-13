@@ -1,9 +1,7 @@
 use claveso_core::protocol::{Id, SearchQuery};
 use claveso_core::{Command, SecretString};
 
-use super::{AppState, Banner, Focus, Modal, Route};
-
-const SEARCH_LIMIT: i64 = 25;
+use super::{AppState, Banner, Focus, Modal, Route, SEARCH_LIMIT};
 
 /// Raw values of the sign-in inputs at submit time.
 pub(crate) struct SignInForm {
@@ -21,6 +19,8 @@ impl AppState {
         }
         self.navigate(Route::Search);
         self.search_query.clone_from(&q);
+        self.search_offset = 0;
+        self.search_next = None;
         self.pending.search = Some(self.request(Command::Search {
             query: SearchQuery {
                 q,

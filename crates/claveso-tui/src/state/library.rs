@@ -1,11 +1,14 @@
 use std::collections::HashSet;
 
-use claveso_core::protocol::{Id, PlaylistDetail, Track};
+use claveso_core::protocol::{
+    Favorite, FavoriteKind, Id, Page, PlaylistDetail, SearchQuery, Track,
+};
 use claveso_core::{
-    AuthState, Command, Event, absorb_page, album_query, artist_query, next_page_offset, page_query,
+    AuthState, Command, Event, absorb_page, absorb_search, album_query, artist_query,
+    next_page_offset, next_search_offset, page_query,
 };
 
-use super::{AppState, Banner, Detail, Library, Modal, Pending, Route};
+use super::{AppState, Banner, Detail, Library, Modal, Pending, Route, SEARCH_LIMIT};
 
 impl AppState {
     /// Drains core events and the latest snapshot; returns whether anything changed.
@@ -21,6 +24,7 @@ impl AppState {
                 self.theme = next.ui.theme;
             }
             self.snapshot = next;
+            self.data_version = self.data_version.wrapping_add(1);
             changed = true;
         }
         changed | self.sync_auth_bootstrap()
@@ -36,7 +40,8 @@ impl AppState {
             .or_else(|| self.library.track_cache.get(&id))
     }
 
-    fn apply_event(&mut self, event: Event) {
+    pub(crate) fn apply_event(&mut self, event: Event) {
+        self.data_version = self.data_version.wrapping_add(1);
         if let Some(event) = self.apply_list_event(event) {
             self.apply_ui_event(event);
         }
@@ -59,7 +64,7 @@ impl AppState {
                         next_page_offset(self.library.albums_total, self.library.albums_cursor)
                 {
                     self.dispatch(Command::LoadAlbums {
-                        query: album_query(Some(offset)),
+                        query: album_query(&self.library.filter, Some(offset)),
                     });
                 }
             }
@@ -77,7 +82,7 @@ impl AppState {
                         next_page_offset(self.library.artists_total, self.library.artists_cursor)
                 {
                     self.dispatch(Command::LoadArtists {
-                        query: artist_query(Some(offset)),
+                        query: artist_query(&self.library.filter, Some(offset)),
                     });
                 }
             }
@@ -120,9 +125,45 @@ impl AppState {
                     .history
                     .retain(|entry| seen.insert((entry.started_at, entry.track_id)));
             }
+            Event::TracksLoaded { page, .. } => self.absorb_tracks(page),
+            Event::FavoritesLoaded { page, .. } => self.absorb_favorites(page),
             other => return Some(other),
         }
         None
+    }
+
+    fn absorb_tracks(&mut self, page: Page<Track>) {
+        self.tracks_loading = false;
+        self.remember_tracks(&page.items);
+        absorb_page(
+            &mut self.library.tracks,
+            &mut self.library.tracks_total,
+            &mut self.library.tracks_cursor,
+            page,
+        );
+        self.maybe_load_more_tracks();
+    }
+
+    fn absorb_favorites(&mut self, page: Page<Favorite>) {
+        let tracks: Vec<Track> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Favorite::Track { track } => Some(track.clone()),
+                Favorite::Album { .. } | Favorite::Artist { .. } => None,
+            })
+            .collect();
+        absorb_page(
+            &mut self.library.favorites,
+            &mut self.library.favorites_total,
+            &mut self.library.favorites_cursor,
+            page,
+        );
+        let mut seen = HashSet::new();
+        self.library
+            .favorites
+            .retain(|item| seen.insert(favorite_key(item)));
+        self.remember_tracks(&tracks);
     }
 
     fn apply_ui_event(&mut self, event: Event) {
@@ -145,6 +186,19 @@ impl AppState {
             Event::TrackLoaded { track, .. } => {
                 self.library.track_cache.insert(track.id, *track);
             }
+            Event::GenresLoaded { genres, .. } => {
+                self.library.genres = genres;
+            }
+            Event::FavoriteChanged {
+                kind, id, favorite, ..
+            } => {
+                self.apply_favorite(kind, id, favorite);
+                if self.route == Route::Favorites {
+                    self.dispatch(Command::LoadFavorites {
+                        query: page_query(None),
+                    });
+                }
+            }
             Event::SearchCompleted {
                 request_id,
                 query,
@@ -153,9 +207,17 @@ impl AppState {
                 if self.pending.search != Some(request_id) {
                     return;
                 }
-                self.remember_tracks(&results.tracks);
+                let page = *results;
+                self.remember_tracks(&page.tracks);
                 self.search_query = query;
-                self.library.search_results = Some(*results);
+                if self.search_offset == 0 {
+                    self.library.search_results = Some(page.clone());
+                } else if let Some(existing) = &mut self.library.search_results {
+                    absorb_search(existing, page.clone());
+                } else {
+                    self.library.search_results = Some(page.clone());
+                }
+                self.search_next = next_search_offset(self.search_offset, SEARCH_LIMIT, &page);
             }
             Event::PlaylistLoaded { detail, .. } => self.apply_playlist_detail(detail),
             Event::PlaylistUpdated { detail, .. } => {
@@ -188,6 +250,7 @@ impl AppState {
                 }
             }
             Event::Error { request_id, error } => {
+                self.tracks_loading = false;
                 if request_id.is_some() && request_id == self.pending.sign_in {
                     self.pending.sign_in = None;
                 }
@@ -197,7 +260,128 @@ impl AppState {
             | Event::AlbumsLoaded { .. }
             | Event::ArtistsLoaded { .. }
             | Event::PlaylistsLoaded { .. }
-            | Event::HistoryLoaded { .. } => {}
+            | Event::HistoryLoaded { .. }
+            | Event::TracksLoaded { .. }
+            | Event::FavoritesLoaded { .. } => {}
+        }
+    }
+
+    fn apply_favorite(&mut self, kind: FavoriteKind, id: Id, favorite: bool) {
+        match kind {
+            FavoriteKind::Track => self.patch_track_favorite(id, favorite),
+            FavoriteKind::Album => self.patch_album_favorite(id, favorite),
+            FavoriteKind::Artist => self.patch_artist_favorite(id, favorite),
+        }
+        for item in &mut self.library.favorites {
+            match item {
+                Favorite::Track { track } if track.id == id && kind == FavoriteKind::Track => {
+                    track.favorite = favorite;
+                }
+                Favorite::Album { album } if album.id == id && kind == FavoriteKind::Album => {
+                    album.favorite = favorite;
+                }
+                Favorite::Artist { artist } if artist.id == id && kind == FavoriteKind::Artist => {
+                    artist.favorite = favorite;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn patch_track_favorite(&mut self, id: Id, favorite: bool) {
+        if let Some(track) = self.library.track_cache.get_mut(&id) {
+            track.favorite = favorite;
+        }
+        for track in self
+            .library
+            .tracks
+            .iter_mut()
+            .filter(|track| track.id == id)
+        {
+            track.favorite = favorite;
+        }
+        match &mut self.library.detail {
+            Detail::Album(detail) => {
+                for track in &mut detail.tracks {
+                    if track.id == id {
+                        track.favorite = favorite;
+                    }
+                }
+            }
+            Detail::Playlist(detail) => {
+                for entry in &mut detail.entries {
+                    if let Some(track) = &mut entry.track
+                        && track.id == id
+                    {
+                        track.favorite = favorite;
+                    }
+                }
+            }
+            Detail::None | Detail::Artist(_) => {}
+        }
+        if let Some(results) = &mut self.library.search_results {
+            for track in &mut results.tracks {
+                if track.id == id {
+                    track.favorite = favorite;
+                }
+            }
+        }
+        for entry in &mut self.library.history {
+            if let Some(track) = &mut entry.track
+                && track.id == id
+            {
+                track.favorite = favorite;
+            }
+        }
+    }
+
+    fn patch_album_favorite(&mut self, id: Id, favorite: bool) {
+        for album in &mut self.library.albums {
+            if album.id == id {
+                album.favorite = favorite;
+            }
+        }
+        match &mut self.library.detail {
+            Detail::Album(detail) => {
+                if detail.album.id == id {
+                    detail.album.favorite = favorite;
+                }
+            }
+            Detail::Artist(detail) => {
+                for album in &mut detail.albums {
+                    if album.id == id {
+                        album.favorite = favorite;
+                    }
+                }
+            }
+            Detail::None | Detail::Playlist(_) => {}
+        }
+        if let Some(results) = &mut self.library.search_results {
+            for album in &mut results.albums {
+                if album.id == id {
+                    album.favorite = favorite;
+                }
+            }
+        }
+    }
+
+    fn patch_artist_favorite(&mut self, id: Id, favorite: bool) {
+        for artist in &mut self.library.artists {
+            if artist.id == id {
+                artist.favorite = favorite;
+            }
+        }
+        if let Detail::Artist(detail) = &mut self.library.detail
+            && detail.artist.id == id
+        {
+            detail.artist.favorite = favorite;
+        }
+        if let Some(results) = &mut self.library.search_results {
+            for artist in &mut results.artists {
+                if artist.id == id {
+                    artist.favorite = favorite;
+                }
+            }
         }
     }
 
@@ -258,6 +442,25 @@ impl AppState {
         }
     }
 
+    pub(crate) fn load_more_search(&mut self) {
+        let Some(offset) = self.search_next else {
+            return;
+        };
+        if self.search_query.is_empty() {
+            return;
+        }
+        self.search_offset = offset;
+        self.search_next = None;
+        self.pending.search = Some(self.request(Command::Search {
+            query: SearchQuery {
+                q: self.search_query.clone(),
+                limit: Some(SEARCH_LIMIT),
+                library_id: None,
+                offset: Some(offset),
+            },
+        }));
+    }
+
     fn reset_library(&mut self) {
         self.library = Library::default();
         self.pending = Pending {
@@ -268,6 +471,8 @@ impl AppState {
         self.route = Route::Home;
         self.selected = 0;
         self.search_query.clear();
+        self.search_offset = 0;
+        self.search_next = None;
         self.popover = None;
     }
 
@@ -275,5 +480,13 @@ impl AppState {
         for track in tracks {
             self.library.track_cache.insert(track.id, track.clone());
         }
+    }
+}
+
+fn favorite_key(item: &Favorite) -> (&'static str, Id) {
+    match item {
+        Favorite::Track { track } => (FavoriteKind::Track.as_str(), track.id),
+        Favorite::Album { album } => (FavoriteKind::Album.as_str(), album.id),
+        Favorite::Artist { artist } => (FavoriteKind::Artist.as_str(), artist.id),
     }
 }

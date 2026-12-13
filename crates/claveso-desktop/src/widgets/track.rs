@@ -1,5 +1,5 @@
 use claveso_core::Command;
-use claveso_core::protocol::{Id, Track};
+use claveso_core::protocol::{FavoriteKind, Id, Track};
 use rune::{El, Icon, col, el, icon, row, text};
 
 use super::media::{CoverSize, cover};
@@ -113,16 +113,17 @@ pub(crate) fn track_row(
     if show_spec {
         out = out.child(text(fmt::audio_spec(track)).font(MONO_SM).color(p.faint));
     }
-    out.child(track_actions(&key, track_id, entry, state))
-        .child(
-            text(fmt::duration_ms(fmt::track_duration_ms(track)))
-                .font(MONO_MD)
-                .color(p.soft),
-        )
+    out.child(track_actions(&key, track, entry, state)).child(
+        text(fmt::duration_ms(fmt::track_duration_ms(track)))
+            .font(MONO_MD)
+            .color(p.soft),
+    )
 }
 
-fn track_actions(key: &str, track_id: Id, entry: Option<PlaylistSlot>, state: &AppState) -> El {
+fn track_actions(key: &str, track: &Track, entry: Option<PlaylistSlot>, state: &AppState) -> El {
     let p = state.palette();
+    let track_id = track.id;
+    let favorite = track.favorite;
     let action = |suffix: &str, label: &'static str, glyph: &'static Icon| {
         el().key(format!("{key}-{suffix}"))
             .role("button")
@@ -137,6 +138,24 @@ fn track_actions(key: &str, track_id: Id, entry: Option<PlaylistSlot>, state: &A
     let actions = row()
         .gap(space::SM)
         .center_y()
+        .child(
+            action(
+                "favorite",
+                if favorite { "Unfavorite" } else { "Favorite" },
+                if favorite {
+                    &icons::STAR_FILLED
+                } else {
+                    &icons::STAR
+                },
+            )
+            .on_press(move |s: &mut AppState| {
+                s.dispatch(Command::SetFavorite {
+                    kind: FavoriteKind::Track,
+                    id: track_id,
+                    favorite: !favorite,
+                });
+            }),
+        )
         .child(
             action("add", "Add to playlist", &icons::PLUS).on_press(move |s: &mut AppState| {
                 s.start_add_to_playlist(vec![track_id]);

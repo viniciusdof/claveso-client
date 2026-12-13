@@ -5,7 +5,8 @@ use rune::{El, col, row, text};
 use crate::state::AppState;
 use crate::theme::{MONO_SM, space};
 use crate::widgets::{
-    TrackRow, album_card, artist_card, placeholder_text, section_title, track_row,
+    MediaRow, TrackRow, album_card, artist_card, media_row, placeholder_text, section_title,
+    track_row,
 };
 
 const CARD_LIMIT: usize = 5;
@@ -77,6 +78,22 @@ pub(crate) fn view(state: &AppState) -> El {
             |acc, artist| acc.child(artist_card("search-artist", artist, p)),
         );
         out = out.child(section_title("Artists", p)).child(cards);
+    }
+    if state.library.search_next.is_some() {
+        out = out.child(
+            media_row(
+                MediaRow {
+                    key: "search-load-more".to_owned(),
+                    title: "Load more".to_owned(),
+                    subtitle: None,
+                    trailing: None,
+                    thumb: None,
+                },
+                p,
+            )
+            .role("button")
+            .on_press(|s: &mut AppState| s.load_more_search()),
+        );
     }
     out
 }

@@ -2,7 +2,9 @@
 
 use std::fmt;
 
-use claveso_sdk::protocol::{ArtistListQuery, Id, ListQuery, PageQuery, Repeat, SearchQuery};
+use claveso_sdk::protocol::{
+    ArtistListQuery, FavoriteKind, Id, ListQuery, PageQuery, Repeat, SearchQuery, TrackListQuery,
+};
 
 use crate::config::{AudioQuality, ProfileId, ReplayGainMode};
 use crate::error::CoreError;
@@ -248,6 +250,18 @@ pub enum Command {
         /// Paging and library filter query.
         query: ListQuery,
     },
+    /// Loads a page of tracks, by title.
+    LoadTracks {
+        /// Paging and filter query.
+        query: TrackListQuery,
+    },
+    /// Loads the genres of the tracks the user can access.
+    LoadGenres,
+    /// Loads a page of the user's favorites, newest first.
+    LoadFavorites {
+        /// Paging query.
+        query: PageQuery,
+    },
     /// Loads an album and its tracks.
     LoadAlbum {
         /// Album identifier.
@@ -262,6 +276,15 @@ pub enum Command {
     Search {
         /// Full-text search query.
         query: SearchQuery,
+    },
+    /// Adds or removes the user's favorite mark.
+    SetFavorite {
+        /// What the favorite points at.
+        kind: FavoriteKind,
+        /// Identifier of the track, album, or artist.
+        id: Id,
+        /// Whether it should be favorited.
+        favorite: bool,
     },
     /// Ensures an album cover is cached on disk and emits [`crate::Event::CoverReady`].
     LoadCover {

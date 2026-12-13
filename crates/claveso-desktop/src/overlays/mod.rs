@@ -26,6 +26,8 @@ pub(crate) fn view(state: &AppState) -> Option<El> {
                 modals::confirm_delete(state, id),
             ),
             Modal::AddToPlaylist => ("add-to-playlist-backdrop", modals::add_to_playlist(state)),
+            Modal::Filters => ("filters-backdrop", modals::filters(state)),
+            Modal::Genres => ("genres-backdrop", modals::genres(state)),
             Modal::Help => ("help-backdrop", modals::help(state)),
         };
         return Some(

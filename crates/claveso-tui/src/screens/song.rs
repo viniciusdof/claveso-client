@@ -1,6 +1,6 @@
 use claveso_core::Command;
 use claveso_core::format as fmt;
-use claveso_core::protocol::{Id, Lyrics, LyricsText, Track};
+use claveso_core::protocol::{FavoriteKind, Id, Lyrics, LyricsText, Track};
 
 use super::{Action, Row, ScreenView, Tabs, play_track};
 use crate::state::{AppState, Route, SongTab};
@@ -29,7 +29,11 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
             .unwrap_or(0),
     });
     out.rows
-        .push(Row::new("▶ Play", "", play_track(id)).track(id));
+        .push(Row::new("▶ Play", "", play_track(id)).track(id).favorite(
+            FavoriteKind::Track,
+            track.id,
+            track.favorite,
+        ));
     if let Some(album) = &track.album {
         out.rows.push(Row::new(
             format!("Album: {}", album.title),

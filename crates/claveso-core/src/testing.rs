@@ -14,10 +14,11 @@ use uuid::Uuid;
 use crate::ports::{CoverPayload, GatewayConnect, GatewayFactory, ServerGateway};
 use crate::protocol::{
     Album, AlbumDetail, AlbumRef, Artist, ArtistDetail, ArtistListQuery, ArtistRef, ConnectDevice,
-    CurrentUser, DeviceStatus, HistoryEntry, HistoryReceipt, Id, Invitations, ListQuery, Lyrics,
-    LyricsText, NewHistoryEntry, Page, PageQuery, Playback, Playlist, PlaylistDetail,
-    PlaylistEntry, SearchQuery, SearchResults, ServerFeatures, ServerInfo, SessionCommand,
-    SessionState, SignInResponse, SyncedLine, Track, TranscodeProfile,
+    CurrentUser, DeviceStatus, Favorite, FavoriteKind, HistoryEntry, HistoryReceipt, Id,
+    Invitations, ListQuery, ListenRule, Lyrics, LyricsText, NewHistoryEntry, Page, PageQuery,
+    Playback, Playlist, PlaylistDetail, PlaylistEntry, SearchQuery, SearchResults, ServerFeatures,
+    ServerInfo, SessionCommand, SessionState, SignInResponse, SyncedLine, Track, TrackListQuery,
+    TranscodeProfile, UserListenRule,
 };
 use crate::{
     AudioBackend, AudioEvent, AudioEventSink, AudioSource, AudioStreamReader, CoreError,
@@ -41,6 +42,9 @@ pub const TINY_PNG: &[u8] = &[
 
 /// Token every fake sign-in returns.
 pub const FAKE_TOKEN: &str = "fake-device-token";
+
+/// Validator the fake cover endpoint returns.
+pub const FAKE_COVER_ETAG: &str = "\"fake-cover\"";
 
 /// Artist reference fixture.
 #[must_use]
@@ -234,6 +238,10 @@ pub struct Fixtures {
     pub playlists: Vec<PlaylistDetail>,
     /// Listening history page.
     pub history: Vec<HistoryEntry>,
+    /// The user's favorites, newest first.
+    pub favorites: Vec<Favorite>,
+    /// Listen rule the fake server reports.
+    pub listen_rule: UserListenRule,
 }
 
 impl Default for Fixtures {
@@ -253,6 +261,20 @@ impl Default for Fixtures {
             cover: Some(Bytes::from_static(TINY_PNG)),
             playlists: Vec::new(),
             history: Vec::new(),
+            favorites: Vec::new(),
+            listen_rule: UserListenRule {
+                rule: ListenRule {
+                    min_track_ms: 30_000,
+                    percent: 50,
+                    max_ms: 240_000,
+                },
+                server: ListenRule {
+                    min_track_ms: 30_000,
+                    percent: 50,
+                    max_ms: 240_000,
+                },
+                custom: false,
+            },
         }
     }
 }
@@ -270,6 +292,8 @@ pub struct FakeServer {
     pub transcode_calls: Mutex<Vec<(Id, String, u64)>>,
     /// Number of cover downloads served.
     pub cover_fetches: AtomicUsize,
+    /// Favorite marks that were set or removed, in order.
+    pub favorite_writes: Mutex<Vec<(FavoriteKind, Id, bool)>>,
     /// Number of single-track lookups served.
     pub track_fetches: AtomicUsize,
     /// Number of batch track lookups served.
@@ -311,6 +335,7 @@ impl FakeServer {
             recorded_history: Mutex::new(Vec::new()),
             transcode_calls: Mutex::new(Vec::new()),
             cover_fetches: AtomicUsize::new(0),
+            favorite_writes: Mutex::new(Vec::new()),
             track_fetches: AtomicUsize::new(0),
             track_batch_fetches: AtomicUsize::new(0),
             signed_out: AtomicBool::new(false),
@@ -555,6 +580,53 @@ impl ServerGateway for FakeGateway {
             .ok_or_else(|| CoreError::NotFound(format!("album {id}")))
     }
 
+    async fn tracks_page(&self, query: &TrackListQuery) -> Result<Page<Track>, CoreError> {
+        let mut tracks: Vec<Track> = self.0.fixtures.tracks.clone();
+        for detail in &self.0.fixtures.album_details {
+            tracks.extend(detail.tracks.iter().cloned());
+        }
+        if let Some(favorite) = query.favorite {
+            tracks.retain(|track| track.favorite == favorite);
+        }
+        if let Some(genre) = &query.genre {
+            tracks.retain(|track| {
+                track
+                    .genres
+                    .iter()
+                    .any(|track_genre| track_genre.eq_ignore_ascii_case(genre))
+            });
+        }
+        tracks.sort_by(|left, right| left.title.cmp(&right.title));
+        Ok(page(&self.0, query.offset, tracks))
+    }
+
+    async fn genres(&self) -> Result<Vec<String>, CoreError> {
+        let mut genres: Vec<String> = self
+            .0
+            .fixtures
+            .album_details
+            .iter()
+            .flat_map(|detail| detail.tracks.iter())
+            .chain(self.0.fixtures.tracks.iter())
+            .flat_map(|track| track.genres.iter().cloned())
+            .collect();
+        genres.sort();
+        genres.dedup();
+        Ok(genres)
+    }
+
+    async fn listen_rule(&self) -> Result<UserListenRule, CoreError> {
+        Ok(self.0.fixtures.listen_rule.clone())
+    }
+
+    async fn favorites(&self, query: &PageQuery) -> Result<Page<Favorite>, CoreError> {
+        Ok(page(
+            &self.0,
+            query.offset,
+            self.0.fixtures.favorites.clone(),
+        ))
+    }
+
     async fn tracks(&self, ids: &[Id]) -> Result<Vec<Track>, CoreError> {
         self.0.track_batch_fetches.fetch_add(1, Ordering::SeqCst);
         Ok(ids.iter().filter_map(|id| self.0.find_track(*id)).collect())
@@ -579,18 +651,35 @@ impl ServerGateway for FakeGateway {
         &self,
         _album_id: Id,
         _size: Option<u32>,
-    ) -> Result<CoverPayload, CoreError> {
+        if_none_match: Option<&str>,
+    ) -> Result<Option<CoverPayload>, CoreError> {
         let bytes = self
             .0
             .fixtures
             .cover
             .clone()
             .ok_or_else(|| CoreError::NotFound("cover".to_owned()))?;
+        if if_none_match == Some(FAKE_COVER_ETAG) {
+            return Ok(None);
+        }
         self.0.cover_fetches.fetch_add(1, Ordering::SeqCst);
-        Ok(CoverPayload {
+        Ok(Some(CoverPayload {
             content_type: "image/png".to_owned(),
             bytes,
-        })
+            etag: Some(FAKE_COVER_ETAG.to_owned()),
+        }))
+    }
+
+    async fn set_favorite(
+        &self,
+        kind: FavoriteKind,
+        id: Id,
+        favorite: bool,
+    ) -> Result<(), CoreError> {
+        if let Ok(mut guard) = self.0.favorite_writes.lock() {
+            guard.push((kind, id, favorite));
+        }
+        Ok(())
     }
 
     async fn playlists(&self, query: &PageQuery) -> Result<Page<Playlist>, CoreError> {

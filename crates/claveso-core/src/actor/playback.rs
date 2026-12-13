@@ -6,6 +6,7 @@ use claveso_sdk::protocol::{HistoryKind, Id, Playback, SessionCommand, SessionSt
 use super::CoreActor;
 use crate::clock::now_unix_ms;
 use crate::config::{MAX_PREAMP_DB, MIN_PREAMP_DB};
+use crate::history::counts_as_listen;
 use crate::playback::{
     ActivePlayback, PlaybackAction, REPORT_DRIFT_THRESHOLD_MS, StreamPlan, next_prefetch_track,
     resolve_stream_plan, should_report_drift, toggle_command,
@@ -87,6 +88,7 @@ impl CoreActor {
                     active.paused = true;
                 }
                 self.listen_tracker.mark_paused(now_unix_ms());
+                self.anchor_local_position();
             }
             PlaybackAction::Resume => {
                 if let Err(err) = self.audio.resume() {
@@ -97,6 +99,7 @@ impl CoreActor {
                     active.paused = false;
                 }
                 self.listen_tracker.mark_playing(now_unix_ms());
+                self.anchor_local_position();
             }
             PlaybackAction::Seek { position_ms } => {
                 if let Some(active) = &mut self.active_playback {
@@ -277,13 +280,6 @@ impl CoreActor {
                 }
                 active.position_ms = position_ms;
                 let queue_index = active.queue_index;
-                let now = now_unix_ms();
-                self.shared.update_snapshot(|snapshot| {
-                    snapshot.playback.local_position = Some(LocalPosition {
-                        position_ms,
-                        anchored_at_ms: now,
-                    });
-                });
                 if should_report_drift(
                     self.last_reported_ms,
                     position_ms,
@@ -332,25 +328,7 @@ impl CoreActor {
                 )
                 .await;
             }
-            AudioEvent::TrackEnded { track_id } => {
-                let Some(active) = self.active_playback.take() else {
-                    return;
-                };
-                if active.track_id != track_id {
-                    self.active_playback = Some(active);
-                    return;
-                }
-                if let Some(entry) = self.listen_tracker.finish(HistoryKind::Play, now_unix_ms()) {
-                    self.record_completed_history(&entry);
-                }
-                self.send_connect(
-                    None,
-                    SessionCommand::TrackEnded {
-                        index: active.queue_index,
-                    },
-                )
-                .await;
-            }
+            AudioEvent::TrackEnded { track_id } => self.on_track_ended(track_id).await,
             AudioEvent::ReloadRequired {
                 track_id,
                 position_ms,
@@ -390,16 +368,84 @@ impl CoreActor {
         self.send_connect(None, session_cmd).await;
     }
 
+    async fn on_track_ended(&mut self, track_id: Id) {
+        let Some(active) = self.active_playback.take() else {
+            return;
+        };
+        if active.track_id != track_id {
+            self.active_playback = Some(active);
+            return;
+        }
+        if let Some(mut entry) = self.listen_tracker.finish(HistoryKind::Play, now_unix_ms()) {
+            let duration = track_duration(&self.shared.snapshot_arc(), active.track_id);
+            entry.kind = self.listen_kind(entry.kind, entry.listened_ms, duration);
+            self.record_completed_history(&entry);
+        }
+        self.send_connect(
+            None,
+            SessionCommand::TrackEnded {
+                index: active.queue_index,
+            },
+        )
+        .await;
+    }
+
     pub(super) fn stop_local_playback(&mut self, kind: HistoryKind) {
         // Stop output before releasing the device so Connect never sees stale progress.
         let _ = self.audio.stop();
-        self.active_playback = None;
+        let track_id = self.active_playback.take().map(|active| active.track_id);
         self.prefetched_track = None;
-        if let Some(entry) = self.listen_tracker.finish(kind, now_unix_ms())
+        if let Some(mut entry) = self.listen_tracker.finish(kind, now_unix_ms())
             && let Some(profile) = &self.active_profile
         {
+            let duration = track_id.and_then(|id| track_duration(&self.shared.snapshot_arc(), id));
+            entry.kind = self.listen_kind(entry.kind, entry.listened_ms, duration);
             let _ = self.store.enqueue_history(&profile.id, &entry);
             self.refresh_pending_history_count(&profile.id);
+        }
+    }
+
+    fn anchor_local_position(&self) {
+        let now = now_unix_ms();
+        let position_ms = self
+            .active_playback
+            .as_ref()
+            .map(|active| active.position_ms)
+            .or_else(|| self.shared.snapshot_arc().current_position_ms());
+        let Some(position_ms) = position_ms else {
+            return;
+        };
+        self.shared.update_snapshot(|snapshot| {
+            snapshot.playback.local_position = Some(LocalPosition {
+                position_ms,
+                anchored_at_ms: now,
+            });
+        });
+    }
+
+    fn listen_kind(
+        &self,
+        requested: HistoryKind,
+        listened_ms: u64,
+        duration_ms: Option<u64>,
+    ) -> HistoryKind {
+        if requested != HistoryKind::Play {
+            return requested;
+        }
+        let Some(rule) = self
+            .shared
+            .snapshot_arc()
+            .listen_rule
+            .as_ref()
+            .map(|user| user.rule)
+        else {
+            return requested;
+        };
+        match duration_ms {
+            Some(duration) if duration > 0 && !counts_as_listen(&rule, listened_ms, duration) => {
+                HistoryKind::Skip
+            }
+            _ => requested,
         }
     }
 
@@ -425,9 +471,18 @@ impl CoreActor {
             let cover_path = track.album.as_ref().and_then(|album| {
                 self.active_profile.as_ref().and_then(|profile| {
                     self.store
-                        .get_cover(&profile.id, album.id, Some(256), now_unix_ms())
+                        .get_cover(&profile.id, album.id, Some(256))
                         .ok()
                         .flatten()
+                        .map(|cached| {
+                            let _ = self.store.touch_cover(
+                                &profile.id,
+                                album.id,
+                                Some(256),
+                                now_unix_ms(),
+                            );
+                            cached.path
+                        })
                 })
             });
             MediaMetadata {
@@ -450,6 +505,16 @@ impl CoreActor {
         };
         let _ = self.media_controls.set_playback(playback_state);
     }
+}
+
+fn track_duration(snapshot: &AppSnapshot, track_id: Id) -> Option<u64> {
+    snapshot
+        .now_playing
+        .track
+        .as_ref()
+        .filter(|track| track.id == track_id)
+        .or_else(|| snapshot.queue_tracks.get(&track_id))
+        .and_then(|track| u64::try_from(track.duration_ms).ok())
 }
 
 fn track_gain(snapshot: &AppSnapshot, track_id: Id) -> f32 {

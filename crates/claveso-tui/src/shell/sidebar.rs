@@ -121,6 +121,16 @@ pub(crate) fn rows(state: &AppState) -> Vec<Row> {
         "",
         Action::Go(Route::Artists),
     ));
+    rows.push(Row::new(
+        format!("Tracks  {}", lib.tracks_total),
+        "",
+        Action::Go(Route::Tracks),
+    ));
+    rows.push(Row::new(
+        format!("Favorites  {}", lib.favorites_total),
+        "",
+        Action::Go(Route::Favorites),
+    ));
     rows.push(Row::new("History", "", Action::Go(Route::History)));
     rows
 }

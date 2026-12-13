@@ -5,9 +5,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use bytes::Bytes;
 use claveso_sdk::protocol::{
-    Album, AlbumDetail, Artist, ArtistDetail, ArtistListQuery, CurrentUser, HistoryEntry,
-    HistoryReceipt, Id, ListQuery, Lyrics, NewHistoryEntry, Page, PageQuery, Playlist,
-    PlaylistDetail, SearchQuery, SearchResults, ServerInfo, SessionCommand, SignInResponse, Track,
+    Album, AlbumDetail, Artist, ArtistDetail, ArtistListQuery, CurrentUser, Favorite, FavoriteKind,
+    HistoryEntry, HistoryReceipt, Id, ListQuery, Lyrics, NewHistoryEntry, Page, PageQuery,
+    Playlist, PlaylistDetail, SearchQuery, SearchResults, ServerInfo, SessionCommand,
+    SignInResponse, Track, TrackListQuery, UserListenRule,
 };
 use claveso_sdk::{Client, Connect, ConnectState, SdkError, TrackStream};
 use tokio::sync::{mpsc, watch};
@@ -182,6 +183,26 @@ impl ServerGateway for SdkGateway {
         self.client.album(id).await.map_err(map_sdk_error)
     }
 
+    #[instrument(skip(self), fields(offset = query.offset, limit = query.limit))]
+    async fn tracks_page(&self, query: &TrackListQuery) -> Result<Page<Track>, CoreError> {
+        self.client.list_tracks(query).await.map_err(map_sdk_error)
+    }
+
+    #[instrument(skip(self))]
+    async fn genres(&self) -> Result<Vec<String>, CoreError> {
+        self.client.genres().await.map_err(map_sdk_error)
+    }
+
+    #[instrument(skip(self))]
+    async fn listen_rule(&self) -> Result<UserListenRule, CoreError> {
+        self.client.listen_rule().await.map_err(map_sdk_error)
+    }
+
+    #[instrument(skip(self), fields(offset = query.offset))]
+    async fn favorites(&self, query: &PageQuery) -> Result<Page<Favorite>, CoreError> {
+        self.client.favorites(query).await.map_err(map_sdk_error)
+    }
+
     #[instrument(skip(self), fields(track_count = ids.len()))]
     async fn tracks(&self, ids: &[Id]) -> Result<Vec<Track>, CoreError> {
         self.client.tracks(ids).await.map_err(map_sdk_error)
@@ -206,24 +227,38 @@ impl ServerGateway for SdkGateway {
         }
     }
 
-    #[instrument(skip(self), fields(album_id = %album_id, ?size))]
+    #[instrument(skip(self), fields(album_id = %album_id, ?size, ?if_none_match))]
     async fn album_cover(
         &self,
         album_id: Id,
         size: Option<u32>,
-    ) -> Result<CoverPayload, CoreError> {
+        if_none_match: Option<&str>,
+    ) -> Result<Option<CoverPayload>, CoreError> {
         let cover = self
             .client
-            .album_cover(album_id, size, None)
+            .album_cover(album_id, size, if_none_match)
             .await
             .map_err(map_sdk_error)?;
-        let Some(cover) = cover else {
-            return Err(CoreError::NotFound("cover".to_owned()));
-        };
-        Ok(CoverPayload {
+        Ok(cover.map(|cover| CoverPayload {
             content_type: cover.content_type,
             bytes: cover.bytes,
-        })
+            etag: cover.etag,
+        }))
+    }
+
+    #[instrument(skip(self))]
+    async fn set_favorite(
+        &self,
+        kind: FavoriteKind,
+        id: Id,
+        favorite: bool,
+    ) -> Result<(), CoreError> {
+        let result = if favorite {
+            self.client.set_favorite(kind, id).await
+        } else {
+            self.client.remove_favorite(kind, id).await
+        };
+        result.map_err(map_sdk_error)
     }
 
     #[instrument(skip(self))]

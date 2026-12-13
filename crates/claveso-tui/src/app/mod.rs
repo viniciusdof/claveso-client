@@ -14,7 +14,7 @@ use opentui::prelude::*;
 use crate::overlays::{self, OverlayBody};
 use crate::screens::{self, Row};
 use crate::shell::{Widgets, sidebar};
-use crate::state::{AppState, Focus, Modal, Overlay, Popover};
+use crate::state::{AppState, Focus, Modal, Overlay, Popover, ViewKey};
 use crate::theme::{Palette, ThemeVariant};
 use wire::wire;
 
@@ -52,6 +52,7 @@ struct Applied {
     theme: Cell<Option<ThemeVariant>>,
     overlay: Cell<Option<Overlay>>,
     lyric_line: Cell<Option<usize>>,
+    view_key: RefCell<Option<ViewKey>>,
 }
 
 pub(crate) struct TuiApp {
@@ -76,6 +77,7 @@ pub(crate) fn mount(
             theme: Cell::new(None),
             overlay: Cell::new(None),
             lyric_line: Cell::new(None),
+            view_key: RefCell::new(None),
         },
     });
     wire(&tui);
@@ -116,6 +118,9 @@ impl TuiApp {
         }
         let state = self.state.borrow();
         self.widgets.player.render(&state);
+        if matches!(state.route, crate::state::Route::SongDetail(_)) {
+            self.widgets.main.render(&state, &screens::view(&state));
+        }
         if state.popover == Some(Popover::Lyrics) {
             let view = overlays::view(&state);
             let line = view.as_ref().and_then(|v| match &v.body {
@@ -135,6 +140,17 @@ impl TuiApp {
     /// Re-renders every region from state; widgets only ever change here or in `tick`.
     pub(crate) fn refresh(&self) {
         let state = self.state.borrow();
+        let key = state.view_key();
+        if self.applied.view_key.borrow().as_ref() == Some(&key) {
+            let last = self.widgets.main.list.option_count().saturating_sub(1);
+            let index = state.selected.min(last);
+            if self.widgets.main.list.selected() != index {
+                self.widgets.main.list.select(index);
+            }
+            return;
+        }
+        *self.applied.view_key.borrow_mut() = Some(key);
+        let started = std::time::Instant::now();
         if self.applied.theme.get() != Some(state.theme) {
             self.applied.theme.set(Some(state.theme));
             self.widgets.style(&self.app, Palette::new(state.theme));
@@ -158,9 +174,9 @@ impl TuiApp {
 
         let target = match overlay {
             Some(Overlay::Modal(Modal::SignIn)) => FocusTarget::SignIn,
-            Some(Overlay::Modal(Modal::NewPlaylist | Modal::RenamePlaylist(_))) => {
-                FocusTarget::Prompt
-            }
+            Some(Overlay::Modal(
+                Modal::NewPlaylist | Modal::RenamePlaylist(_) | Modal::Filters,
+            )) => FocusTarget::Prompt,
             Some(_) => FocusTarget::OverlayList,
             None => match state.focus {
                 Focus::Sidebar => FocusTarget::Sidebar,
@@ -194,6 +210,10 @@ impl TuiApp {
                 FocusTarget::Prompt => self.app.focus(&w.overlay.prompt_input),
             }
         }
+        tracing::trace!(
+            elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0,
+            "tui refresh"
+        );
     }
 
     pub(super) fn with_state(&self, f: impl FnOnce(&mut AppState)) {

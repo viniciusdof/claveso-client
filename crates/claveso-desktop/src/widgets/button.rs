@@ -1,5 +1,8 @@
+use claveso_core::Command;
+use claveso_core::protocol::{FavoriteKind, Id};
 use rune::{El, Icon, el, icon, row, text};
 
+use crate::icons;
 use crate::state::AppState;
 use crate::theme::{
     MONO_SM, Palette, RADIUS, TYPE_BODY, TYPE_BODY_BOLD, TYPE_CAPTION, size, space,
@@ -23,6 +26,32 @@ pub(crate) fn icon_button(
         .border(size::HAIRLINE, p.line)
         .on_press(on_press)
         .child(icon(glyph, size::ICON_MD).color(p.soft))
+}
+
+pub(crate) fn favorite_button(
+    key: impl rune::IntoMemoKey,
+    kind: FavoriteKind,
+    id: Id,
+    favorite: bool,
+    p: Palette,
+) -> El {
+    icon_button(
+        key,
+        if favorite { "Unfavorite" } else { "Favorite" },
+        if favorite {
+            &icons::STAR_FILLED
+        } else {
+            &icons::STAR
+        },
+        p,
+        move |s: &mut AppState| {
+            s.dispatch(Command::SetFavorite {
+                kind,
+                id,
+                favorite: !favorite,
+            });
+        },
+    )
 }
 
 pub(crate) fn primary_button(

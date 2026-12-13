@@ -17,7 +17,10 @@ pub(super) fn wire(tui: &Rc<TuiApp>) {
         .on_select(move |_cx, idx, _| t.activate_sidebar(idx));
     let t = Rc::clone(tui);
     w.main.list.on_change(move |_cx, idx, _| {
-        t.state.borrow_mut().selected = idx;
+        t.with_state(|s| {
+            s.selected = idx;
+            s.maybe_load_more_tracks();
+        });
     });
     let t = Rc::clone(tui);
     w.main.list.on_select(move |_cx, idx, _| {
@@ -69,9 +72,15 @@ pub(super) fn wire(tui: &Rc<TuiApp>) {
     let t = Rc::clone(tui);
     label.on_submit(move |_cx, _| t.submit_sign_in());
     let t = Rc::clone(tui);
-    w.overlay
-        .prompt_input
-        .on_submit(move |_cx, value| t.with_state(|s| s.submit_playlist_name(value)));
+    w.overlay.prompt_input.on_submit(move |_cx, value| {
+        t.with_state(|s| {
+            if s.modal == Some(crate::state::Modal::Filters) {
+                s.apply_library_filters(value);
+            } else {
+                s.submit_playlist_name(value);
+            }
+        });
+    });
     let t = Rc::clone(tui);
     w.player.progress.on_change(move |_cx, ms| {
         if ms.is_finite() && ms >= 0.0 {

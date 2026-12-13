@@ -1,9 +1,18 @@
-use claveso_core::protocol::Id;
-use claveso_core::{Command, RequestId, album_query, artist_query, is_page_complete, page_query};
+use claveso_core::protocol::{AlbumSort, Id};
+use claveso_core::{
+    Command, LibraryFilter, RequestId, album_query, artist_query, is_page_complete, page_query,
+    tracks_query,
+};
 
-use super::{AppState, Detail, Focus};
+use super::{AppState, Detail, Focus, Modal};
 
 const HISTORY_LIMIT: usize = 32;
+const SORT_CYCLE: [AlbumSort; 4] = [
+    AlbumSort::Title,
+    AlbumSort::Artist,
+    AlbumSort::ReleaseDate,
+    AlbumSort::Added,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Route {
@@ -17,6 +26,8 @@ pub(crate) enum Route {
     PlaylistDetail(Id),
     SongDetail(Id),
     History,
+    Tracks,
+    Favorites,
     Settings,
 }
 
@@ -155,6 +166,8 @@ impl AppState {
             Route::History => Some(self.request(Command::LoadHistory {
                 query: page_query(None),
             })),
+            Route::Tracks => self.request_tracks(),
+            Route::Favorites => Some(self.request_favorites()),
             Route::Settings => {
                 self.dispatch(Command::RefreshCacheUsage);
                 None
@@ -173,6 +186,21 @@ impl AppState {
         self.request_albums();
         self.request_playlists();
         self.request_artists();
+        self.request_tracks();
+        self.request_favorites();
+    }
+
+    pub(crate) fn maybe_load_more_tracks(&mut self) {
+        if self.tracks_loading || self.library.tracks_total <= self.library.tracks_cursor {
+            return;
+        }
+        if self.selected + 3 < self.library.tracks.len() {
+            return;
+        }
+        self.tracks_loading = true;
+        self.dispatch(Command::LoadTracks {
+            query: tracks_query(&self.library.filter, Some(self.library.tracks_cursor)),
+        });
     }
 
     fn request_albums(&self) -> Option<RequestId> {
@@ -180,7 +208,7 @@ impl AppState {
             return None;
         }
         Some(self.request(Command::LoadAlbums {
-            query: album_query(None),
+            query: album_query(&self.library.filter, None),
         }))
     }
 
@@ -189,7 +217,7 @@ impl AppState {
             return None;
         }
         Some(self.request(Command::LoadArtists {
-            query: artist_query(None),
+            query: artist_query(&self.library.filter, None),
         }))
     }
 
@@ -201,4 +229,76 @@ impl AppState {
             query: page_query(None),
         }))
     }
+
+    fn request_tracks(&self) -> Option<RequestId> {
+        if is_page_complete(self.library.tracks_total, self.library.tracks_cursor) {
+            return None;
+        }
+        Some(self.request(Command::LoadTracks {
+            query: tracks_query(&self.library.filter, None),
+        }))
+    }
+
+    fn request_favorites(&self) -> RequestId {
+        self.request(Command::LoadFavorites {
+            query: page_query(None),
+        })
+    }
+
+    pub(crate) fn toggle_favorites_only(&mut self) {
+        self.library.filter.favorites_only = !self.library.filter.favorites_only;
+        self.reload_album_lists();
+    }
+
+    pub(crate) fn cycle_album_sort(&mut self) {
+        self.library.filter.sort = next_album_sort(self.library.filter.sort);
+        self.reload_album_lists();
+    }
+
+    pub(crate) fn open_library_filters(&mut self) {
+        self.open_modal(Modal::Filters);
+    }
+
+    pub(crate) fn open_genres(&mut self) {
+        self.open_modal(Modal::Genres);
+        self.dispatch(Command::LoadGenres);
+    }
+
+    pub(crate) fn apply_genre(&mut self, genre: Option<String>) {
+        self.library.filter.genre = genre;
+        self.reload_album_lists();
+        self.close_overlay();
+    }
+
+    pub(crate) fn apply_library_filters(&mut self, value: &str) {
+        let parsed = LibraryFilter::parse(value);
+        self.library.filter.genre = parsed.genre;
+        self.library.filter.year = parsed.year;
+        self.library.filter.compilation = parsed.compilation;
+        self.reload_album_lists();
+        self.close_overlay();
+    }
+
+    fn reload_album_lists(&mut self) {
+        self.library.albums.clear();
+        self.library.albums_total = 0;
+        self.library.albums_cursor = 0;
+        self.library.artists.clear();
+        self.library.artists_total = 0;
+        self.library.artists_cursor = 0;
+        self.library.tracks.clear();
+        self.library.tracks_total = 0;
+        self.library.tracks_cursor = 0;
+        self.request_albums();
+        self.request_artists();
+        self.request_tracks();
+    }
+}
+
+fn next_album_sort(sort: AlbumSort) -> AlbumSort {
+    let index = SORT_CYCLE
+        .iter()
+        .position(|current| *current == sort)
+        .map_or(0, |index| (index + 1) % SORT_CYCLE.len());
+    SORT_CYCLE[index]
 }

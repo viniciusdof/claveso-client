@@ -1,5 +1,7 @@
 use claveso_core::protocol::Id;
-use claveso_core::{Command, RequestId, album_query, artist_query, is_page_complete, page_query};
+use claveso_core::{
+    Command, RequestId, album_query, artist_query, is_page_complete, page_query, tracks_query,
+};
 use rune::TextEdit;
 
 use super::AppState;
@@ -12,10 +14,12 @@ pub(crate) enum Route {
     Search,
     Albums,
     AlbumDetail(Id),
+    Tracks,
     Artists,
     ArtistDetail(Id),
     Playlists,
     PlaylistDetail(Id),
+    Favorites,
     SongDetail(Id),
     History,
     Settings,
@@ -110,10 +114,12 @@ impl AppState {
                 self.request_albums()
             }
             Route::AlbumDetail(id) => self.request(Command::LoadAlbum { id }),
+            Route::Tracks => self.request_tracks(),
             Route::Artists => self.request_artists(),
             Route::ArtistDetail(id) => self.request(Command::LoadArtist { id }),
             Route::Playlists => self.request_playlists(),
             Route::PlaylistDetail(id) => self.request(Command::LoadPlaylist { id }),
+            Route::Favorites => self.request_favorites(),
             Route::SongDetail(id) => {
                 self.dispatch(Command::LoadLyrics { track_id: id });
                 self.request(Command::LoadTrack { id })
@@ -139,6 +145,8 @@ impl AppState {
         self.request_albums();
         self.request_playlists();
         self.request_artists();
+        self.request_tracks();
+        self.request_favorites();
     }
 
     fn request_albums(&self) -> Option<RequestId> {
@@ -146,7 +154,7 @@ impl AppState {
             return None;
         }
         self.request(Command::LoadAlbums {
-            query: album_query(None),
+            query: album_query(&self.library.filter, None),
         })
     }
 
@@ -155,7 +163,22 @@ impl AppState {
             return None;
         }
         self.request(Command::LoadArtists {
-            query: artist_query(None),
+            query: artist_query(&self.library.filter, None),
+        })
+    }
+
+    pub(super) fn request_tracks(&self) -> Option<RequestId> {
+        if is_page_complete(self.library.tracks_total, self.library.tracks_cursor) {
+            return None;
+        }
+        self.request(Command::LoadTracks {
+            query: tracks_query(&self.library.filter, None),
+        })
+    }
+
+    fn request_favorites(&self) -> Option<RequestId> {
+        self.request(Command::LoadFavorites {
+            query: page_query(None),
         })
     }
 

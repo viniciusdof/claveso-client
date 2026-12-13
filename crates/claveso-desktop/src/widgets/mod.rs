@@ -6,8 +6,8 @@ mod text;
 mod track;
 
 pub(crate) use self::button::{
-    MenuItem, chip, danger_button, icon_button, menu_row, primary_button, secondary_button, tab,
-    tab_strip,
+    MenuItem, chip, danger_button, favorite_button, icon_button, menu_row, primary_button,
+    secondary_button, tab, tab_strip,
 };
 pub(crate) use self::lyrics::{PAGE_LYRICS, POPOVER_LYRICS, lyrics_lines};
 pub(crate) use self::media::{

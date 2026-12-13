@@ -46,31 +46,7 @@ pub(super) fn sidebar(state: &AppState, traffic_lights: bool) -> El {
     if state.playlists_expanded {
         nav = nav.child(playlists(state));
     }
-    let nav = nav
-        .child(nav_item(
-            state,
-            "nav-albums",
-            &icons::ALBUMS,
-            "Albums",
-            Some(state.library.albums_total),
-            Route::Albums,
-        ))
-        .child(nav_item(
-            state,
-            "nav-artists",
-            &icons::ARTISTS,
-            "Artists",
-            Some(state.library.artists_total),
-            Route::Artists,
-        ))
-        .child(nav_item(
-            state,
-            "nav-history",
-            &icons::HISTORY,
-            "History",
-            None,
-            Route::History,
-        ));
+    let nav = nav.child(library_links(state));
 
     let quality = fmt::audio_quality(&state.snapshot.playback.audio_quality);
     let footer = col()
@@ -193,6 +169,52 @@ fn playlists(state: &AppState) -> El {
         );
     }
     sub
+}
+
+fn library_links(state: &AppState) -> El {
+    col()
+        .key("sidebar-library-links")
+        .gap(space::XXS)
+        .child(nav_item(
+            state,
+            "nav-albums",
+            &icons::ALBUMS,
+            "Albums",
+            Some(state.library.albums_total),
+            Route::Albums,
+        ))
+        .child(nav_item(
+            state,
+            "nav-tracks",
+            &icons::TRACKS,
+            "Tracks",
+            Some(state.library.tracks_total),
+            Route::Tracks,
+        ))
+        .child(nav_item(
+            state,
+            "nav-artists",
+            &icons::ARTISTS,
+            "Artists",
+            Some(state.library.artists_total),
+            Route::Artists,
+        ))
+        .child(nav_item(
+            state,
+            "nav-favorites",
+            &icons::FAVORITES,
+            "Favorites",
+            Some(state.library.favorites_total),
+            Route::Favorites,
+        ))
+        .child(nav_item(
+            state,
+            "nav-history",
+            &icons::HISTORY,
+            "History",
+            None,
+            Route::History,
+        ))
 }
 
 fn nav_item(

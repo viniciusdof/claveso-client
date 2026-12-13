@@ -9,6 +9,8 @@ pub(crate) static LIBRARY: Icon = Icon::svg("ph-books", regular::BOOKS);
 pub(crate) static PLAYLISTS: Icon = Icon::svg("ph-playlist", regular::PLAYLIST);
 pub(crate) static ALBUMS: Icon = Icon::svg("ph-vinyl-record", regular::VINYL_RECORD);
 pub(crate) static ARTISTS: Icon = Icon::svg("ph-users", regular::USERS);
+pub(crate) static TRACKS: Icon = Icon::svg("ph-music-notes", regular::MUSIC_NOTES);
+pub(crate) static FAVORITES: Icon = Icon::svg("ph-star", regular::STAR);
 pub(crate) static HISTORY: Icon = Icon::svg(
     "ph-clock-counter-clockwise",
     regular::CLOCK_COUNTER_CLOCKWISE,
@@ -44,6 +46,8 @@ pub(crate) static ARROW_UP: Icon = Icon::svg("ph-arrow-up", regular::ARROW_UP);
 pub(crate) static ARROW_DOWN: Icon = Icon::svg("ph-arrow-down", regular::ARROW_DOWN);
 pub(crate) static PENCIL: Icon = Icon::svg("ph-pencil-simple", regular::PENCIL_SIMPLE);
 pub(crate) static KEYBOARD: Icon = Icon::svg("ph-keyboard", regular::KEYBOARD);
+pub(crate) static STAR: Icon = Icon::svg("ph-star", regular::STAR);
+pub(crate) static STAR_FILLED: Icon = Icon::svg("ph-star-fill", fill::STAR);
 
 pub(crate) static SPEAKERS: Icon = Icon::svg("ph-speaker-hifi", regular::SPEAKER_HIFI);
 pub(crate) static HEADPHONES: Icon = Icon::svg("ph-headphones", regular::HEADPHONES);

@@ -1,6 +1,6 @@
 use claveso_core::Command;
 use claveso_core::format as fmt;
-use claveso_core::protocol::{AlbumDetail, ArtistRef, Id, Track};
+use claveso_core::protocol::{Album, AlbumDetail, ArtistRef, FavoriteKind, Id, Track};
 
 use super::{Action, Row, ScreenView};
 use crate::state::{AppState, Detail, Route};
@@ -33,7 +33,7 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
         out.intro = Some(format!("Genres: {}", genres.join(", ")));
     }
 
-    out.rows = actions(id, detail.tracks.iter().map(|t| t.id).collect());
+    out.rows = actions(album, detail.tracks.iter().map(|t| t.id).collect());
     out.rows.extend(tracks(state, detail));
     out.rows
         .extend(contributors(detail).into_iter().map(|artist| {
@@ -46,7 +46,8 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
     out
 }
 
-fn actions(id: Id, track_ids: Vec<Id>) -> Vec<Row> {
+fn actions(album: &Album, track_ids: Vec<Id>) -> Vec<Row> {
+    let id = album.id;
     vec![
         Row::new(
             "▶ Play",
@@ -55,7 +56,8 @@ fn actions(id: Id, track_ids: Vec<Id>) -> Vec<Row> {
                 album_id: id,
                 start_index: 0,
             }),
-        ),
+        )
+        .favorite(FavoriteKind::Album, id, album.favorite),
         Row::new(
             "⤮ Shuffle",
             "",
@@ -113,6 +115,7 @@ fn tracks(state: &AppState, detail: &AlbumDetail) -> Vec<Row> {
                 }),
             )
             .track(track.id)
+            .favorite(FavoriteKind::Track, track.id, track.favorite)
         })
         .collect();
     if rows.is_empty() {

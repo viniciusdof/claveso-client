@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use tracing::warn;
+use tracing::{debug, warn};
 
 use super::CoreActor;
 use crate::config::{ProfileId, ServerProfile};
@@ -100,6 +100,7 @@ impl CoreActor {
             };
         });
         self.sync_quality_with_server();
+        self.load_listen_rule().await;
         Ok(())
     }
 
@@ -163,7 +164,20 @@ impl CoreActor {
             };
         });
         self.sync_quality_with_server();
+        self.load_listen_rule().await;
         Ok(())
+    }
+
+    async fn load_listen_rule(&self) {
+        let Some(gateway) = self.active_gateway.clone() else {
+            return;
+        };
+        match gateway.listen_rule().await {
+            Ok(rule) => self
+                .shared
+                .update_snapshot(|snapshot| snapshot.listen_rule = Some(rule)),
+            Err(err) => debug!(%err, "listen rule unavailable"),
+        }
     }
 
     pub(super) async fn handle_sign_out(&mut self, request_id: RequestId) {

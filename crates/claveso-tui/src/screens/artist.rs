@@ -1,5 +1,5 @@
 use claveso_core::format as fmt;
-use claveso_core::protocol::{Album, Id};
+use claveso_core::protocol::{Album, Artist, FavoriteKind, Id};
 
 use super::{Action, Row, ScreenView, Tabs};
 use crate::state::{AppState, ArtistTab, Detail, Route};
@@ -28,9 +28,13 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
     match state.artist_tab {
         ArtistTab::Overview => {
             out.intro = Some(fmt::bio_preview(detail.bio.as_deref()));
-            out.rows = albums(&detail.albums);
+            out.rows = vec![favorite_row(&detail.artist)];
+            out.rows.extend(albums(&detail.albums));
         }
-        ArtistTab::Albums => out.rows = albums(&detail.albums),
+        ArtistTab::Albums => {
+            out.rows = vec![favorite_row(&detail.artist)];
+            out.rows.extend(albums(&detail.albums));
+        }
         ArtistTab::About => {
             let mut about = fmt::bio(detail.bio.as_deref());
             if let Some(url) = &detail.url {
@@ -41,6 +45,14 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
         }
     }
     out
+}
+
+fn favorite_row(artist: &Artist) -> Row {
+    Row::new("Favorite", "", Action::None).favorite(
+        FavoriteKind::Artist,
+        artist.id,
+        artist.favorite,
+    )
 }
 
 fn albums(albums: &[Album]) -> Vec<Row> {
@@ -56,6 +68,7 @@ fn albums(albums: &[Album]) -> Vec<Row> {
                 ),
                 Action::Go(Route::AlbumDetail(album.id)),
             )
+            .favorite(FavoriteKind::Album, album.id, album.favorite)
         })
         .collect()
 }

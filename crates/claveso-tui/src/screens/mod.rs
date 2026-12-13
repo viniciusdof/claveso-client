@@ -1,14 +1,16 @@
 pub(crate) mod album;
 pub(crate) mod artist;
+pub(crate) mod favorites;
 pub(crate) mod home;
 pub(crate) mod library;
 pub(crate) mod playlist;
 pub(crate) mod search;
 pub(crate) mod settings;
 pub(crate) mod song;
+pub(crate) mod tracks;
 
 use claveso_core::Command;
-use claveso_core::protocol::Id;
+use claveso_core::protocol::{FavoriteKind, Id};
 use opentui::prelude::SelectOption;
 
 use crate::state::{AppState, Modal, Route};
@@ -24,7 +26,9 @@ pub(crate) enum Action {
     AddToPlaylist(Vec<Id>),
     AddPendingTo(Id),
     RenamePlaylist(Id),
+    LoadMoreSearch,
     ConfirmDelete,
+    SelectGenre(Option<String>),
     CloseOverlay,
 }
 
@@ -42,7 +46,15 @@ pub(crate) struct PlaylistSlot {
     pub(crate) len: usize,
 }
 
-/// One selectable line plus the context row-scoped shortcuts (`a`, `e`, `i`, `r`, `d`, `K`/`J`) act on.
+/// What the `s` shortcut favorites for the highlighted row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FavoriteTarget {
+    pub(crate) kind: FavoriteKind,
+    pub(crate) id: Id,
+    pub(crate) favorite: bool,
+}
+
+/// One selectable line plus the context row-scoped shortcuts (`a`, `e`, `i`, `r`, `d`, `s`, `K`/`J`) act on.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Row {
     pub(crate) label: String,
@@ -52,6 +64,7 @@ pub(crate) struct Row {
     pub(crate) entry: Option<PlaylistSlot>,
     pub(crate) playlist: Option<Id>,
     pub(crate) queue_index: Option<usize>,
+    pub(crate) favorite: Option<FavoriteTarget>,
 }
 
 impl Row {
@@ -64,6 +77,7 @@ impl Row {
             entry: None,
             playlist: None,
             queue_index: None,
+            favorite: None,
         }
     }
 
@@ -87,8 +101,17 @@ impl Row {
         self
     }
 
+    pub(crate) const fn favorite(mut self, kind: FavoriteKind, id: Id, favorite: bool) -> Self {
+        self.favorite = Some(FavoriteTarget { kind, id, favorite });
+        self
+    }
+
     pub(crate) fn option(&self) -> SelectOption {
-        SelectOption::new(self.label.clone(), self.desc.clone())
+        let label = match self.favorite {
+            Some(target) if target.favorite => format!("★ {}", self.label),
+            _ => self.label.clone(),
+        };
+        SelectOption::new(label, self.desc.clone())
     }
 }
 
@@ -139,6 +162,8 @@ pub(crate) fn view(state: &AppState) -> ScreenView {
         Route::ArtistDetail(id) => artist::view(state, id),
         Route::PlaylistDetail(id) => playlist::view(state, id),
         Route::SongDetail(id) => song::view(state, id),
+        Route::Tracks => tracks::view(state),
+        Route::Favorites => favorites::view(state),
         Route::Settings => settings::view(state),
     }
 }

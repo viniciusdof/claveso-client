@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use claveso_sdk::protocol::limits::MAX_TRACK_BATCH;
-use claveso_sdk::protocol::{Id, Lyrics, PlaylistDetail, SessionState, Track};
+use claveso_sdk::protocol::{
+    FavoriteKind, Id, Lyrics, PageQuery, PlaylistDetail, SessionState, Track, TrackListQuery,
+};
 use tracing::warn;
 
 use super::playlist::playable_queue;
@@ -13,6 +15,7 @@ use crate::ports::ServerGateway;
 use crate::{Command, CoreError, Event, RequestId};
 
 const MAX_CACHED_TRACKS: u32 = 20_000;
+const COVER_REVALIDATE_AFTER_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 
 impl CoreActor {
     pub(super) async fn handle_authed_command(&mut self, request_id: RequestId, command: Command) {
@@ -100,6 +103,13 @@ impl CoreActor {
                 async move { gateway.albums(&query).await },
                 move |actor, page| actor.shared.emit(&Event::AlbumsLoaded { request_id, page }),
             ),
+            Command::LoadTracks { query } => {
+                self.handle_load_tracks(request_id, gateway, query);
+            }
+            Command::LoadGenres => self.handle_load_genres(request_id, gateway),
+            Command::LoadFavorites { query } => {
+                self.handle_load_favorites(request_id, gateway, query);
+            }
             Command::LoadAlbum { id } => self.spawn_query(
                 request_id,
                 async move { gateway.album(id).await },
@@ -152,6 +162,9 @@ impl CoreActor {
                     });
                 },
             ),
+            Command::SetFavorite { kind, id, favorite } => {
+                self.handle_set_favorite(request_id, gateway, kind, id, favorite);
+            }
             Command::LoadHistory { query } => self.spawn_query(
                 request_id,
                 async move { gateway.history(&query).await },
@@ -165,6 +178,76 @@ impl CoreActor {
         }
     }
 
+    fn handle_load_tracks(
+        &self,
+        request_id: RequestId,
+        gateway: Arc<dyn ServerGateway>,
+        query: TrackListQuery,
+    ) {
+        self.spawn_query(
+            request_id,
+            async move { gateway.tracks_page(&query).await },
+            move |actor, page| {
+                actor.shared.emit(&Event::TracksLoaded { request_id, page });
+            },
+        );
+    }
+
+    fn handle_load_genres(&self, request_id: RequestId, gateway: Arc<dyn ServerGateway>) {
+        self.spawn_query(
+            request_id,
+            async move { gateway.genres().await },
+            move |actor, genres| {
+                actor
+                    .shared
+                    .emit(&Event::GenresLoaded { request_id, genres });
+            },
+        );
+    }
+
+    fn handle_load_favorites(
+        &self,
+        request_id: RequestId,
+        gateway: Arc<dyn ServerGateway>,
+        query: PageQuery,
+    ) {
+        self.spawn_query(
+            request_id,
+            async move { gateway.favorites(&query).await },
+            move |actor, page| {
+                actor
+                    .shared
+                    .emit(&Event::FavoritesLoaded { request_id, page });
+            },
+        );
+    }
+
+    fn handle_set_favorite(
+        &self,
+        request_id: RequestId,
+        gateway: Arc<dyn ServerGateway>,
+        kind: FavoriteKind,
+        id: Id,
+        favorite: bool,
+    ) {
+        self.spawn_query(
+            request_id,
+            async move {
+                gateway.set_favorite(kind, id, favorite).await?;
+                Ok((kind, id, favorite))
+            },
+            move |actor, (kind, id, favorite)| {
+                actor.apply_favorite(kind, id, favorite);
+                actor.shared.emit(&Event::FavoriteChanged {
+                    request_id,
+                    kind,
+                    id,
+                    favorite,
+                });
+            },
+        );
+    }
+
     fn handle_load_cover(
         &self,
         request_id: RequestId,
@@ -176,35 +259,53 @@ impl CoreActor {
             self.emit_error(Some(request_id), CoreError::AuthRequired);
             return;
         };
-        match self
-            .store
-            .get_cover(&profile.id, album_id, size, now_unix_ms())
+        let cached = match self.store.get_cover(&profile.id, album_id, size) {
+            Ok(cached) => cached,
+            Err(err) => {
+                self.emit_error(Some(request_id), err);
+                return;
+            }
+        };
+        let now = now_unix_ms();
+        if let Some(cached) = &cached
+            && now.saturating_sub(cached.last_accessed) < COVER_REVALIDATE_AFTER_MS
         {
-            Ok(Some(path)) => self.shared.emit(&Event::CoverReady {
+            let _ = self.store.touch_cover(&profile.id, album_id, size, now);
+            self.shared.emit(&Event::CoverReady {
                 request_id,
                 album_id,
                 size,
-                path,
-            }),
-            Err(err) => self.emit_error(Some(request_id), err),
-            Ok(None) => self.spawn_query(
-                request_id,
-                async move { gateway.album_cover(album_id, size).await },
-                move |actor, payload| {
-                    let stored = actor
-                        .active_profile
-                        .as_ref()
-                        .ok_or(CoreError::AuthRequired)
-                        .and_then(|profile| {
-                            actor.store.put_cover(
-                                &profile.id,
-                                album_id,
-                                size,
-                                &payload.content_type,
-                                &payload.bytes,
-                                now_unix_ms(),
-                            )
-                        });
+                path: cached.path.clone(),
+            });
+            return;
+        }
+
+        let etag = cached.as_ref().and_then(|cached| cached.etag.clone());
+        let fallback = cached.map(|cached| cached.path);
+        let has_fallback = fallback.is_some();
+        let profile_id = profile.id.clone();
+        self.spawn_query(
+            request_id,
+            async move {
+                match gateway.album_cover(album_id, size, etag.as_deref()).await {
+                    Ok(cover) => Ok(cover),
+                    Err(_) if has_fallback => Ok(None),
+                    Err(err) => Err(err),
+                }
+            },
+            move |actor, payload| {
+                if let Some(payload) = payload {
+                    let stored = actor.store.put_cover(
+                        &profile_id,
+                        album_id,
+                        size,
+                        &crate::storage::CoverImage {
+                            content_type: &payload.content_type,
+                            bytes: &payload.bytes,
+                            etag: payload.etag.as_deref(),
+                        },
+                        now_unix_ms(),
+                    );
                     match stored {
                         Ok(path) => actor.shared.emit(&Event::CoverReady {
                             request_id,
@@ -214,9 +315,43 @@ impl CoreActor {
                         }),
                         Err(err) => actor.emit_error(Some(request_id), err),
                     }
-                },
-            ),
+                    return;
+                }
+                let _ = actor
+                    .store
+                    .touch_cover(&profile_id, album_id, size, now_unix_ms());
+                match fallback {
+                    Some(path) => actor.shared.emit(&Event::CoverReady {
+                        request_id,
+                        album_id,
+                        size,
+                        path,
+                    }),
+                    None => {
+                        actor.emit_error(Some(request_id), CoreError::NotFound("cover".to_owned()));
+                    }
+                }
+            },
+        );
+    }
+
+    fn apply_favorite(&self, kind: FavoriteKind, id: Id, favorite: bool) {
+        if kind != FavoriteKind::Track {
+            return;
         }
+        self.shared.update_snapshot(|snapshot| {
+            if let Some(track) = snapshot
+                .now_playing
+                .track
+                .as_mut()
+                .filter(|track| track.id == id)
+            {
+                track.favorite = favorite;
+            }
+            if let Some(track) = Arc::make_mut(&mut snapshot.queue_tracks).get_mut(&id) {
+                track.favorite = favorite;
+            }
+        });
     }
 
     fn set_lyrics_if_current(&self, track_id: Id, lyrics: Option<&Lyrics>) {

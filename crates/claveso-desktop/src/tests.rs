@@ -3,6 +3,12 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+mod favorites;
+mod favorites_page;
+mod filters;
+mod genres;
+mod tracks;
+
 use claveso_core::protocol::{Id, SessionCommand};
 use claveso_core::testing::FakeServer;
 use claveso_core::{Command, CoreError, CoreHandle, page_query};

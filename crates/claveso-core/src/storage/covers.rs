@@ -11,6 +11,20 @@ use crate::config::ProfileId;
 /// Maximum size of a single cached cover image in bytes (10 MiB).
 pub(crate) const MAX_COVER_BYTES: usize = 10 * 1024 * 1024;
 
+/// Image bytes and validator to write into the cover cache.
+pub(crate) struct CoverImage<'a> {
+    pub(crate) content_type: &'a str,
+    pub(crate) bytes: &'a [u8],
+    pub(crate) etag: Option<&'a str>,
+}
+
+/// A cover file on disk with the data needed to revalidate it.
+pub(crate) struct CachedCover {
+    pub(crate) path: PathBuf,
+    pub(crate) etag: Option<String>,
+    pub(crate) last_accessed: i64,
+}
+
 impl LocalStore {
     /// Looks up a cached album cover on disk and refreshes its LRU timestamp.
     ///
@@ -22,20 +36,19 @@ impl LocalStore {
         profile_id: &ProfileId,
         album_id: Id,
         size: Option<u32>,
-        now_ms: i64,
-    ) -> Result<Option<PathBuf>, CoreError> {
+    ) -> Result<Option<CachedCover>, CoreError> {
         let size_key = i64::from(size.unwrap_or(0));
         let conn = self.lock()?;
-        let file_name: Option<String> = conn
+        let row: Option<(String, Option<String>, i64)> = conn
             .query_row(
-                "SELECT file_name FROM cover_cache
+                "SELECT file_name, etag, last_accessed FROM cover_cache
                  WHERE profile_id = ?1 AND album_id = ?2 AND size = ?3",
                 params![profile_id.as_str(), album_id.get(), size_key],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
             .map_err(storage_err)?;
-        let Some(file_name) = file_name else {
+        let Some((file_name, etag, last_accessed)) = row else {
             return Ok(None);
         };
         let path = self.profile_cover_dir(profile_id).join(&file_name);
@@ -46,12 +59,38 @@ impl LocalStore {
             );
             return Ok(None);
         }
-        let _ = conn.execute(
+        Ok(Some(CachedCover {
+            path,
+            etag,
+            last_accessed,
+        }))
+    }
+
+    /// Marks a cached cover as just used so it is not evicted or revalidated early.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Storage`] on database failure.
+    pub fn touch_cover(
+        &self,
+        profile_id: &ProfileId,
+        album_id: Id,
+        size: Option<u32>,
+        now_ms: i64,
+    ) -> Result<(), CoreError> {
+        let conn = self.lock()?;
+        conn.execute(
             "UPDATE cover_cache SET last_accessed = ?4
              WHERE profile_id = ?1 AND album_id = ?2 AND size = ?3",
-            params![profile_id.as_str(), album_id.get(), size_key, now_ms],
-        );
-        Ok(Some(path))
+            params![
+                profile_id.as_str(),
+                album_id.get(),
+                i64::from(size.unwrap_or(0)),
+                now_ms
+            ],
+        )
+        .map_err(storage_err)?;
+        Ok(())
     }
 
     /// Writes an album cover atomically to disk and evicts least-recently-used covers if over budget.
@@ -64,10 +103,12 @@ impl LocalStore {
         profile_id: &ProfileId,
         album_id: Id,
         size: Option<u32>,
-        content_type: &str,
-        bytes: &[u8],
+        image: &CoverImage<'_>,
         now_ms: i64,
     ) -> Result<PathBuf, CoreError> {
+        let content_type = image.content_type;
+        let bytes = image.bytes;
+        let etag = image.etag;
         if bytes.len() > MAX_COVER_BYTES {
             return Err(CoreError::Storage(
                 "cover payload exceeds size limit".to_owned(),
@@ -94,12 +135,13 @@ impl LocalStore {
             .optional()
             .map_err(storage_err)?;
         tx.execute(
-            "INSERT INTO cover_cache (profile_id, album_id, size, file_name, byte_len, last_accessed)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO cover_cache (profile_id, album_id, size, file_name, byte_len, last_accessed, etag)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(profile_id, album_id, size) DO UPDATE SET
                 file_name = excluded.file_name,
                 byte_len = excluded.byte_len,
-                last_accessed = excluded.last_accessed",
+                last_accessed = excluded.last_accessed,
+                etag = excluded.etag",
             params![
                 profile_id.as_str(),
                 album_id.get(),
@@ -107,6 +149,7 @@ impl LocalStore {
                 file_name,
                 byte_len,
                 now_ms,
+                etag,
             ],
         )
         .map_err(storage_err)?;

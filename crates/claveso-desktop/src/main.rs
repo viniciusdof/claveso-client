@@ -30,7 +30,7 @@ use tracing::{error, info};
 use crate::state::{AppState, Banner};
 use crate::theme::{size, space};
 
-const PLAYBACK_TICK: Duration = Duration::from_millis(250);
+const MIN_TICK: Duration = Duration::from_millis(50);
 
 /// Same OFL faces `claveso-server` serves as woff2; Rune only loads TrueType/OpenType.
 const FONTS: &[&[u8]] = &[
@@ -88,11 +88,17 @@ fn setup(state: &mut AppState, waker: Waker) {
 
 fn poll(state: &mut AppState, _now: f64, tx: &mut Tx) -> bool {
     let changed = state.poll_core();
-    let playing = state.is_playing();
-    if playing {
-        tx.wake_after(PLAYBACK_TICK);
+    if !state.is_playing() {
+        state.playback_second = None;
+        return changed;
     }
-    changed || playing
+    let position_ms = state.snapshot.current_position_ms().unwrap_or(0);
+    let wait = Duration::from_millis(1_000 - position_ms % 1_000).max(MIN_TICK);
+    tx.wake_after(wait);
+    let second = position_ms / 1_000;
+    let tick = state.playback_second != Some(second);
+    state.playback_second = Some(second);
+    changed || tick
 }
 
 fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {

@@ -1,9 +1,11 @@
-use claveso_core::protocol::{Album, Id};
+use claveso_core::protocol::{Album, ArtistDetail, FavoriteKind, Id};
 use rune::{El, col, row, text};
 
 use crate::state::{AppState, ArtistTab, Detail, Route};
 use crate::theme::{MONO_SM, RADIUS, TYPE_BODY, TYPE_HERO, size, space};
-use crate::widgets::{CoverSize, MediaRow, cover, media_row, placeholder_text, tab, tab_strip};
+use crate::widgets::{
+    CoverSize, MediaRow, cover, favorite_button, media_row, placeholder_text, tab, tab_strip,
+};
 use claveso_core::format as fmt;
 
 pub(crate) fn view(state: &AppState, id: Id) -> El {
@@ -14,29 +16,6 @@ pub(crate) fn view(state: &AppState, id: Id) -> El {
     if detail.artist.id != id {
         return placeholder_text("Loading artist...", p);
     }
-
-    let banner = row()
-        .key("artist-hero-banner")
-        .w_full()
-        .h(size::ARTIST_BANNER)
-        .radius(RADIUS)
-        .fill(p.panel)
-        .border(size::HAIRLINE, p.line)
-        .padding(space::X3)
-        .child(
-            col()
-                .justify_end()
-                .gap(space::SM)
-                .child(text(detail.artist.name.clone()).font(TYPE_HERO).color(p.fg))
-                .child(
-                    text(format!(
-                        "{} in your library",
-                        fmt::plural(detail.albums.len(), "album")
-                    ))
-                    .font(MONO_SM)
-                    .color(p.soft),
-                ),
-        );
 
     let current = state.artist_tab;
     let tabs = tab_strip(
@@ -87,9 +66,43 @@ pub(crate) fn view(state: &AppState, id: Id) -> El {
         .key("artist-detail-view")
         .w_full()
         .gap(space::XL)
-        .child(banner)
+        .child(banner(state, detail))
         .child(tabs)
         .child(body)
+}
+
+fn banner(state: &AppState, detail: &ArtistDetail) -> El {
+    let p = state.palette();
+    row()
+        .key("artist-hero-banner")
+        .w_full()
+        .h(size::ARTIST_BANNER)
+        .radius(RADIUS)
+        .fill(p.panel)
+        .border(size::HAIRLINE, p.line)
+        .padding(space::X3)
+        .justify_between()
+        .child(
+            col()
+                .justify_end()
+                .gap(space::SM)
+                .child(text(detail.artist.name.clone()).font(TYPE_HERO).color(p.fg))
+                .child(
+                    text(format!(
+                        "{} in your library",
+                        fmt::plural(detail.albums.len(), "album")
+                    ))
+                    .font(MONO_SM)
+                    .color(p.soft),
+                ),
+        )
+        .child(favorite_button(
+            "artist-favorite",
+            FavoriteKind::Artist,
+            detail.artist.id,
+            detail.artist.favorite,
+            p,
+        ))
 }
 
 fn albums(state: &AppState, albums: &[Album]) -> El {

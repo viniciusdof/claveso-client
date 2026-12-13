@@ -45,7 +45,9 @@ impl TuiApp {
                     state.open_modal(Modal::RenamePlaylist(id));
                     return;
                 }
+                Action::LoadMoreSearch => state.load_more_search(),
                 Action::ConfirmDelete => state.confirm_delete_playlist(),
+                Action::SelectGenre(genre) => state.apply_genre(genre),
                 Action::CloseOverlay => {
                     state.close_overlay();
                 }
@@ -151,6 +153,37 @@ impl TuiApp {
             KeyAction::Filter => self.with_state(|s| {
                 if matches!(s.route, Route::AlbumDetail(_)) {
                     s.focus = Focus::Filter;
+                }
+            }),
+            KeyAction::LibraryFilters => self.with_state(|s| {
+                if matches!(s.route, Route::Albums | Route::Artists) {
+                    s.open_library_filters();
+                }
+            }),
+            KeyAction::Favorite => {
+                if let Some(target) = self.selected_main_row().and_then(|r| r.favorite) {
+                    self.with_state(|s| {
+                        s.dispatch(Command::SetFavorite {
+                            kind: target.kind,
+                            id: target.id,
+                            favorite: !target.favorite,
+                        });
+                    });
+                }
+            }
+            KeyAction::FavoritesOnly => self.with_state(|s| {
+                if matches!(s.route, Route::Albums | Route::Artists) {
+                    s.toggle_favorites_only();
+                }
+            }),
+            KeyAction::Sort => self.with_state(|s| {
+                if s.route == Route::Albums {
+                    s.cycle_album_sort();
+                }
+            }),
+            KeyAction::Genres => self.with_state(|s| {
+                if matches!(s.route, Route::Albums | Route::Artists | Route::Tracks) {
+                    s.open_genres();
                 }
             }),
             _ => {}

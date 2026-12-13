@@ -1,6 +1,6 @@
 use claveso_core::Command;
 use claveso_core::format as fmt;
-use claveso_core::protocol::Id;
+use claveso_core::protocol::{FavoriteKind, Id};
 
 use super::{Action, PlaylistSlot, Row, ScreenView};
 use crate::state::{AppState, Detail, Modal};
@@ -55,7 +55,8 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
                     play(idx),
                 )
                 .track(track.id)
-                .entry(slot),
+                .entry(slot)
+                .favorite(FavoriteKind::Track, track.id, track.favorite),
                 None => Row::new(
                     format!("{:>2} Track #{}", idx + 1, entry.track_id),
                     "Unavailable",

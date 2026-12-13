@@ -32,7 +32,8 @@ pub use error::CoreError;
 pub use event::Event;
 pub use handle::{Core, CoreHandle, EventSubscription};
 pub use paging::{
-    absorb_page, album_query, artist_query, is_page_complete, next_page_offset, page_query,
+    LibraryFilter, absorb_page, absorb_search, album_query, artist_query, is_page_complete,
+    next_page_offset, next_search_offset, page_query, tracks_query,
 };
 pub use ports::{
     AudioBackend, AudioEvent, AudioEventSink, AudioSource, AudioStreamReader, CoverPayload,

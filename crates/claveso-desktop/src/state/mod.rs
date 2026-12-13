@@ -1,4 +1,5 @@
 mod covers;
+mod favorites;
 mod forms;
 mod library;
 mod nav;
@@ -7,10 +8,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use claveso_core::protocol::{
-    Album, AlbumDetail, Artist, ArtistDetail, HistoryEntry, Id, Lyrics, Playback, Playlist,
-    PlaylistDetail, SearchResults, Track,
+    Album, AlbumDetail, Artist, ArtistDetail, Favorite, HistoryEntry, Id, Lyrics, Playback,
+    Playlist, PlaylistDetail, SearchResults, Track,
 };
-use claveso_core::{AppSnapshot, Command, CoreHandle, EventSubscription, ProfileId, RequestId};
+use claveso_core::{
+    AppSnapshot, Command, CoreHandle, EventSubscription, LibraryFilter, ProfileId, RequestId,
+};
 use claveso_platform::DesktopMediaControls;
 use rune::{Drag, Phase, TextEdit, Waker};
 
@@ -35,6 +38,8 @@ pub(crate) enum Modal {
     AddToPlaylist,
     RenamePlaylist(Id),
     ConfirmDeletePlaylist(Id),
+    Filters,
+    Genres,
     Help,
 }
 
@@ -62,6 +67,7 @@ pub(crate) enum Scrub {
 /// Server data for the active profile; replaced wholesale whenever the profile changes.
 #[derive(Default)]
 pub(crate) struct Library {
+    pub(crate) filter: LibraryFilter,
     pub(crate) albums: Vec<Album>,
     pub(crate) albums_total: i64,
     pub(crate) albums_cursor: i64,
@@ -71,14 +77,27 @@ pub(crate) struct Library {
     pub(crate) playlists: Vec<Playlist>,
     pub(crate) playlists_total: i64,
     pub(crate) playlists_cursor: i64,
+    pub(crate) tracks: Vec<Track>,
+    pub(crate) tracks_total: i64,
+    pub(crate) tracks_cursor: i64,
+    pub(crate) genres: Vec<String>,
+    pub(crate) favorites: Vec<Favorite>,
+    pub(crate) favorites_total: i64,
+    pub(crate) favorites_cursor: i64,
     pub(crate) history: Vec<HistoryEntry>,
     pub(crate) history_total: i64,
     pub(crate) history_cursor: i64,
     pub(crate) search_results: Option<SearchResults>,
+    pub(crate) search_query: String,
+    pub(crate) search_offset: i64,
+    pub(crate) search_next: Option<i64>,
     pub(crate) detail: Detail,
     pub(crate) track_cache: HashMap<Id, Track>,
     pub(crate) track_lyrics: HashMap<Id, Option<Lyrics>>,
 }
+
+/// Search results the client asks for per page.
+pub(crate) const SEARCH_LIMIT: i64 = 25;
 
 /// Latest request per single-slot view, so late replies to abandoned requests are dropped.
 #[derive(Default)]
@@ -105,6 +124,8 @@ pub(crate) struct AppState {
     pub(crate) modal: Option<Modal>,
     pub(crate) banner: Option<Banner>,
     pub(crate) scrub: Option<(Scrub, f32)>,
+    pub(crate) playback_second: Option<u64>,
+    pub(crate) tracks_loading: bool,
 
     pub(crate) library: Library,
     pub(crate) pending: Pending,
@@ -113,6 +134,7 @@ pub(crate) struct AppState {
     pub(crate) search_input: TextEdit,
     pub(crate) page_filter: TextEdit,
     pub(crate) playlist_name: TextEdit,
+    pub(crate) filter_input: TextEdit,
     pub(crate) pending_tracks: Vec<Id>,
     pub(crate) sign_in: SignInForm,
     pub(crate) bootstrapped_profile: Option<ProfileId>,
@@ -136,12 +158,15 @@ impl Default for AppState {
             modal: None,
             banner: None,
             scrub: None,
+            playback_second: None,
+            tracks_loading: false,
             library: Library::default(),
             pending: Pending::default(),
             covers: Covers::default(),
             search_input: TextEdit::default(),
             page_filter: TextEdit::default(),
             playlist_name: TextEdit::default(),
+            filter_input: TextEdit::default(),
             pending_tracks: Vec::new(),
             sign_in: SignInForm::default(),
             bootstrapped_profile: None,

@@ -7,10 +7,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use claveso_core::protocol::{
-    Album, AlbumDetail, Artist, ArtistDetail, HistoryEntry, Id, Lyrics, Playback, Playlist,
-    PlaylistDetail, SearchResults, Track,
+    Album, AlbumDetail, Artist, ArtistDetail, Favorite, HistoryEntry, Id, Lyrics, Playback,
+    Playlist, PlaylistDetail, SearchResults, Track,
 };
-use claveso_core::{AppSnapshot, Command, CoreHandle, EventSubscription, ProfileId, RequestId};
+use claveso_core::{
+    AppSnapshot, Command, CoreHandle, EventSubscription, LibraryFilter, ProfileId, RequestId,
+};
 
 pub(crate) use self::forms::SignInForm;
 pub(crate) use self::nav::{ArtistTab, HomeFilter, Route, SongTab};
@@ -34,6 +36,8 @@ pub(crate) enum Modal {
     AddToPlaylist,
     RenamePlaylist(Id),
     ConfirmDeletePlaylist(Id),
+    Filters,
+    Genres,
     Help,
 }
 
@@ -71,6 +75,7 @@ pub(crate) enum Focus {
 /// Server data for the active profile; replaced wholesale whenever the profile changes.
 #[derive(Default)]
 pub(crate) struct Library {
+    pub(crate) filter: LibraryFilter,
     pub(crate) albums: Vec<Album>,
     pub(crate) albums_total: i64,
     pub(crate) albums_cursor: i64,
@@ -83,6 +88,13 @@ pub(crate) struct Library {
     pub(crate) history: Vec<HistoryEntry>,
     pub(crate) history_total: i64,
     pub(crate) history_cursor: i64,
+    pub(crate) tracks: Vec<Track>,
+    pub(crate) tracks_total: i64,
+    pub(crate) tracks_cursor: i64,
+    pub(crate) genres: Vec<String>,
+    pub(crate) favorites: Vec<Favorite>,
+    pub(crate) favorites_total: i64,
+    pub(crate) favorites_cursor: i64,
     pub(crate) search_results: Option<SearchResults>,
     pub(crate) detail: Detail,
     pub(crate) track_cache: HashMap<Id, Track>,
@@ -119,14 +131,129 @@ pub(crate) struct AppState {
 
     pub(crate) library: Library,
     pub(crate) pending: Pending,
+    pub(crate) data_version: u64,
+    pub(crate) tracks_loading: bool,
 
     pub(crate) search_query: String,
+    pub(crate) search_offset: i64,
+    pub(crate) search_next: Option<i64>,
     pub(crate) page_filter: String,
     pub(crate) pending_tracks: Vec<Id>,
     pub(crate) bootstrapped_profile: Option<ProfileId>,
 }
 
+/// Search results the client asks for per page.
+pub(crate) const SEARCH_LIMIT: i64 = 25;
+
+/// Everything a repaint depends on, so unchanged wakes can skip rebuilding the screen.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ViewKey {
+    route: Route,
+    focus: Focus,
+    home_filter: HomeFilter,
+    song_tab: SongTab,
+    artist_tab: ArtistTab,
+    playlists_expanded: bool,
+    remote_mode: bool,
+    theme: ThemeVariant,
+    overlay: Option<Overlay>,
+    banner: Option<Banner>,
+    page_filter: String,
+    search_query: String,
+    version: u64,
+    profile: Option<ProfileId>,
+    now_playing: Option<Id>,
+    playing: bool,
+    pending_history: usize,
+    albums: (usize, i64, i64),
+    artists: (usize, i64, i64),
+    playlists: (usize, i64, i64),
+    tracks: (usize, i64, i64),
+    favorites: (usize, i64, i64),
+    history: (usize, i64, i64),
+    genres: usize,
+    detail: Option<Id>,
+    search: (usize, usize, usize),
+}
+
 impl AppState {
+    pub(crate) fn view_key(&self) -> ViewKey {
+        let library = &self.library;
+        let detail = match &library.detail {
+            Detail::Album(detail) => Some(detail.album.id),
+            Detail::Artist(detail) => Some(detail.artist.id),
+            Detail::Playlist(detail) => Some(detail.playlist.id),
+            Detail::None => None,
+        };
+        let search = library
+            .search_results
+            .as_ref()
+            .map_or((0, 0, 0), |results| {
+                (
+                    results.tracks.len(),
+                    results.albums.len(),
+                    results.artists.len(),
+                )
+            });
+        ViewKey {
+            route: self.route,
+            focus: self.focus,
+            home_filter: self.home_filter,
+            song_tab: self.song_tab,
+            artist_tab: self.artist_tab,
+            playlists_expanded: self.playlists_expanded,
+            remote_mode: self.remote_mode,
+            theme: self.theme,
+            overlay: self.overlay(),
+            banner: self.banner.as_ref().map(|(banner, _)| banner.clone()),
+            page_filter: self.page_filter.clone(),
+            search_query: self.search_query.clone(),
+            version: self.data_version,
+            profile: self.snapshot.active_profile_id.clone(),
+            now_playing: self
+                .snapshot
+                .now_playing
+                .track
+                .as_ref()
+                .map(|track| track.id),
+            playing: self.is_playing(),
+            pending_history: self.snapshot.pending_history_count,
+            albums: (
+                library.albums.len(),
+                library.albums_total,
+                library.albums_cursor,
+            ),
+            artists: (
+                library.artists.len(),
+                library.artists_total,
+                library.artists_cursor,
+            ),
+            playlists: (
+                library.playlists.len(),
+                library.playlists_total,
+                library.playlists_cursor,
+            ),
+            tracks: (
+                library.tracks.len(),
+                library.tracks_total,
+                library.tracks_cursor,
+            ),
+            favorites: (
+                library.favorites.len(),
+                library.favorites_total,
+                library.favorites_cursor,
+            ),
+            history: (
+                library.history.len(),
+                library.history_total,
+                library.history_cursor,
+            ),
+            genres: library.genres.len(),
+            detail,
+            search,
+        }
+    }
+
     pub(crate) fn new(core: CoreHandle, remote_mode: bool, theme: ThemeVariant) -> Self {
         Self {
             events: core.subscribe(),
@@ -148,7 +275,11 @@ impl AppState {
             scrub: None,
             library: Library::default(),
             pending: Pending::default(),
+            data_version: 0,
+            tracks_loading: false,
             search_query: String::new(),
+            search_offset: 0,
+            search_next: None,
             page_filter: String::new(),
             pending_tracks: Vec::new(),
             bootstrapped_profile: None,

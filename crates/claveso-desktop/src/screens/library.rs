@@ -1,10 +1,13 @@
 use claveso_core::Command;
 use claveso_core::page_query;
-use rune::{El, col};
+use claveso_core::protocol::{Album, AlbumSort, Artist, FavoriteKind};
+use rune::{El, col, row, text};
 
 use crate::state::{AppState, Route};
-use crate::theme::{Palette, space};
-use crate::widgets::{CoverSize, MediaRow, cover, media_row, page_title, placeholder_text};
+use crate::theme::{Palette, TYPE_CAPTION, space};
+use crate::widgets::{
+    CoverSize, MediaRow, chip, cover, favorite_button, media_row, page_title, placeholder_text,
+};
 use claveso_core::format as fmt;
 
 fn list(key: &'static str, title: String, p: Palette) -> El {
@@ -15,7 +18,7 @@ fn list(key: &'static str, title: String, p: Palette) -> El {
         .child(page_title(title, p))
 }
 
-fn load_more(
+pub(crate) fn load_more(
     total: i64,
     cursor: i64,
     key: &'static str,
@@ -43,59 +46,193 @@ fn load_more(
 
 pub(crate) fn albums(state: &AppState) -> El {
     let p = state.palette();
+    let mut out = list("albums-view", "Albums".to_owned(), p).child(album_controls(state));
+    if let Some(note) = filter_note(state, true) {
+        out = out.child(note);
+    }
     if state.library.albums.is_empty() {
-        return list("albums-view", "Albums".to_owned(), p)
-            .child(placeholder_text("No albums in this library yet.", p));
+        return out.child(placeholder_text("No albums in this library yet.", p));
     }
     state
         .library
         .albums
         .iter()
-        .fold(list("albums-view", "Albums".to_owned(), p), |acc, album| {
-            let album_id = album.id;
-            acc.child(
-                media_row(
-                    MediaRow {
-                        key: format!("albums-item-{album_id}"),
-                        title: album.title.clone(),
-                        subtitle: Some(fmt::artists(&album.artists)),
-                        trailing: Some(fmt::plural(album.track_count, "track")),
-                        thumb: Some(cover(state, Some(album_id), CoverSize::Thumb, &album.title)),
-                    },
-                    p,
-                )
-                .role("button")
-                .on_press(move |s: &mut AppState| s.navigate(Route::AlbumDetail(album_id))),
+        .fold(out, |acc, album| acc.child(album_row(state, album)))
+}
+
+/// One-line summary of the filters currently narrowing a library list.
+pub(crate) fn filter_note(state: &AppState, sort: bool) -> Option<El> {
+    let p = state.palette();
+    let filter = &state.library.filter;
+    let mut parts: Vec<String> = Vec::new();
+    if filter.favorites_only {
+        parts.push("Favorites".to_owned());
+    }
+    if sort {
+        parts.push(format!("Sort: {}", sort_label(filter.sort)));
+    }
+    if let Some(genre) = &filter.genre {
+        parts.push(format!("Genre: {genre}"));
+    }
+    if let Some(year) = filter.year {
+        parts.push(format!("Year: {year}"));
+    }
+    if let Some(compilation) = filter.compilation {
+        parts.push(
+            if compilation {
+                "Compilations only"
+            } else {
+                "No compilations"
+            }
+            .to_owned(),
+        );
+    }
+    (!parts.is_empty()).then(|| text(parts.join(" · ")).font(TYPE_CAPTION).color(p.soft))
+}
+
+fn album_controls(state: &AppState) -> El {
+    let p = state.palette();
+    let filter = &state.library.filter;
+    row()
+        .key("albums-controls")
+        .w_full()
+        .flex_wrap()
+        .gap(space::SM)
+        .child(chip(
+            "albums-favorites-toggle",
+            "Favorites",
+            filter.favorites_only,
+            p,
+            |s: &mut AppState| s.toggle_favorites(),
+        ))
+        .child(chip(
+            "albums-sort",
+            format!("Sort: {}", sort_label(filter.sort)),
+            false,
+            p,
+            |s: &mut AppState| s.cycle_album_sort(),
+        ))
+        .child(chip(
+            "albums-genre",
+            "Genre",
+            filter.genre.is_some(),
+            p,
+            |s: &mut AppState| s.open_genres(),
+        ))
+        .child(chip(
+            "albums-filters",
+            "Filters",
+            filter.genre.is_some() || filter.year.is_some() || filter.compilation.is_some(),
+            p,
+            |s: &mut AppState| s.start_filters(),
+        ))
+}
+
+fn sort_label(sort: AlbumSort) -> &'static str {
+    match sort {
+        AlbumSort::Title => "Title",
+        AlbumSort::Artist => "Artist",
+        AlbumSort::ReleaseDate => "Release Date",
+        AlbumSort::Added => "Added",
+        AlbumSort::Random => "Random",
+    }
+}
+
+fn album_row(state: &AppState, album: &Album) -> El {
+    let p = state.palette();
+    let album_id = album.id;
+    row()
+        .w_full()
+        .gap(space::SM)
+        .center_y()
+        .child(
+            media_row(
+                MediaRow {
+                    key: format!("albums-item-{album_id}"),
+                    title: album.title.clone(),
+                    subtitle: Some(fmt::artists(&album.artists)),
+                    trailing: Some(fmt::plural(album.track_count, "track")),
+                    thumb: Some(cover(state, Some(album_id), CoverSize::Thumb, &album.title)),
+                },
+                p,
             )
-        })
+            .grow(1.0)
+            .role("button")
+            .on_press(move |s: &mut AppState| s.navigate(Route::AlbumDetail(album_id))),
+        )
+        .child(favorite_button(
+            format!("albums-item-{album_id}-favorite"),
+            FavoriteKind::Album,
+            album_id,
+            album.favorite,
+            p,
+        ))
 }
 
 pub(crate) fn artists(state: &AppState) -> El {
     let p = state.palette();
-    if state.library.artists.is_empty() {
-        return list("artists-view", "Artists".to_owned(), p)
-            .child(placeholder_text("No artists in this library yet.", p));
+    let controls = row()
+        .key("artists-controls")
+        .w_full()
+        .flex_wrap()
+        .gap(space::SM)
+        .child(chip(
+            "artists-favorites-toggle",
+            "Favorites",
+            state.library.filter.favorites_only,
+            p,
+            |s: &mut AppState| s.toggle_favorites(),
+        ))
+        .child(chip(
+            "artists-genre",
+            "Genre",
+            state.library.filter.genre.is_some(),
+            p,
+            |s: &mut AppState| s.open_genres(),
+        ));
+    let mut out = list("artists-view", "Artists".to_owned(), p).child(controls);
+    if let Some(note) = filter_note(state, false) {
+        out = out.child(note);
     }
-    state.library.artists.iter().fold(
-        list("artists-view", "Artists".to_owned(), p),
-        |acc, artist| {
-            let artist_id = artist.id;
-            acc.child(
-                media_row(
-                    MediaRow {
-                        key: format!("artists-item-{artist_id}"),
-                        title: artist.name.clone(),
-                        subtitle: None,
-                        trailing: None,
-                        thumb: None,
-                    },
-                    p,
-                )
-                .role("button")
-                .on_press(move |s: &mut AppState| s.navigate(Route::ArtistDetail(artist_id))),
+    if state.library.artists.is_empty() {
+        return out.child(placeholder_text("No artists in this library yet.", p));
+    }
+    state
+        .library
+        .artists
+        .iter()
+        .fold(out, |acc, artist| acc.child(artist_row(state, artist)))
+}
+
+fn artist_row(state: &AppState, artist: &Artist) -> El {
+    let p = state.palette();
+    let artist_id = artist.id;
+    row()
+        .w_full()
+        .gap(space::SM)
+        .center_y()
+        .child(
+            media_row(
+                MediaRow {
+                    key: format!("artists-item-{artist_id}"),
+                    title: artist.name.clone(),
+                    subtitle: None,
+                    trailing: None,
+                    thumb: None,
+                },
+                p,
             )
-        },
-    )
+            .grow(1.0)
+            .role("button")
+            .on_press(move |s: &mut AppState| s.navigate(Route::ArtistDetail(artist_id))),
+        )
+        .child(favorite_button(
+            format!("artists-item-{artist_id}-favorite"),
+            FavoriteKind::Artist,
+            artist_id,
+            artist.favorite,
+            p,
+        ))
 }
 
 pub(crate) fn playlists(state: &AppState) -> El {

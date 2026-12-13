@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use claveso_core::protocol::{Album, ArtistDetail, ConnectDevice, Id, SearchResults, Track};
+use claveso_core::protocol::{
+    Album, ArtistDetail, ConnectDevice, Favorite, Id, SearchResults, Track,
+};
 use claveso_core::testing::{
     FakeServer, Fixtures, album, album_detail, artist, artist_ref, device, playlist, synced_lyrics,
     temp_root, track,
@@ -43,6 +45,7 @@ pub(crate) fn fixtures() -> Fixtures {
     let get_lucky = Track {
         genres: vec!["Electronic".to_owned()],
         has_lyrics: true,
+        favorite: true,
         ..track(101, "Get Lucky", &discovery)
     };
     let instant_crush = Track {
@@ -56,6 +59,7 @@ pub(crate) fn fixtures() -> Fixtures {
         ..track(103, "Around the World", &homework)
     };
     let discovery = album_detail(discovery, vec![get_lucky.clone(), instant_crush]);
+    let favorite_album = discovery.album.clone();
     let homework = album_detail(homework, vec![around_the_world]);
     Fixtures {
         username: "vinicius".to_owned(),
@@ -86,6 +90,17 @@ pub(crate) fn fixtures() -> Fixtures {
         )]
         .into(),
         cover: None,
+        favorites: vec![
+            Favorite::Track {
+                track: get_lucky.clone(),
+            },
+            Favorite::Album {
+                album: favorite_album,
+            },
+            Favorite::Artist {
+                artist: artist(10, "Daft Punk"),
+            },
+        ],
         playlists: vec![playlist(300, "Favorites", &[get_lucky])],
         ..Fixtures::default()
     }

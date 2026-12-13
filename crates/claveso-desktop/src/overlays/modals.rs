@@ -5,7 +5,7 @@ use rune::{El, col, el, icon, row, text};
 use crate::icons;
 use crate::input::{KEYMAP, key_label};
 use crate::state::AppState;
-use crate::theme::{MONO_MD, TYPE_BODY, size, space};
+use crate::theme::{MONO_MD, Palette, TYPE_BODY, size, space};
 use crate::widgets::{
     MediaRow, danger_button, media_row, modal_frame, popover_list, primary_button,
     secondary_button, text_field,
@@ -55,6 +55,76 @@ pub(super) fn playlist_name(state: &AppState, rename: bool) -> El {
             ),
             state,
         ))
+}
+
+pub(super) fn filters(state: &AppState) -> El {
+    let p = state.palette();
+    modal_frame("filters-modal", "Library Filters", p)
+        .child(
+            text_field(
+                &state.filter_input,
+                "filters-input",
+                "Filters",
+                "genre:Jazz year:1974 compilation:only",
+                p,
+            )
+            .on_edit(|s: &mut AppState| &mut s.filter_input)
+            .on_submit(|s: &mut AppState, _| s.submit_filters()),
+        )
+        .child(
+            text("compilation: only, exclude, or any")
+                .font(TYPE_BODY)
+                .color(p.soft),
+        )
+        .child(modal_actions(
+            "filters-cancel",
+            primary_button("filters-submit", "Apply", None, p, AppState::submit_filters),
+            state,
+        ))
+}
+
+fn genre_item(key: String, title: String, active: bool, p: Palette, genre: Option<String>) -> El {
+    media_row(
+        MediaRow {
+            key,
+            title,
+            subtitle: None,
+            trailing: active.then(|| "Selected".to_owned()),
+            thumb: None,
+        },
+        p,
+    )
+    .role("button")
+    .on_press(move |s: &mut AppState| s.select_genre(genre.clone()))
+}
+
+pub(super) fn genres(state: &AppState) -> El {
+    let p = state.palette();
+    let mut list = col().gap(space::XS).child(genre_item(
+        "genre-item-all".to_owned(),
+        "All genres".to_owned(),
+        state.library.filter.genre.is_none(),
+        p,
+        None,
+    ));
+    for (index, genre) in state.library.genres.iter().enumerate() {
+        list = list.child(genre_item(
+            format!("genre-item-{index}"),
+            genre.clone(),
+            state.library.filter.genre.as_deref() == Some(genre.as_str()),
+            p,
+            Some(genre.clone()),
+        ));
+    }
+    modal_frame("genres-modal", "Genre", p)
+        .child(popover_list(list))
+        .child(row().w_full().justify_end().child(secondary_button(
+            "genres-close",
+            "Close",
+            None,
+            p,
+            |s: &mut AppState| s.modal = None,
+        )))
 }
 
 pub(super) fn confirm_delete(state: &AppState, id: Id) -> El {

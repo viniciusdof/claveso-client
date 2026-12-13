@@ -2,6 +2,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod favorites;
+mod filters;
+mod tracks;
+
 use claveso_core::protocol::{Id, SessionCommand};
 use claveso_core::testing::{FakeServer, album, artist_ref, temp_root, track};
 use claveso_core::{
@@ -12,7 +16,7 @@ use opentui::testing::TestApp;
 use crate::app;
 use crate::fixtures::{fixtures, start_fake_core};
 use crate::screens::Action;
-use crate::state::Route;
+use crate::state::{AppState, Route, SignInForm};
 use crate::theme::ThemeVariant;
 
 fn capture_text(app: &TestApp) -> String {
@@ -408,6 +412,34 @@ fn seek_keys_compound_and_progress_scrub_seeks_once() -> Result<(), CoreError> {
 
 fn core_only(core: &CoreHandle) -> crate::state::AppState {
     crate::state::AppState::new(core.clone(), false, ThemeVariant::Dark)
+}
+
+fn wait_until(state: &mut AppState, timeout: Duration, mut done: impl FnMut(&AppState) -> bool) {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if done(state) {
+            return;
+        }
+        state.poll_core();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(done(state), "state did not settle within {timeout:?}");
+}
+
+fn signed_in_state(server: &Arc<FakeServer>) -> Result<(AppState, CoreHandle, PathBuf), CoreError> {
+    let (core, root) = start_fake_core(server, false, Arc::new(|| {}))?;
+    let mut state = core_only(&core);
+    let accepted = state.submit_sign_in(SignInForm {
+        url: "http://127.0.0.1:3000".to_owned(),
+        user: "vinicius".to_owned(),
+        pass: "secret".to_owned(),
+        label: String::new(),
+    });
+    assert!(accepted, "sign-in form must be accepted");
+    wait_until(&mut state, Duration::from_secs(5), |s| {
+        s.bootstrapped_profile.is_some()
+    });
+    Ok((state, core, root))
 }
 
 #[test]

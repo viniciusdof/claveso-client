@@ -1,10 +1,8 @@
 use claveso_core::protocol::{Id, SearchQuery};
-use claveso_core::{Command, SecretString};
+use claveso_core::{Command, LibraryFilter, SecretString};
 use rune::TextEdit;
 
-use super::{AppState, Banner, Modal, Route};
-
-const SEARCH_LIMIT: i64 = 25;
+use super::{AppState, Banner, Modal, Route, SEARCH_LIMIT};
 
 pub(crate) struct SignInForm {
     pub(crate) url: TextEdit,
@@ -31,6 +29,8 @@ impl AppState {
             return;
         }
         self.navigate(Route::Search);
+        self.library.search_offset = 0;
+        self.library.search_next = None;
         self.pending.search = self.request(Command::Search {
             query: SearchQuery {
                 q,
@@ -89,6 +89,32 @@ impl AppState {
         }
         self.playlist_name = TextEdit::default();
         self.modal = None;
+    }
+
+    pub(crate) fn start_filters(&mut self) {
+        self.filter_input = TextEdit::new(self.library.filter.to_query_string());
+        self.open_modal(Modal::Filters);
+    }
+
+    pub(crate) fn open_genres(&mut self) {
+        self.dispatch(Command::LoadGenres);
+        self.open_modal(Modal::Genres);
+    }
+
+    pub(crate) fn select_genre(&mut self, genre: Option<String>) {
+        self.library.filter.genre = genre;
+        self.modal = None;
+        self.reload_lists();
+    }
+
+    pub(crate) fn submit_filters(&mut self) {
+        let parsed = LibraryFilter::parse(self.filter_input.text.trim());
+        self.library.filter.genre = parsed.genre;
+        self.library.filter.year = parsed.year;
+        self.library.filter.compilation = parsed.compilation;
+        self.filter_input = TextEdit::default();
+        self.modal = None;
+        self.reload_lists();
     }
 
     pub(crate) fn confirm_delete_playlist(&mut self) {

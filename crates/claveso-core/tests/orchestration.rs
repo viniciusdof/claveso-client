@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use claveso_core::protocol::{Id, Playback, Repeat, ReplayGain, SessionCommand, SessionState};
+use claveso_core::protocol::{
+    Favorite, FavoriteKind, Id, Playback, Repeat, ReplayGain, SessionCommand, SessionState,
+};
 use claveso_core::testing::{
     FakeAudioBackend, FakeMediaControls, FakeServer, Fixtures, album, album_detail, artist_ref,
     playlist, synced_lyrics, track,
@@ -14,9 +16,9 @@ use claveso_core::testing::{
 use claveso_core::theme::ThemeVariant;
 use claveso_core::{
     AudioBackend, AudioEvent, AudioQuality, AuthState, ClientFlavor, Command, ConnectStatus, Core,
-    CoreConfig, CoreError, Event, InMemorySecretStore, MAX_PREAMP_DB, MediaCommand, MediaControls,
-    OutputDevice, OutputKind, PlatformAdapters, ProfileId, ReplayGainMode, SecretKey, SecretStore,
-    SecretString,
+    CoreConfig, CoreError, Event, InMemorySecretStore, LibraryFilter, MAX_PREAMP_DB, MediaCommand,
+    MediaControls, OutputDevice, OutputKind, PlatformAdapters, ProfileId, ReplayGainMode,
+    SecretKey, SecretStore, SecretString, page_query, tracks_query,
 };
 use uuid::Uuid;
 
@@ -34,6 +36,7 @@ fn fixtures() -> Fixtures {
         ..track(101, "Get Lucky", &ram)
     };
     let instant_crush = track(102, "Instant Crush", &ram);
+    let favorite = get_lucky.clone();
     let device_id = Id::from(77);
     Fixtures {
         device_id,
@@ -54,6 +57,7 @@ fn fixtures() -> Fixtures {
             synced_lyrics(&[(1_000, "Like the legend of the phoenix")]),
         )]
         .into(),
+        favorites: vec![Favorite::Track { track: favorite }],
         ..Fixtures::default()
     }
 }
@@ -640,6 +644,89 @@ fn gapless_next_track_is_adopted_without_opening_a_new_stream() -> Result<(), Co
 }
 
 #[test]
+fn pausing_keeps_the_position_and_resuming_reanchors_it() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-pause-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 0,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.audio.loaded_tracks() == vec![Id::from(101)]
+    }));
+    let _ = h.core.dispatch(Command::Seek {
+        position_ms: 90_000,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.core
+            .snapshot()
+            .playback
+            .local_position
+            .is_some_and(|position| position.position_ms == 90_000)
+    }));
+    let anchored = h
+        .core
+        .snapshot()
+        .playback
+        .local_position
+        .ok_or_else(|| CoreError::Storage("missing seek anchor".to_owned()))?;
+
+    std::thread::sleep(Duration::from_millis(20));
+    let _ = h.core.dispatch(Command::Pause);
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            h.core
+                .snapshot()
+                .playback
+                .local_position
+                .is_some_and(|position| {
+                    position.position_ms == 90_000
+                        && position.anchored_at_ms > anchored.anchored_at_ms
+                })
+        }),
+        "paused at {:?}",
+        h.core.snapshot().playback.local_position
+    );
+    let paused = h
+        .core
+        .snapshot()
+        .playback
+        .local_position
+        .ok_or_else(|| CoreError::Storage("missing pause anchor".to_owned()))?;
+    assert_eq!(h.core.snapshot().current_position_ms(), Some(90_000));
+
+    std::thread::sleep(Duration::from_millis(20));
+    let _ = h.core.dispatch(Command::Resume);
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            h.core
+                .snapshot()
+                .playback
+                .local_position
+                .is_some_and(|position| {
+                    position.position_ms == 90_000
+                        && position.anchored_at_ms > paused.anchored_at_ms
+                })
+        }),
+        "resumed at {:?}",
+        h.core.snapshot().playback.local_position
+    );
+    assert!(
+        h.core
+            .snapshot()
+            .current_position_ms()
+            .is_some_and(|position| (90_000..90_500).contains(&position)),
+        "resumed position {:?}",
+        h.core.snapshot().current_position_ms()
+    );
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn reload_request_reloads_the_playing_track_and_ignores_others() -> Result<(), CoreError> {
     let root = std::env::temp_dir().join(format!("claveso-core-reload-{}", Uuid::new_v4()));
     let h = start_signed_in_core(&root)?;
@@ -750,6 +837,93 @@ fn slow_play_album_never_overrides_a_newer_play() -> Result<(), CoreError> {
         }]
     );
 
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn track_lists_genres_and_favorites_are_loaded() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-browse-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+    let events = h.core.subscribe();
+    let _ = h.core.dispatch(Command::LoadTracks {
+        query: tracks_query(&LibraryFilter::default(), None),
+    });
+    let _ = h.core.dispatch(Command::LoadGenres);
+    let _ = h.core.dispatch(Command::LoadFavorites {
+        query: page_query(None),
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut tracks_seen = false;
+    let mut genres_seen = false;
+    let mut favorites_seen = false;
+    while Instant::now() < deadline && !(tracks_seen && genres_seen && favorites_seen) {
+        match events.recv_timeout(Duration::from_millis(50)) {
+            Some(Event::TracksLoaded { page, .. }) => {
+                assert_eq!(page.items.len(), 2);
+                tracks_seen = true;
+            }
+            Some(Event::GenresLoaded { genres, .. }) => {
+                assert_eq!(genres.len(), 0);
+                genres_seen = true;
+            }
+            Some(Event::FavoritesLoaded { page, .. }) => {
+                assert!(matches!(page.items.first(), Some(Favorite::Track { .. })));
+                favorites_seen = true;
+            }
+            Some(_) | None => {}
+        }
+    }
+    assert!(tracks_seen && genres_seen && favorites_seen);
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn sign_in_loads_the_listen_rule_into_the_snapshot() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-rule-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+    let rule = h.core.snapshot().listen_rule.clone();
+    assert_eq!(
+        rule.map(|user| (user.rule.percent, user.custom)),
+        Some((50, false))
+    );
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn favorite_toggle_reaches_the_server_and_emits_an_event() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-favorite-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+    let events = h.core.subscribe();
+    let _ = h.core.dispatch(Command::SetFavorite {
+        kind: FavoriteKind::Track,
+        id: Id::from(101),
+        favorite: true,
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut changed = None;
+    while Instant::now() < deadline && changed.is_none() {
+        if let Some(Event::FavoriteChanged {
+            kind, id, favorite, ..
+        }) = events.recv_timeout(Duration::from_millis(50))
+        {
+            changed = Some((kind, id, favorite));
+        }
+    }
+    assert_eq!(changed, Some((FavoriteKind::Track, Id::from(101), true)));
+    assert_eq!(
+        h.server
+            .favorite_writes
+            .lock()
+            .map_or_default(|writes| writes.clone()),
+        vec![(FavoriteKind::Track, Id::from(101), true)]
+    );
     h.core.shutdown();
     let _ = fs::remove_dir_all(&root);
     Ok(())

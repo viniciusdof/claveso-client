@@ -70,6 +70,7 @@ impl CoreActor {
     pub(super) fn reset_signed_out(&self) {
         self.shared.update_snapshot(|snapshot| {
             snapshot.auth = AuthState::SignedOut;
+            snapshot.listen_rule = None;
             snapshot.connect = ConnectSnapshot::default();
             snapshot.now_playing.track = None;
             snapshot.now_playing.lyrics = None;

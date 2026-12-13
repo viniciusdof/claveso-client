@@ -1,13 +1,13 @@
 use claveso_core::Command;
-use claveso_core::protocol::{AlbumDetail, ArtistRef, Id, Track};
+use claveso_core::protocol::{AlbumDetail, ArtistRef, FavoriteKind, Id, Track};
 use rune::{El, ScrollSpec, col, row, spacer, text, text_input};
 
 use crate::icons;
 use crate::state::{AppState, Detail, Route};
 use crate::theme::{RADIUS, TYPE_BODY, TYPE_CAPTION, TYPE_HERO, size, space};
 use crate::widgets::{
-    CoverSize, TrackRow, cover, genre_tags, icon_button, link_text, person_row, placeholder_text,
-    primary_button, secondary_button, track_row,
+    CoverSize, TrackRow, cover, favorite_button, genre_tags, icon_button, link_text, person_row,
+    placeholder_text, primary_button, secondary_button, track_row,
 };
 use claveso_core::format as fmt;
 
@@ -189,6 +189,13 @@ fn actions(state: &AppState, detail: &AlbumDetail) -> El {
                     tracks: queue_ids.clone(),
                 });
             },
+        ))
+        .child(favorite_button(
+            "album-favorite",
+            FavoriteKind::Album,
+            album_id,
+            detail.album.favorite,
+            p,
         ))
         .child(spacer())
         .child(

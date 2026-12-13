@@ -1,6 +1,6 @@
 //! Pure listening-history tracker and retry backoff.
 
-use claveso_sdk::protocol::{HistoryKind, Id, NewHistoryEntry};
+use claveso_sdk::protocol::{HistoryKind, Id, ListenRule, NewHistoryEntry};
 use uuid::Uuid;
 
 const BASE_BACKOFF_MS: u64 = 5_000;
@@ -16,6 +16,21 @@ pub(crate) fn retry_backoff_ms(attempts: u32, jitter_seed: u64) -> i64 {
     let jitter_window = (base / 4).max(1);
     let jitter = jitter_seed % jitter_window;
     i64::try_from(base.saturating_add(jitter)).unwrap_or(i64::MAX)
+}
+
+/// Whether the listened time reaches the rule's minimum and share thresholds.
+#[must_use]
+pub(crate) fn counts_as_listen(rule: &ListenRule, listened_ms: u64, duration_ms: u64) -> bool {
+    if duration_ms < u64::from(rule.min_track_ms) {
+        return false;
+    }
+    let share = duration_ms.saturating_mul(u64::from(rule.percent)) / 100;
+    let target = if rule.max_ms == 0 {
+        share
+    } else {
+        share.min(u64::from(rule.max_ms))
+    };
+    listened_ms >= target
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +120,20 @@ mod tests {
         assert_eq!(entry.started_at, 1_000);
         assert_eq!(entry.listened_ms, 25_000);
         assert_ne!(entry.client_id, "");
+    }
+
+    #[test]
+    fn listen_rule_thresholds_short_tracks_and_share_caps() {
+        let rule = ListenRule {
+            min_track_ms: 30_000,
+            percent: 50,
+            max_ms: 240_000,
+        };
+        assert!(!counts_as_listen(&rule, 20_000, 20_000));
+        assert!(!counts_as_listen(&rule, 119_000, 240_000));
+        assert!(counts_as_listen(&rule, 120_000, 240_000));
+        assert!(!counts_as_listen(&rule, 239_000, 600_000));
+        assert!(counts_as_listen(&rule, 240_000, 600_000));
     }
 
     #[test]
