@@ -120,13 +120,9 @@ impl AppState {
                 }
             }
             Event::HistoryLoaded { page, .. } => {
-                for id in page.items.iter().filter_map(|entry| entry.track_id) {
-                    match self.resolve_track(id).cloned() {
-                        Some(track) => self.ensure_track_cover(&track, COVER_THUMB),
-                        None => {
-                            self.dispatch(Command::LoadTrack { id });
-                        }
-                    }
+                for track in page.items.iter().filter_map(|entry| entry.track.as_ref()) {
+                    self.ensure_track_cover(track, COVER_THUMB);
+                    self.library.track_cache.insert(track.id, track.clone());
                 }
                 absorb_page(
                     &mut self.library.history,
@@ -372,12 +368,7 @@ impl AppState {
         let Some(album_ref) = &track.album else {
             return;
         };
-        let known_without_cover = self
-            .library
-            .albums
-            .iter()
-            .any(|a| a.id == album_ref.id && !a.has_cover);
-        if !known_without_cover {
+        if album_ref.has_cover {
             self.covers.request(self.core.as_ref(), album_ref.id, size);
         }
     }

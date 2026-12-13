@@ -12,7 +12,7 @@ claveso-audio = { path = "crates/claveso-audio" }
 claveso-core = { path = "crates/claveso-core" }
 claveso-platform = { path = "crates/claveso-platform" }
 
-claveso-sdk = { git = "https://github.com/viniciusdof/claveso-server.git", tag = "v0.0.2" }
+claveso-sdk = { git = "https://github.com/viniciusdof/claveso-server.git", tag = "v0.0.3" }
 opentui = { git = "https://github.com/anomalyco/opentui", tag = "v0.9.13" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "d7fc57854ef6b3259b36583dd725e76a275107d2", default-features = false, features = [
     "accessibility",

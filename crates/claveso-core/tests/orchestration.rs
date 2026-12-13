@@ -27,7 +27,7 @@ fn fixtures() -> Fixtures {
         has_lyrics: true,
         replay_gain: Some(ReplayGain {
             track_gain_db: 6.0,
-            track_peak: 0.8,
+            track_peak: Some(0.8),
             album_gain_db: None,
             album_peak: None,
         }),
@@ -750,6 +750,33 @@ fn slow_play_album_never_overrides_a_newer_play() -> Result<(), CoreError> {
         }]
     );
 
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn queue_metadata_is_fetched_in_one_batch() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-batch-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+    let _ = h.core.dispatch(Command::PlayQueue {
+        tracks: vec![Id::from(101), Id::from(102)],
+        start_index: 0,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        let snapshot = h.core.snapshot();
+        snapshot.queue_tracks.contains_key(&Id::from(101))
+            && snapshot.queue_tracks.contains_key(&Id::from(102))
+    }));
+    assert_eq!(
+        h.server.track_fetches.load(Ordering::SeqCst),
+        0,
+        "queue metadata must not use single-track lookups"
+    );
+    assert!(
+        h.server.track_batch_fetches.load(Ordering::SeqCst) >= 1,
+        "queue metadata must come from the batch endpoint"
+    );
     h.core.shutdown();
     let _ = fs::remove_dir_all(&root);
     Ok(())

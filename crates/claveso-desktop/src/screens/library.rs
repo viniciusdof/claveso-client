@@ -143,7 +143,10 @@ pub(crate) fn history(state: &AppState) -> El {
     let mut out = state.library.history.iter().enumerate().fold(
         list("history-view", title, p),
         |acc, (idx, entry)| {
-            let track = entry.track_id.and_then(|id| state.resolve_track(id));
+            let track = entry
+                .track
+                .as_ref()
+                .or_else(|| entry.track_id.and_then(|id| state.resolve_track(id)));
             let title = match (entry.track_id, track) {
                 (_, Some(t)) => t.title.clone(),
                 (Some(id), None) => format!("Track #{id}"),

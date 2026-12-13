@@ -59,6 +59,7 @@ pub fn artist(id: i64, name: &str) -> Artist {
         name: name.to_owned(),
         sort_name: None,
         musicbrainz_id: None,
+        favorite: false,
     }
 }
 
@@ -78,6 +79,7 @@ pub fn album(id: i64, title: &str, by: &ArtistRef) -> Album {
         duration_ms: 0,
         musicbrainz_release_id: None,
         musicbrainz_release_group_id: None,
+        favorite: false,
     }
 }
 
@@ -93,9 +95,13 @@ pub fn track(id: i64, title: &str, on: &Album) -> Track {
         album: Some(AlbumRef {
             id: on.id,
             title: on.title.clone(),
+            has_cover: true,
         }),
         track_number: Some(1),
+        track_total: None,
         disc_number: Some(1),
+        disc_total: None,
+        disc_subtitle: None,
         duration_ms: 240_000,
         format: "flac".to_owned(),
         bitrate_kbps: Some(900),
@@ -108,6 +114,7 @@ pub fn track(id: i64, title: &str, on: &Album) -> Track {
         musicbrainz_track_id: None,
         replay_gain: None,
         has_lyrics: false,
+        favorite: false,
     }
 }
 
@@ -263,6 +270,10 @@ pub struct FakeServer {
     pub transcode_calls: Mutex<Vec<(Id, String, u64)>>,
     /// Number of cover downloads served.
     pub cover_fetches: AtomicUsize,
+    /// Number of single-track lookups served.
+    pub track_fetches: AtomicUsize,
+    /// Number of batch track lookups served.
+    pub track_batch_fetches: AtomicUsize,
     /// Set once `sign_out` is called.
     pub signed_out: AtomicBool,
     /// Makes `record_history` fail as if offline.
@@ -300,6 +311,8 @@ impl FakeServer {
             recorded_history: Mutex::new(Vec::new()),
             transcode_calls: Mutex::new(Vec::new()),
             cover_fetches: AtomicUsize::new(0),
+            track_fetches: AtomicUsize::new(0),
+            track_batch_fetches: AtomicUsize::new(0),
             signed_out: AtomicBool::new(false),
             fail_history: AtomicBool::new(false),
             reject_history: AtomicBool::new(false),
@@ -460,6 +473,7 @@ impl ServerGateway for FakeGateway {
                 id: Id::from(1),
                 username: username.to_owned(),
                 is_admin: false,
+                device_id: Id::from(1),
             },
         })
     }
@@ -469,6 +483,7 @@ impl ServerGateway for FakeGateway {
             id: Id::from(1),
             username: self.0.fixtures.username.clone(),
             is_admin: false,
+            device_id: Id::from(1),
         })
     }
 
@@ -540,7 +555,13 @@ impl ServerGateway for FakeGateway {
             .ok_or_else(|| CoreError::NotFound(format!("album {id}")))
     }
 
+    async fn tracks(&self, ids: &[Id]) -> Result<Vec<Track>, CoreError> {
+        self.0.track_batch_fetches.fetch_add(1, Ordering::SeqCst);
+        Ok(ids.iter().filter_map(|id| self.0.find_track(*id)).collect())
+    }
+
     async fn track(&self, id: Id) -> Result<Track, CoreError> {
+        self.0.track_fetches.fetch_add(1, Ordering::SeqCst);
         self.0
             .find_track(id)
             .ok_or_else(|| CoreError::NotFound(format!("track {id}")))

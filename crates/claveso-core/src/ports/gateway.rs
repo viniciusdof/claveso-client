@@ -74,6 +74,9 @@ pub trait ServerGateway: Send + Sync {
     /// Fetches an album and its tracks.
     async fn album(&self, id: Id) -> Result<AlbumDetail, CoreError>;
 
+    /// Fetches several tracks in one request.
+    async fn tracks(&self, ids: &[Id]) -> Result<Vec<Track>, CoreError>;
+
     /// Fetches a single track.
     async fn track(&self, id: Id) -> Result<Track, CoreError>;
 

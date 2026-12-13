@@ -98,7 +98,14 @@ pub(crate) fn track_row(
                 p.fg,
             ))
             .child(truncated_text(
-                fmt::artists(&track.artists),
+                {
+                    let mut caption = fmt::artists(&track.artists);
+                    if show_spec && let Some(position) = fmt::track_position(track) {
+                        caption.push_str(" · ");
+                        caption.push_str(&position);
+                    }
+                    caption
+                },
                 TYPE_CAPTION,
                 p.soft,
             )),

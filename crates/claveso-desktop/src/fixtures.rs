@@ -2,7 +2,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use claveso_core::protocol::{
-    Album, ArtistDetail, ConnectDevice, Credit, Id, Role, SearchResults, Track,
+    Album, ArtistDetail, ConnectDevice, Credit, HistoryEntry, HistoryKind, Id, Role, SearchResults,
+    Track,
 };
 use claveso_core::testing::{
     FakeServer, Fixtures, album, album_detail, artist, artist_ref, device, playlist, synced_lyrics,
@@ -57,6 +58,7 @@ pub(crate) fn fixtures() -> Fixtures {
         ..track(101, "Instant Crush", &ram)
     };
     let ram = album_detail(ram, vec![instant_crush.clone()]);
+    let embedded = track(777, "Embedded Only", &ram.album);
     Fixtures {
         username: "vinicius".to_owned(),
         devices: vec![
@@ -89,6 +91,14 @@ pub(crate) fn fixtures() -> Fixtures {
         )]
         .into(),
         playlists: vec![playlist(300, "Late Night Vinyl", &[instant_crush])],
+        history: vec![HistoryEntry {
+            track_id: Some(Id::from(777)),
+            track: Some(embedded),
+            device_id: Some(Id::from(77)),
+            kind: HistoryKind::Play,
+            started_at: 1_700_000_000_000,
+            listened_ms: 240_000,
+        }],
         ..Fixtures::default()
     }
 }

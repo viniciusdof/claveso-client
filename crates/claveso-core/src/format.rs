@@ -130,12 +130,39 @@ pub fn audio_spec(track: &Track) -> String {
     parts.join(" · ")
 }
 
+/// Formats the disc and track numbers with their totals, e.g. `Disc 2/2 · Track 3/12`.
+#[must_use]
+pub fn track_position(track: &Track) -> Option<String> {
+    let mut parts = Vec::new();
+    if let (Some(number), Some(total)) = (track.disc_number, track.disc_total)
+        && total > 1
+    {
+        let mut disc = format!("Disc {number}/{total}");
+        if let Some(subtitle) = &track.disc_subtitle {
+            disc.push_str(" · ");
+            disc.push_str(subtitle);
+        }
+        parts.push(disc);
+    }
+    if let (Some(number), Some(total)) = (track.track_number, track.track_total) {
+        parts.push(format!("Track {number}/{total}"));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" · "))
+    }
+}
+
 /// Formats the track `ReplayGain` tags, or `None` when untagged.
 #[must_use]
 pub fn replay_gain(track: &Track) -> String {
     track.replay_gain.as_ref().map_or_else(
         || "None".to_owned(),
-        |rg| format!("{:+.2} dB (peak {:.3})", rg.track_gain_db, rg.track_peak),
+        |rg| match rg.track_peak {
+            Some(peak) => format!("{:+.2} dB (peak {peak:.3})", rg.track_gain_db),
+            None => format!("{:+.2} dB (peak unknown)", rg.track_gain_db),
+        },
     )
 }
 
@@ -243,6 +270,7 @@ mod tests {
     use claveso_sdk::protocol::SyncedLine;
 
     use super::*;
+    use crate::testing::{album, artist_ref, track};
 
     fn output(id: &str, name: &str, is_default: bool) -> OutputDevice {
         OutputDevice {
@@ -251,6 +279,27 @@ mod tests {
             kind: OutputKind::Speakers,
             is_default,
         }
+    }
+
+    #[test]
+    fn track_position_marks_multi_disc_and_totals() {
+        let by = artist_ref(2, "Daft Punk");
+        let album = album(3, "Random Access Memories", &by);
+        let mut track = track(4, "Get Lucky", &album);
+        assert_eq!(track_position(&track), None);
+
+        track.track_total = Some(12);
+        assert_eq!(track_position(&track).as_deref(), Some("Track 1/12"));
+
+        track.disc_total = Some(1);
+        assert_eq!(track_position(&track).as_deref(), Some("Track 1/12"));
+
+        track.disc_total = Some(2);
+        track.disc_subtitle = Some("Live".to_owned());
+        assert_eq!(
+            track_position(&track).as_deref(),
+            Some("Disc 1/2 · Live · Track 1/12")
+        );
     }
 
     #[test]

@@ -182,6 +182,11 @@ impl ServerGateway for SdkGateway {
         self.client.album(id).await.map_err(map_sdk_error)
     }
 
+    #[instrument(skip(self), fields(track_count = ids.len()))]
+    async fn tracks(&self, ids: &[Id]) -> Result<Vec<Track>, CoreError> {
+        self.client.tracks(ids).await.map_err(map_sdk_error)
+    }
+
     #[instrument(skip(self), fields(track_id = %id))]
     async fn track(&self, id: Id) -> Result<Track, CoreError> {
         self.client.track(id).await.map_err(map_sdk_error)
@@ -209,9 +214,12 @@ impl ServerGateway for SdkGateway {
     ) -> Result<CoverPayload, CoreError> {
         let cover = self
             .client
-            .album_cover(album_id, size)
+            .album_cover(album_id, size, None)
             .await
             .map_err(map_sdk_error)?;
+        let Some(cover) = cover else {
+            return Err(CoreError::NotFound("cover".to_owned()));
+        };
         Ok(CoverPayload {
             content_type: cover.content_type,
             bytes: cover.bytes,

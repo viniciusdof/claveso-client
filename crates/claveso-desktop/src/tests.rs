@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use claveso_core::protocol::{Id, SessionCommand};
 use claveso_core::testing::FakeServer;
-use claveso_core::{CoreError, CoreHandle};
+use claveso_core::{Command, CoreError, CoreHandle, page_query};
 use rune::{ChromeInsets, Env, Runtime, TextEdit};
 
 use crate::fixtures::{fixtures, start_fake_core, start_fake_core_with_audio};
@@ -41,6 +42,32 @@ fn wait_state(rt: &mut Runtime<AppState>, mut pred: impl FnMut(&AppState) -> boo
         std::thread::sleep(Duration::from_millis(15));
     }
     false
+}
+
+#[test]
+fn history_uses_the_embedded_track_without_a_track_fetch() -> Result<(), String> {
+    let (mut rt, _core, server, root) = signed_in_app()?;
+    rt.state.dispatch(Command::LoadHistory {
+        query: page_query(None),
+    });
+    let embedded = Id::from(777);
+    assert!(wait_state(&mut rt, |s| {
+        s.library
+            .history
+            .iter()
+            .any(|entry| entry.track_id == Some(embedded))
+    }));
+    assert!(
+        rt.state.library.track_cache.contains_key(&embedded),
+        "the track embedded in the history entry must seed the cache"
+    );
+    assert_eq!(
+        server.track_fetches.load(Ordering::SeqCst),
+        0,
+        "history must not fetch tracks one by one"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
 }
 
 fn set_page_filter(rt: &mut Runtime<AppState>, text: &str) {

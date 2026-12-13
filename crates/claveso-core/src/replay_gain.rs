@@ -28,7 +28,7 @@ pub(crate) fn compute_replay_gain_linear(
         ReplayGainMode::Track => (rg.track_gain_db, rg.track_peak),
         ReplayGainMode::Album => (
             rg.album_gain_db.unwrap_or(rg.track_gain_db),
-            rg.album_peak.unwrap_or(rg.track_peak),
+            rg.album_peak.or(rg.track_peak),
         ),
     };
     let effective_db = if preamp_db.is_finite() {
@@ -40,7 +40,7 @@ pub(crate) fn compute_replay_gain_linear(
         return 1.0;
     }
     let mut linear = 10_f64.powf(effective_db / 20.0);
-    if peak.is_finite() && peak > 0.0 {
+    if let Some(peak) = peak.filter(|peak| peak.is_finite() && *peak > 0.0) {
         linear = linear.min(1.0 / peak);
     }
     linear.clamp(0.0, MAX_LINEAR_GAIN) as f32
@@ -54,7 +54,7 @@ mod tests {
     fn replay_gain_applies_peak_limiting_and_album_fallback() {
         let loud = ReplayGain {
             track_gain_db: 6.0,
-            track_peak: 0.8,
+            track_peak: Some(0.8),
             album_gain_db: None,
             album_peak: None,
         };
@@ -66,6 +66,18 @@ mod tests {
 
         let album_fallback = compute_replay_gain_linear(ReplayGainMode::Album, 0.0, Some(loud));
         assert!((album_fallback - 1.25).abs() < 1e-4);
+
+        let unmeasured = ReplayGain {
+            track_gain_db: 6.0,
+            track_peak: None,
+            album_gain_db: None,
+            album_peak: None,
+        };
+        let gain = compute_replay_gain_linear(ReplayGainMode::Track, 0.0, Some(unmeasured));
+        assert!(
+            (gain - 1.9953).abs() < 1e-3,
+            "an unknown peak cannot cap the gain: {gain}"
+        );
 
         assert!(
             (compute_replay_gain_linear(ReplayGainMode::Off, 6.0, Some(loud)) - 1.0).abs()

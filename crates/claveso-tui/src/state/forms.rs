@@ -26,6 +26,7 @@ impl AppState {
                 q,
                 limit: Some(SEARCH_LIMIT),
                 library_id: None,
+                offset: None,
             },
         }));
         self.focus = Focus::Main;

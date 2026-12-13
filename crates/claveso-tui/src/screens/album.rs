@@ -91,16 +91,22 @@ fn tracks(state: &AppState, detail: &AlbumDetail) -> Vec<Row> {
             let number = if state.current_track_id() == Some(track.id) {
                 " ▸".to_owned()
             } else {
-                format!("{:>2}", idx + 1)
+                let number = track
+                    .track_number
+                    .and_then(|number| usize::try_from(number).ok())
+                    .unwrap_or(idx + 1);
+                format!("{number:>2}")
             };
+            let mut parts = Vec::with_capacity(4);
+            if let Some(position) = fmt::track_position(track) {
+                parts.push(position);
+            }
+            parts.push(fmt::artists(&track.artists));
+            parts.push(fmt::duration_ms(fmt::track_duration_ms(track)));
+            parts.push(fmt::audio_spec(track));
             Row::new(
                 format!("{number} {}", track.title),
-                format!(
-                    "{} · {} · {}",
-                    fmt::artists(&track.artists),
-                    fmt::duration_ms(fmt::track_duration_ms(track)),
-                    fmt::audio_spec(track)
-                ),
+                parts.join(" · "),
                 Action::command(Command::PlayAlbum {
                     album_id: detail.album.id,
                     start_index: idx,

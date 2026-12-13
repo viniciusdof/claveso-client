@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use claveso_sdk::protocol::limits::MAX_TRACK_BATCH;
 use claveso_sdk::protocol::{Id, Lyrics, PlaylistDetail, SessionState, Track};
 use tracing::warn;
 
@@ -300,14 +301,17 @@ impl CoreActor {
         }
 
         let mut fetched = Vec::new();
+        let mut missing = Vec::new();
         for track_id in priority {
-            if let Some(cached) = self.load_cached::<Track>("track", &track_id.to_string()) {
-                fetched.push(cached);
-                continue;
+            match self.load_cached::<Track>("track", &track_id.to_string()) {
+                Some(cached) => fetched.push(cached),
+                None => missing.push(track_id),
             }
-            if let Ok(track) = gateway.track(track_id).await {
-                fetched.push(track);
-            }
+        }
+        if !missing.is_empty()
+            && let Ok(tracks) = gateway.tracks(&missing).await
+        {
+            fetched.extend(tracks);
         }
         self.cache_tracks(&fetched);
     }
@@ -341,9 +345,9 @@ impl CoreActor {
         let tx = self.tracks_tx.clone();
         self.queue_fetch_task = Some(tokio::spawn(async move {
             let mut batch = Vec::new();
-            for track_id in missing {
-                if let Ok(track) = gateway.track(track_id).await {
-                    batch.push(track);
+            for chunk in missing.chunks(MAX_TRACK_BATCH) {
+                if let Ok(tracks) = gateway.tracks(chunk).await {
+                    batch.extend(tracks);
                     if batch.len() >= 16 && tx.send(std::mem::take(&mut batch)).await.is_err() {
                         return;
                     }
