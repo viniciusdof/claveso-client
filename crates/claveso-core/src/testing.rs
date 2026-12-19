@@ -309,8 +309,8 @@ pub struct FakeServer {
     pub signed_out: AtomicBool,
     /// Makes `record_history` fail as if offline.
     pub fail_history: AtomicBool,
-    /// Makes `record_history` reject the batch as invalid.
-    pub reject_history: AtomicBool,
+    /// Tracks that make `record_history` reject the whole batch as invalid.
+    pub rejected_history_tracks: Mutex<Vec<Id>>,
     /// Makes `album` block until `release_album` grants a permit.
     pub hold_album: AtomicBool,
     /// Permits for held `album` calls.
@@ -353,7 +353,7 @@ impl FakeServer {
             analysis: AtomicBool::new(true),
             signed_out: AtomicBool::new(false),
             fail_history: AtomicBool::new(false),
-            reject_history: AtomicBool::new(false),
+            rejected_history_tracks: Mutex::new(Vec::new()),
             hold_album: AtomicBool::new(false),
             release_album: tokio::sync::Semaphore::new(0),
             hold_waveform: AtomicBool::new(false),
@@ -812,7 +812,12 @@ impl ServerGateway for FakeGateway {
                 .map_err(|_| CoreError::Shutdown)?
                 .forget();
         }
-        if self.0.reject_history.load(Ordering::SeqCst) {
+        if self
+            .0
+            .rejected_history_tracks
+            .lock()
+            .is_ok_and(|tracks| entries.iter().any(|e| tracks.contains(&e.track_id)))
+        {
             return Err(CoreError::Validation("bad entry".to_owned()));
         }
         if self.0.fail_history.load(Ordering::SeqCst) {

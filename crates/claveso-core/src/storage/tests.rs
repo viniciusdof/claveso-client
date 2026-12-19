@@ -10,7 +10,6 @@ use crate::testing::temp_root;
 use crate::{
     CoreError,
     storage::covers::{CoverImage, MAX_COVER_BYTES},
-    storage::history::MAX_HISTORY_ATTEMPTS,
 };
 
 #[test]
@@ -56,20 +55,22 @@ fn profiles_and_history_outbox_roundtrip() -> Result<(), CoreError> {
     store.delete_history(std::slice::from_ref(&entry.client_id))?;
     assert_eq!(store.pending_history_count(Some(&prod))?, 0);
 
-    let doomed = NewHistoryEntry {
+    let unsent = NewHistoryEntry {
         client_id: Uuid::new_v4().to_string(),
         track_id: Id::from(43),
         kind: HistoryKind::Play,
         started_at: 30_000,
         listened_ms: 95_000,
     };
-    store.enqueue_history(&prod, &doomed)?;
-    for step in 0..MAX_HISTORY_ATTEMPTS {
-        let batch = store.due_history_batch(&prod, 30_000 + i64::from(step), 10, true)?;
+    store.enqueue_history(&prod, &unsent)?;
+    for step in 0..100 {
+        let batch = store.due_history_batch(&prod, 30_000 + step, 10, true)?;
         assert_eq!(batch.len(), 1);
-        store.record_history_failure(&batch, 30_000 + i64::from(step))?;
+        store.record_history_failure(&batch, 30_000 + step)?;
     }
-    assert_eq!(store.pending_history_count(Some(&prod))?, 0);
+    let kept = store.due_history_batch(&prod, 3_600_000, 10, false)?;
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].entry, unsent);
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())

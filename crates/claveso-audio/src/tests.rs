@@ -10,8 +10,8 @@ use claveso_core::{AudioBackend, AudioEvent, AudioSource, AudioStreamReader, Cor
 
 use crate::AudioEngine;
 use crate::decode::{SeekOutcome, TrackDecoder};
-use crate::output::OutputFactory;
 use crate::output::test_support::CaptureOutputFactory;
+use crate::output::{DEFAULT_BUFFER_MS, OutputFactory};
 use crate::stream::StreamConfig;
 
 struct ChunkedReader {
@@ -220,6 +220,8 @@ fn make_source(
         reader: ChunkedReader::from_bytes(bytes, 1_024),
     }
 }
+
+const OUTLASTS_BUFFER: usize = 2 * 48 * 2 * DEFAULT_BUFFER_MS as usize;
 
 fn pump_until(
     factory: &CaptureOutputFactory,
@@ -474,7 +476,7 @@ fn gapless_prefetch_transitions_without_silence_and_adopts_load() -> Result<(), 
 
     engine.set_volume(100)?;
 
-    let wav_a = build_wav_pcm16(48_000, 2, &vec![16_384_i16; 4_800 * 2]);
+    let wav_a = build_wav_pcm16(48_000, 2, &vec![16_384_i16; OUTLASTS_BUFFER]);
     let wav_b = build_wav_pcm16(48_000, 2, &vec![-16_384_i16; 4_800 * 2]);
 
     engine.load(make_source(11, "audio/wav", &wav_a, true, 0))?;
@@ -534,7 +536,7 @@ fn replay_gain_switches_exactly_at_the_gapless_boundary() -> Result<(), CoreErro
     }));
     engine.set_volume(100)?;
 
-    let wav_a = build_wav_pcm16(48_000, 2, &vec![16_384_i16; 4_800 * 2]);
+    let wav_a = build_wav_pcm16(48_000, 2, &vec![16_384_i16; OUTLASTS_BUFFER]);
     let wav_b = build_wav_pcm16(48_000, 2, &vec![-16_384_i16; 4_800 * 2]);
     engine.load(AudioSource {
         gain_linear: 0.5,
@@ -591,7 +593,7 @@ fn gain_update_reaches_the_prefetched_track_by_id() -> Result<(), CoreError> {
     }));
     engine.set_volume(100)?;
 
-    let wav_a = build_wav_pcm16(48_000, 2, &vec![16_384_i16; 4_800 * 2]);
+    let wav_a = build_wav_pcm16(48_000, 2, &vec![16_384_i16; OUTLASTS_BUFFER]);
     let wav_b = build_wav_pcm16(48_000, 2, &vec![-16_384_i16; 4_800 * 2]);
     engine.load(make_source(17, "audio/wav", &wav_a, true, 0))?;
     engine.prefetch(make_source(18, "audio/wav", &wav_b, true, 0))?;
@@ -1121,7 +1123,7 @@ fn stall_in_a_gaplessly_promoted_track_reports_buffering() -> Result<(), CoreErr
         }
     }));
 
-    let wav_a = build_wav_pcm16(48_000, 2, &vec![8_000; 4_800 * 2]);
+    let wav_a = build_wav_pcm16(48_000, 2, &vec![8_000; OUTLASTS_BUFFER]);
     let wav_b = build_wav_pcm16(48_000, 2, &vec![-8_000; 48_000 * 2]);
     let (tx, rx) = std::sync::mpsc::channel();
     engine.load(make_source(13, "audio/wav", &wav_a, true, 0))?;

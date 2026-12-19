@@ -678,7 +678,7 @@ fn transcode_seek_preserves_listen_and_drift_reports_selectively() -> Result<(),
 }
 
 #[test]
-fn flush_history_ignores_backoff_and_drops_422_poison_batch() -> Result<(), CoreError> {
+fn flush_history_ignores_backoff_and_drops_only_the_rejected_entry() -> Result<(), CoreError> {
     let root = std::env::temp_dir().join(format!("claveso-core-flush-{}", Uuid::new_v4()));
     let h = start_signed_in_core(&root)?;
 
@@ -699,20 +699,31 @@ fn flush_history_ignores_backoff_and_drops_422_poison_batch() -> Result<(), Core
         h.core.snapshot().pending_history_count == 1
     }));
 
-    h.server.fail_history.store(false, Ordering::SeqCst);
-    let _ = h.core.dispatch(Command::FlushHistory);
     assert!(wait_until(Duration::from_secs(3), || {
-        h.core.snapshot().pending_history_count == 0
+        h.audio.adopted_tracks() == vec![Id::from(102)]
     }));
-
-    h.server.reject_history.store(true, Ordering::SeqCst);
     std::thread::sleep(Duration::from_millis(25));
     h.audio.emit(AudioEvent::TrackEnded {
         track_id: Id::from(102),
     });
     assert!(wait_until(Duration::from_secs(3), || {
+        h.core.snapshot().pending_history_count == 2
+    }));
+
+    if let Ok(mut tracks) = h.server.rejected_history_tracks.lock() {
+        tracks.push(Id::from(101));
+    }
+    h.server.fail_history.store(false, Ordering::SeqCst);
+    let _ = h.core.dispatch(Command::FlushHistory);
+    assert!(wait_until(Duration::from_secs(3), || {
         h.core.snapshot().pending_history_count == 0
     }));
+    let recorded: Vec<_> = h
+        .server
+        .recorded_history
+        .lock()
+        .map_or_default(|g| g.iter().map(|e| e.track_id).collect());
+    assert_eq!(recorded, [Id::from(102)]);
 
     h.core.shutdown();
     let _ = fs::remove_dir_all(&root);

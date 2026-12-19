@@ -6,9 +6,6 @@ use crate::CoreError;
 use crate::config::ProfileId;
 use crate::history::retry_backoff_ms;
 
-/// Maximum delivery attempts before an outbox history row is dropped.
-pub(crate) const MAX_HISTORY_ATTEMPTS: u32 = 20;
-
 /// Queued listening history row awaiting delivery to `claveso-server`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PendingHistoryRow {
@@ -142,14 +139,6 @@ impl LocalStore {
         let tx = conn.transaction().map_err(storage_err)?;
         for (idx, row) in rows.iter().enumerate() {
             let next_attempts = row.attempts.saturating_add(1);
-            if next_attempts >= MAX_HISTORY_ATTEMPTS {
-                tx.execute(
-                    "DELETE FROM pending_history WHERE client_id = ?1",
-                    params![row.entry.client_id],
-                )
-                .map_err(storage_err)?;
-                continue;
-            }
             let seed = u64::try_from(now_ms.max(0))
                 .unwrap_or(0)
                 .wrapping_add(idx as u64);
