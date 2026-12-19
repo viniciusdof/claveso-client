@@ -20,6 +20,6 @@ pr version="":
 check tag:
     scripts/release-version.sh check "{{ tag }}"
 
-# Move pinned GitHub Actions to their latest release allowed by .github/jactionlint.yaml.
+# Move pinned GitHub Actions to their latest release allowed by .github/arbitre.yaml.
 actions-update:
-    GITHUB_TOKEN="${GITHUB_TOKEN:-$(gh auth token)}" jactionlint update --apply
+    GITHUB_TOKEN="${GITHUB_TOKEN:-$(gh auth token)}" arbitre update --apply

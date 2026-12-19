@@ -43,7 +43,7 @@ fmt-check:
 [group('check')]
 lint:
     cargo clippy --all-targets --all-features -- -D warnings
-    jactionlint
+    arbitre
     zizmor --offline .github
     shellcheck scripts/*.sh
     for f in Justfile just/*.just; do just-lsp analyze "$f"; done

@@ -17,7 +17,7 @@ features = ["scenes"]
 
 [features]
 hot = ["rune/hot"]
-scenes = ["claveso-core/test-support"]
+scenes = ["claveso-core/test-support", "rune/devtools"]
 
 [dependencies]
 claveso-audio.workspace = true

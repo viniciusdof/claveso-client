@@ -13,16 +13,27 @@ claveso-core = { path = "crates/claveso-core" }
 claveso-platform = { path = "crates/claveso-platform" }
 
 claveso-sdk = { git = "https://github.com/viniciusdof/claveso-server.git", tag = "v0.0.3" }
-opentui = { git = "https://github.com/anomalyco/opentui", tag = "v0.9.13" }
-rune = { git = "https://github.com/anomalyco/rune", rev = "d7fc57854ef6b3259b36583dd725e76a275107d2", default-features = false, features = [
+opentui = { git = "https://github.com/anomalyco/opentui", tag = "v0.9.19" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "4bfe8831c35caf9edc7937ca3e8a660bf45d01fc", default-features = false, features = [
+    "aat",
     "accessibility",
+    "autohint",
+    "cpu-boot",
     "dbus",
-    "embedded-fonts",
+    "desktop-shell",
+    "icc",
+    "jpeg",
+    "layer-effects",
+    "macos-standard-menus",
     "metal-backend",
+    "partial-damage",
     "png",
+    "retained-paint",
     "svg",
-    "wayland-csd-frame",
-    "wayland-csd-title",
+    "text-edit",
+    "tt-hinting",
+    "virtual-list",
+    "webp",
     "x11",
 ] }
 
@@ -33,20 +44,20 @@ directories = "6.0.0"
 keyring = { version = "4.2.0", features = ["v1"] }
 phosphor-svgs = "0.6.0-pre.3"
 rtrb = "0.4.1"
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 rust-i18n = "4.2.4"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.155"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 souvlaki = "0.9.3"
 symphonia = { version = "0.6.1", features = ["all"] }
 symphonia-opus = "0.1.3"
 sys-locale = "0.3.2"
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "sync", "time"] }
 toml = "1.2.3"
-tracing = "0.1.44"
-tracing-appender = "0.2.5"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+tracing = "0.1.45"
+tracing-appender = "0.2.6"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 uuid = { version = "1.29.3", features = ["v4"] }
 winresource = "0.1.34"
 
@@ -69,10 +80,3 @@ allow_attributes_without_reason = "deny"
 lto = "thin"
 codegen-units = 1
 strip = true
-
-[patch.crates-io]
-naga = { git = "https://github.com/anomalyco/rune", rev = "d7fc57854ef6b3259b36583dd725e76a275107d2" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "d7fc57854ef6b3259b36583dd725e76a275107d2" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "d7fc57854ef6b3259b36583dd725e76a275107d2" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "d7fc57854ef6b3259b36583dd725e76a275107d2" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "d7fc57854ef6b3259b36583dd725e76a275107d2" }
