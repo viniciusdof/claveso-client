@@ -1,7 +1,9 @@
+use claveso_core::AppSnapshot;
 use claveso_core::format as fmt;
 use claveso_core::protocol::Repeat;
 use opentui::prelude::*;
 
+use super::waveform::WaveformBar;
 use crate::state::{AppState, Popover};
 use crate::theme::{Palette, metrics};
 
@@ -17,6 +19,7 @@ pub(crate) struct PlayerBar {
     pub(crate) repeat: Text,
     pub(crate) elapsed: Text,
     pub(crate) progress: Slider,
+    pub(crate) waveform: Custom<WaveformBar>,
     pub(crate) total: Text,
     pub(crate) volume: Text,
     pub(crate) now_playing: Text,
@@ -41,6 +44,11 @@ impl PlayerBar {
             .height(1)
             .grow(1.0)
             .max_width(metrics::PROGRESS_MAX_W);
+        let waveform = Custom::new(app, WaveformBar::default())
+            .height(1)
+            .grow(1.0)
+            .max_width(metrics::PROGRESS_MAX_W)
+            .visible(false);
         let total = Text::new(app, "00:00").width(metrics::TIME_W);
         let volume = Text::new(app, "");
         let now_playing = Text::new(app, "").truncate(true).grow(1.0);
@@ -62,6 +70,7 @@ impl PlayerBar {
             .child(&repeat)
             .child(&elapsed)
             .child(&progress)
+            .child(&waveform)
             .child(&total)
             .child(&volume);
         let details = View::new(app)
@@ -90,6 +99,7 @@ impl PlayerBar {
             repeat,
             elapsed,
             progress,
+            waveform,
             total,
             volume,
             now_playing,
@@ -182,7 +192,11 @@ impl PlayerBar {
                 .fg(p.faint);
             self.elapsed.set_text("00:00");
             self.total.set_text("00:00");
-            self.progress.range(0.0, IDLE_RANGE).set_value(0.0);
+            self.progress
+                .range(0.0, IDLE_RANGE)
+                .set_value(0.0)
+                .visible(true);
+            self.waveform.visible(false);
             return;
         };
         let single = l.t("common.single").to_string();
@@ -206,6 +220,32 @@ impl PlayerBar {
         self.progress
             .range(0.0, f64::from(u32::try_from(dur_ms).unwrap_or(u32::MAX)))
             .set_value(f64::from(u32::try_from(pos_ms).unwrap_or(u32::MAX)));
+        self.render_waveform(snap, p, pos_ms, dur_ms);
+    }
+
+    fn render_waveform(&self, snap: &AppSnapshot, p: Palette, pos_ms: u64, dur_ms: u64) {
+        let peaks = snap
+            .now_playing
+            .waveform
+            .as_ref()
+            .map(|waveform| waveform.peaks.as_slice())
+            .filter(|peaks| !peaks.is_empty());
+        let Some(peaks) = peaks else {
+            self.waveform.visible(false);
+            self.progress.visible(true);
+            return;
+        };
+        let ratio = f64::from(u32::try_from(pos_ms).unwrap_or(u32::MAX))
+            / f64::from(u32::try_from(dur_ms).unwrap_or(u32::MAX).max(1));
+        self.progress.visible(false);
+        self.waveform.visible(true);
+        let unchanged = self
+            .waveform
+            .with(|bar| bar.matches(peaks, ratio, p.accent, p.faint));
+        if !unchanged {
+            self.waveform
+                .update(|bar| bar.set(peaks, ratio, p.accent, p.faint));
+        }
     }
 }
 

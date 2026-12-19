@@ -320,6 +320,60 @@ fn add_profile_modal_stays_open_and_profile_switch_resets_library() -> Result<()
 }
 
 #[test]
+fn waveform_progress_draws_peaks_and_falls_back_to_the_slider() -> Result<(), String> {
+    let (mut rt, core, _server, root) = signed_in_app()?;
+    open_album(&mut rt)?;
+    play_album(&mut rt)?;
+    assert!(
+        wait_state(&mut rt, |s| s.snapshot.now_playing.waveform.is_some()),
+        "expected the current track's waveform in the snapshot"
+    );
+    rt.frame(1.0 / 60.0);
+    let rect = |rt: &Runtime<AppState>, key: &str| -> Result<[f32; 4], String> {
+        rt.presented(key)
+            .map(|(r, _)| r)
+            .ok_or_else(|| format!("missing {key:?}"))
+    };
+    let first = rect(&rt, "progress-bar-0")?;
+    let tall = rect(&rt, "progress-bar-11")?;
+    assert!(
+        tall[3] > first[3] + 5.0,
+        "waveform bars should scale with the peaks: first={first:?} tall={tall:?}"
+    );
+    assert!(rect(&rt, "player-progress").is_ok());
+
+    let _ = core.dispatch(Command::SetWaveform { enabled: false });
+    assert!(
+        wait_state(&mut rt, |s| {
+            !s.snapshot.ui.waveform && s.snapshot.now_playing.waveform.is_none()
+        }),
+        "disabling the waveform should clear the current shape"
+    );
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.find("progress-bar-0").is_none(),
+        "the plain slider renders when the waveform is turned off"
+    );
+    assert!(rect(&rt, "player-progress").is_ok());
+
+    let _ = core.dispatch(Command::SetWaveform { enabled: true });
+    assert!(
+        wait_state(&mut rt, |s| {
+            s.snapshot.ui.waveform && s.snapshot.now_playing.waveform.is_some()
+        }),
+        "enabling the waveform should load it for the current track"
+    );
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(rect(&rt, "progress-bar-0").is_ok());
+
+    core.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn slider_drag_seeks_once_on_release_and_playlist_can_be_renamed_and_deleted() -> Result<(), String>
 {
     let (mut rt, core, server, root) = signed_in_app()?;
@@ -816,6 +870,7 @@ fn language_settings_fit_and_drive_core_across_window_sizes() -> Result<(), Stri
             "settings-rg",
             "settings-appearance-card",
             "settings-language",
+            "settings-waveform",
             "settings-storage-card",
             "settings-cache-usage",
             "settings-connect-card",
@@ -834,6 +889,29 @@ fn language_settings_fit_and_drive_core_across_window_sizes() -> Result<(), Stri
         assert!(
             wait_state(&mut rt, |s| s.snapshot.ui.locale_choice.is_none()),
             "expected following the system to reach core at {w}x{h}"
+        );
+
+        for key in ["settings-waveform", "waveform-on", "waveform-off"] {
+            scroll_into_pane(&mut rt, key, pane)?;
+            let r = rt
+                .presented(key)
+                .map(|(r, _)| r)
+                .ok_or_else(|| format!("missing {key:?} at {w}x{h}"))?;
+            assert!(
+                r[0] >= pane[0] - 1.0 && r[0] + r[2] <= pane[0] + pane[2] + 1.0,
+                "{key} overflowed the main pane at {w}x{h}: {r:?} pane={pane:?}"
+            );
+        }
+        rt.try_click("waveform-off").map_err(|e| e.to_string())?;
+        assert!(
+            wait_state(&mut rt, |s| !s.snapshot.ui.waveform),
+            "expected the waveform switch to reach core at {w}x{h}"
+        );
+        scroll_into_pane(&mut rt, "waveform-on", pane)?;
+        rt.try_click("waveform-on").map_err(|e| e.to_string())?;
+        assert!(
+            wait_state(&mut rt, |s| s.snapshot.ui.waveform),
+            "expected re-enabling the waveform to reach core at {w}x{h}"
         );
 
         core.shutdown();

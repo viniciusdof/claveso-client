@@ -74,6 +74,7 @@ impl CoreActor {
             snapshot.connect = ConnectSnapshot::default();
             snapshot.now_playing.track = None;
             snapshot.now_playing.lyrics = None;
+            snapshot.now_playing.waveform = None;
             snapshot.playback.is_active_player = false;
             snapshot.playback.buffering = false;
             snapshot.playback.local_position = None;
@@ -116,6 +117,7 @@ impl CoreActor {
             self.shared.update_snapshot(|snapshot| {
                 snapshot.now_playing.track = None;
                 snapshot.now_playing.lyrics = None;
+                snapshot.now_playing.waveform = None;
             });
         }
 

@@ -72,6 +72,7 @@ pub(crate) fn view(state: &AppState) -> ScreenView {
             )
         }));
     out.rows.extend(language_rows(snap));
+    out.rows.extend(waveform_rows(snap));
     let connect = &snap.connect;
     let no_device = l.t("settings.no_device").to_string();
     let device = connect
@@ -125,6 +126,26 @@ fn language_rows(snap: &AppSnapshot) -> Vec<Row> {
                 format!("{} {title}: {label}", marker(ui.locale_choice == locale)),
                 "",
                 Action::command(Command::SetLocale { locale }),
+            )
+        })
+        .collect()
+}
+
+fn waveform_rows(snap: &AppSnapshot) -> Vec<Row> {
+    let l = snap.ui.locale();
+    let title = l.t("settings.waveform");
+    [true, false]
+        .into_iter()
+        .map(|enabled| {
+            let state = if enabled {
+                l.t("settings.waveform_on")
+            } else {
+                l.t("settings.waveform_off")
+            };
+            Row::new(
+                format!("{} {title}: {state}", marker(snap.ui.waveform == enabled)),
+                "",
+                Action::command(Command::SetWaveform { enabled }),
             )
         })
         .collect()

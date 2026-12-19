@@ -4,6 +4,7 @@ use std::sync::Arc;
 use claveso_sdk::protocol::limits::MAX_TRACK_BATCH;
 use claveso_sdk::protocol::{
     FavoriteKind, Id, Lyrics, PageQuery, PlaylistDetail, SessionState, Track, TrackListQuery,
+    Waveform,
 };
 use tracing::warn;
 
@@ -12,6 +13,7 @@ use super::{CoreActor, Reply};
 use crate::clock::now_unix_ms;
 use crate::playback::next_prefetch_track;
 use crate::ports::ServerGateway;
+use crate::snapshot::AuthState;
 use crate::{Command, CoreError, Event, RequestId};
 
 const MAX_CACHED_TRACKS: u32 = 20_000;
@@ -354,6 +356,24 @@ impl CoreActor {
         });
     }
 
+    fn set_waveform_if_current(&self, track_id: Id, waveform: &Waveform) {
+        if !self.settings.current().waveform() {
+            return;
+        }
+        let is_current = self
+            .shared
+            .snapshot_arc()
+            .now_playing
+            .track
+            .as_ref()
+            .is_some_and(|t| t.id == track_id);
+        if is_current {
+            self.shared.update_snapshot(|snapshot| {
+                snapshot.now_playing.waveform = Some(waveform.clone());
+            });
+        }
+    }
+
     fn set_lyrics_if_current(&self, track_id: Id, lyrics: Option<&Lyrics>) {
         let is_current = self
             .shared
@@ -397,6 +417,7 @@ impl CoreActor {
         self.shared.update_snapshot(|snap| {
             snap.now_playing.track = track;
             snap.now_playing.lyrics = None;
+            snap.now_playing.waveform = None;
         });
         if let Some(gateway) = self.active_gateway.clone().filter(|_| has_lyrics) {
             self.spawn_reply(async move {
@@ -408,6 +429,34 @@ impl CoreActor {
                 }))
             });
         }
+        self.request_waveform(track_id);
+    }
+
+    pub(super) fn request_waveform(&self, track_id: Id) {
+        let snapshot = self.shared.snapshot_arc();
+        let analysis = matches!(
+            &snapshot.auth,
+            AuthState::SignedIn { server_info, .. } if server_info.features.analysis
+        );
+        let current = snapshot
+            .now_playing
+            .track
+            .as_ref()
+            .is_some_and(|t| t.id == track_id);
+        if !analysis || !current || !self.settings.current().waveform() {
+            return;
+        }
+        let Some(gateway) = self.active_gateway.clone() else {
+            return;
+        };
+        self.spawn_reply(async move {
+            let waveform = gateway.waveform(track_id).await;
+            Reply::Apply(Box::new(move |actor: &mut Self| {
+                if let Ok(Some(waveform)) = waveform {
+                    actor.set_waveform_if_current(track_id, &waveform);
+                }
+            }))
+        });
     }
 
     pub(super) async fn resolve_priority_tracks(

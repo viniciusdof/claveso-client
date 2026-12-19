@@ -18,7 +18,7 @@ use crate::protocol::{
     Invitations, ListQuery, ListenRule, Lyrics, LyricsText, NewHistoryEntry, Page, PageQuery,
     Playback, Playlist, PlaylistDetail, PlaylistEntry, SearchQuery, SearchResults, ServerFeatures,
     ServerInfo, SessionCommand, SessionState, SignInResponse, SyncedLine, Track, TrackListQuery,
-    TranscodeProfile, UserListenRule,
+    TranscodeProfile, UserListenRule, Waveform,
 };
 use crate::{
     AudioBackend, AudioEvent, AudioEventSink, AudioSource, AudioStreamReader, CoreError,
@@ -232,6 +232,8 @@ pub struct Fixtures {
     pub search: SearchResults,
     /// Lyrics by track id.
     pub lyrics: HashMap<Id, Lyrics>,
+    /// Analyzed waveforms by track id.
+    pub waveforms: HashMap<Id, Waveform>,
     /// Cover bytes for every album, or `None` to answer not found.
     pub cover: Option<Bytes>,
     /// Initial playlists.
@@ -258,6 +260,7 @@ impl Default for Fixtures {
             tracks: Vec::new(),
             search: SearchResults::default(),
             lyrics: HashMap::new(),
+            waveforms: HashMap::new(),
             cover: Some(Bytes::from_static(TINY_PNG)),
             playlists: Vec::new(),
             history: Vec::new(),
@@ -298,6 +301,10 @@ pub struct FakeServer {
     pub track_fetches: AtomicUsize,
     /// Number of batch track lookups served.
     pub track_batch_fetches: AtomicUsize,
+    /// Number of waveform lookups served.
+    pub waveform_fetches: AtomicUsize,
+    /// Whether the server advertises background analysis.
+    pub analysis: AtomicBool,
     /// Set once `sign_out` is called.
     pub signed_out: AtomicBool,
     /// Makes `record_history` fail as if offline.
@@ -308,6 +315,10 @@ pub struct FakeServer {
     pub hold_album: AtomicBool,
     /// Permits for held `album` calls.
     pub release_album: tokio::sync::Semaphore,
+    /// Makes `waveform` block until `release_waveform` grants a permit.
+    pub hold_waveform: AtomicBool,
+    /// Permits for held `waveform` calls.
+    pub release_waveform: tokio::sync::Semaphore,
     /// Makes `record_history` block until `release_history` grants a permit.
     pub hold_history: AtomicBool,
     /// Permits for held `record_history` calls.
@@ -338,11 +349,15 @@ impl FakeServer {
             favorite_writes: Mutex::new(Vec::new()),
             track_fetches: AtomicUsize::new(0),
             track_batch_fetches: AtomicUsize::new(0),
+            waveform_fetches: AtomicUsize::new(0),
+            analysis: AtomicBool::new(true),
             signed_out: AtomicBool::new(false),
             fail_history: AtomicBool::new(false),
             reject_history: AtomicBool::new(false),
             hold_album: AtomicBool::new(false),
             release_album: tokio::sync::Semaphore::new(0),
+            hold_waveform: AtomicBool::new(false),
+            release_waveform: tokio::sync::Semaphore::new(0),
             hold_history: AtomicBool::new(false),
             release_history: tokio::sync::Semaphore::new(0),
             page_size: AtomicUsize::new(0),
@@ -478,7 +493,7 @@ impl ServerGateway for FakeGateway {
                 connect: true,
                 transcoding: true,
                 openapi: true,
-                analysis: true,
+                analysis: self.0.analysis.load(Ordering::SeqCst),
                 shared_devices: true,
                 jam: true,
             },
@@ -645,6 +660,19 @@ impl ServerGateway for FakeGateway {
 
     async fn lyrics(&self, track_id: Id) -> Result<Option<Lyrics>, CoreError> {
         Ok(self.0.fixtures.lyrics.get(&track_id).cloned())
+    }
+
+    async fn waveform(&self, track_id: Id) -> Result<Option<Waveform>, CoreError> {
+        self.0.waveform_fetches.fetch_add(1, Ordering::SeqCst);
+        if self.0.hold_waveform.load(Ordering::SeqCst) {
+            self.0
+                .release_waveform
+                .acquire()
+                .await
+                .map_err(|_| CoreError::Shutdown)?
+                .forget();
+        }
+        Ok(self.0.fixtures.waveforms.get(&track_id).cloned())
     }
 
     async fn album_cover(

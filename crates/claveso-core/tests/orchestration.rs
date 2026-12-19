@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use claveso_core::i18n::Locale;
 use claveso_core::protocol::{
     Favorite, FavoriteKind, Id, Playback, Repeat, ReplayGain, SessionCommand, SessionState,
+    Waveform,
 };
 use claveso_core::testing::{
     FakeAudioBackend, FakeMediaControls, FakeServer, Fixtures, album, album_detail, artist_ref,
@@ -57,6 +58,21 @@ fn fixtures() -> Fixtures {
             Id::from(101),
             synced_lyrics(&[(1_000, "Like the legend of the phoenix")]),
         )]
+        .into(),
+        waveforms: [
+            (
+                Id::from(101),
+                Waveform {
+                    peaks: vec![10, 20, 30, 40],
+                },
+            ),
+            (
+                Id::from(102),
+                Waveform {
+                    peaks: vec![50, 60],
+                },
+            ),
+        ]
         .into(),
         favorites: vec![Favorite::Track { track: favorite }],
         ..Fixtures::default()
@@ -107,7 +123,14 @@ fn start_signed_in_core_with(
     root: &std::path::Path,
     settings_file: Option<std::path::PathBuf>,
 ) -> Result<TestHarness, CoreError> {
-    let server = FakeServer::new(fixtures());
+    start_signed_in_core_on(root, FakeServer::new(fixtures()), settings_file)
+}
+
+fn start_signed_in_core_on(
+    root: &std::path::Path,
+    server: Arc<FakeServer>,
+    settings_file: Option<std::path::PathBuf>,
+) -> Result<TestHarness, CoreError> {
     let audio = Arc::new(FakeAudioBackend::default());
     let secrets = Arc::new(InMemorySecretStore::default());
 
@@ -146,6 +169,263 @@ fn start_signed_in_core_with(
 }
 
 #[test]
+fn waveform_follows_the_current_track_and_clears_with_the_session() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-waveform-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 0,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        let snap = h.core.snapshot();
+        snap.now_playing
+            .track
+            .as_ref()
+            .is_some_and(|t| t.id == Id::from(101))
+            && snap
+                .now_playing
+                .waveform
+                .as_ref()
+                .is_some_and(|w| w.peaks == vec![10, 20, 30, 40])
+    }));
+
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 1,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        let snap = h.core.snapshot();
+        snap.now_playing
+            .track
+            .as_ref()
+            .is_some_and(|t| t.id == Id::from(102))
+            && snap
+                .now_playing
+                .waveform
+                .as_ref()
+                .is_some_and(|w| w.peaks == vec![50, 60])
+    }));
+
+    let _ = h.core.dispatch(Command::SignOut);
+    assert!(wait_until(Duration::from_secs(3), || {
+        matches!(h.core.snapshot().auth, AuthState::SignedOut)
+            && h.core.snapshot().now_playing.waveform.is_none()
+    }));
+    assert_eq!(h.server.waveform_fetches.load(Ordering::SeqCst), 2);
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn disabling_the_waveform_drops_a_reply_still_in_flight() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-waveoff-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+    h.server.hold_waveform.store(true, Ordering::SeqCst);
+
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 0,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.core
+            .snapshot()
+            .now_playing
+            .track
+            .as_ref()
+            .is_some_and(|t| t.id == Id::from(101))
+            && h.server.waveform_fetches.load(Ordering::SeqCst) == 1
+    }));
+
+    let _ = h.core.dispatch(Command::SetWaveform { enabled: false });
+    assert!(wait_until(Duration::from_secs(3), || {
+        !h.core.snapshot().ui.waveform
+    }));
+    h.server.release_waveform.add_permits(1);
+    std::thread::sleep(Duration::from_millis(300));
+    let snap = h.core.snapshot();
+    assert!(
+        snap.now_playing
+            .track
+            .as_ref()
+            .is_some_and(|t| t.id == Id::from(101))
+    );
+    assert!(snap.now_playing.waveform.is_none());
+    assert!(!snap.ui.waveform);
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn a_stale_waveform_reply_does_not_replace_the_current_track() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-stalewave-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+    h.server.hold_waveform.store(true, Ordering::SeqCst);
+
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 0,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.core
+            .snapshot()
+            .now_playing
+            .track
+            .as_ref()
+            .is_some_and(|t| t.id == Id::from(101))
+            && h.server.waveform_fetches.load(Ordering::SeqCst) == 1
+    }));
+
+    h.server.hold_waveform.store(false, Ordering::SeqCst);
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 1,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        let snap = h.core.snapshot();
+        snap.now_playing
+            .track
+            .as_ref()
+            .is_some_and(|t| t.id == Id::from(102))
+            && snap
+                .now_playing
+                .waveform
+                .as_ref()
+                .is_some_and(|w| w.peaks == vec![50, 60])
+    }));
+
+    h.server.release_waveform.add_permits(1);
+    std::thread::sleep(Duration::from_millis(300));
+    let snap = h.core.snapshot();
+    assert!(
+        snap.now_playing
+            .track
+            .as_ref()
+            .is_some_and(|t| t.id == Id::from(102))
+    );
+    assert_eq!(
+        snap.now_playing
+            .waveform
+            .as_ref()
+            .map(|w| w.peaks.as_slice()),
+        Some([50, 60].as_slice())
+    );
+    assert_eq!(h.server.waveform_fetches.load(Ordering::SeqCst), 2);
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn waveform_setting_gates_loading_and_clears_the_current_shape() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-wavesetting-{}", Uuid::new_v4()));
+    let settings_path = root.join("config.toml");
+    fs::create_dir_all(&root).map_err(|err| CoreError::Storage(err.to_string()))?;
+    fs::write(&settings_path, "[ui]\nwaveform = false\n")
+        .map_err(|err| CoreError::Storage(err.to_string()))?;
+    let h = start_signed_in_core_with(&root, Some(settings_path.clone()))?;
+    assert!(!h.core.snapshot().ui.waveform);
+
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 0,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        let snap = h.core.snapshot();
+        snap.now_playing
+            .track
+            .as_ref()
+            .is_some_and(|t| t.id == Id::from(101))
+            && snap.now_playing.lyrics.is_some()
+    }));
+    assert_eq!(h.server.waveform_fetches.load(Ordering::SeqCst), 0);
+    assert!(h.core.snapshot().now_playing.waveform.is_none());
+
+    let _ = h.core.dispatch(Command::SetWaveform { enabled: true });
+    assert!(wait_until(Duration::from_secs(3), || {
+        let snap = h.core.snapshot();
+        snap.ui.waveform
+            && snap
+                .now_playing
+                .waveform
+                .as_ref()
+                .is_some_and(|w| w.peaks == vec![10, 20, 30, 40])
+    }));
+    assert_eq!(h.server.waveform_fetches.load(Ordering::SeqCst), 1);
+
+    let _ = h.core.dispatch(Command::SetWaveform { enabled: false });
+    assert!(wait_until(Duration::from_secs(3), || {
+        let snap = h.core.snapshot();
+        !snap.ui.waveform && snap.now_playing.waveform.is_none()
+    }));
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 1,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        h.core
+            .snapshot()
+            .now_playing
+            .track
+            .as_ref()
+            .is_some_and(|t| t.id == Id::from(102))
+    }));
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 0,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        let snap = h.core.snapshot();
+        snap.now_playing
+            .track
+            .as_ref()
+            .is_some_and(|t| t.id == Id::from(101))
+            && snap.now_playing.lyrics.is_some()
+    }));
+    assert_eq!(h.server.waveform_fetches.load(Ordering::SeqCst), 1);
+    assert!(h.core.snapshot().now_playing.waveform.is_none());
+    let body =
+        fs::read_to_string(&settings_path).map_err(|err| CoreError::Storage(err.to_string()))?;
+    assert!(body.contains("waveform = false"), "{body}");
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn waveform_is_not_requested_when_the_server_lacks_analysis() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-nowave-{}", Uuid::new_v4()));
+    let server = FakeServer::new(fixtures());
+    server.analysis.store(false, Ordering::SeqCst);
+    let h = start_signed_in_core_on(&root, server, None)?;
+
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 0,
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        let snap = h.core.snapshot();
+        snap.now_playing
+            .track
+            .as_ref()
+            .is_some_and(|t| t.id == Id::from(101))
+            && snap.now_playing.lyrics.is_some()
+    }));
+    assert_eq!(h.server.waveform_fetches.load(Ordering::SeqCst), 0);
+    assert!(h.core.snapshot().now_playing.waveform.is_none());
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn sign_in_playback_transfer_and_sign_out_flow() -> Result<(), CoreError> {
     let root = std::env::temp_dir().join(format!("claveso-core-e2e-{}", Uuid::new_v4()));
     let h = start_signed_in_core(&root)?;
@@ -163,6 +443,12 @@ fn sign_in_playback_transfer_and_sign_out_flow() -> Result<(), CoreError> {
         h.audio.loaded_tracks() == vec![Id::from(101)]
             && h.audio.prefetched_tracks() == vec![Id::from(102)]
             && h.core.snapshot().now_playing.lyrics.is_some()
+            && h.core
+                .snapshot()
+                .now_playing
+                .waveform
+                .as_ref()
+                .is_some_and(|w| w.peaks == vec![10, 20, 30, 40])
     }));
     let gains = h.audio.source_gains();
     assert!(
@@ -1318,6 +1604,7 @@ fn settings_file_roundtrips_preferences_across_restarts() -> Result<(), CoreErro
     let _ = core.dispatch(Command::SetTheme {
         variant: ThemeVariant::Light,
     });
+    let _ = core.dispatch(Command::SetWaveform { enabled: false });
     assert!(wait_until(Duration::from_secs(3), || {
         let snapshot = core.snapshot();
         snapshot.playback.audio_quality
@@ -1327,6 +1614,7 @@ fn settings_file_roundtrips_preferences_across_restarts() -> Result<(), CoreErro
             && snapshot.playback.replay_gain_mode == ReplayGainMode::Album
             && (snapshot.playback.preamp_db + 1.5).abs() < 1e-9
             && snapshot.ui.theme == ThemeVariant::Light
+            && !snapshot.ui.waveform
     }));
     core.shutdown();
     assert!(settings_path.is_file());
@@ -1348,6 +1636,7 @@ fn settings_file_roundtrips_preferences_across_restarts() -> Result<(), CoreErro
     assert_eq!(snapshot.playback.replay_gain_mode, ReplayGainMode::Album);
     assert!((snapshot.playback.preamp_db + 1.5).abs() < 1e-9);
     assert_eq!(snapshot.ui.theme, ThemeVariant::Light);
+    assert!(!snapshot.ui.waveform);
 
     restarted.shutdown();
     let _ = fs::remove_dir_all(&root);

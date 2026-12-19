@@ -132,11 +132,22 @@ impl AudioSettings {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct UiSettings {
     theme: ThemeVariant,
     locale: Option<Locale>,
+    waveform: bool,
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeVariant::default(),
+            locale: None,
+            waveform: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +184,12 @@ impl UserSettings {
     #[must_use]
     pub fn locale(&self) -> Option<Locale> {
         self.ui.locale
+    }
+
+    /// Returns whether the seek bar draws the analyzed waveform.
+    #[must_use]
+    pub fn waveform(&self) -> bool {
+        self.ui.waveform
     }
 
     /// Returns the configured log filter directives.
@@ -281,6 +298,10 @@ impl UserSettings {
 
     pub(crate) fn set_locale(&mut self, locale: Option<Locale>) {
         self.ui.locale = locale;
+    }
+
+    pub(crate) fn set_waveform(&mut self, enabled: bool) {
+        self.ui.waveform = enabled;
     }
 
     pub(crate) fn set_output_device(&mut self, device: Option<String>) {

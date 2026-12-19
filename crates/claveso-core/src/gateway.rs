@@ -8,7 +8,7 @@ use claveso_sdk::protocol::{
     Album, AlbumDetail, Artist, ArtistDetail, ArtistListQuery, CurrentUser, Favorite, FavoriteKind,
     HistoryEntry, HistoryReceipt, Id, ListQuery, Lyrics, NewHistoryEntry, Page, PageQuery,
     Playlist, PlaylistDetail, SearchQuery, SearchResults, ServerInfo, SessionCommand,
-    SignInResponse, Track, TrackListQuery, UserListenRule,
+    SignInResponse, Track, TrackListQuery, UserListenRule, Waveform,
 };
 use claveso_sdk::{Client, Connect, ConnectState, SdkError, TrackStream};
 use tokio::sync::{mpsc, watch};
@@ -222,6 +222,15 @@ impl ServerGateway for SdkGateway {
     async fn lyrics(&self, id: Id) -> Result<Option<Lyrics>, CoreError> {
         match self.client.lyrics(id).await {
             Ok(lyrics) => Ok(Some(lyrics)),
+            Err(SdkError::NotFound(_)) => Ok(None),
+            Err(err) => Err(map_sdk_error(err)),
+        }
+    }
+
+    #[instrument(skip(self), fields(track_id = %id))]
+    async fn waveform(&self, id: Id) -> Result<Option<Waveform>, CoreError> {
+        match self.client.waveform(id).await {
+            Ok(waveform) => Ok(Some(waveform)),
             Err(SdkError::NotFound(_)) => Ok(None),
             Err(err) => Err(map_sdk_error(err)),
         }

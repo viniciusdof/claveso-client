@@ -14,7 +14,8 @@ pub(crate) use self::media::{
     CoverSize, MediaRow, album_card, artist_card, cover, genre_tags, media_row, person_row,
 };
 pub(crate) use self::overlay::{
-    modal_frame, popover_frame, popover_header, popover_list, ratio_to_u64, slider, text_field,
+    modal_frame, popover_frame, popover_header, popover_list, progress_slider, ratio_to_u64,
+    slider, text_field,
 };
 pub(crate) use self::text::{
     divider, link_text, page_title, placeholder_text, section_title, truncated_text,

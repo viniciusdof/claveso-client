@@ -429,6 +429,7 @@ impl CoreActor {
                     snapshot.ui.locale_choice = locale;
                 });
             }
+            Command::SetWaveform { enabled } => self.set_waveform(request_id, enabled),
             Command::FlushHistory => self.flush_history(true),
             Command::RefreshOutputDevices => self.refresh_output_devices(request_id),
             Command::SetOutputDevice { device } => self.set_output_device(request_id, device),
@@ -440,6 +441,32 @@ impl CoreActor {
             other => {
                 self.handle_authed_command(request_id, other).await;
             }
+        }
+    }
+
+    fn set_waveform(&mut self, request_id: RequestId, enabled: bool) {
+        if let Err(err) = self
+            .settings
+            .update(|settings| settings.set_waveform(enabled))
+        {
+            self.emit_error(Some(request_id), err);
+            return;
+        }
+        let track_id = self
+            .shared
+            .snapshot_arc()
+            .now_playing
+            .track
+            .as_ref()
+            .map(|track| track.id);
+        self.shared.update_snapshot(|snapshot| {
+            snapshot.ui.waveform = enabled;
+            if !enabled {
+                snapshot.now_playing.waveform = None;
+            }
+        });
+        if enabled && let Some(track_id) = track_id {
+            self.request_waveform(track_id);
         }
     }
 

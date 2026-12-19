@@ -93,6 +93,7 @@ pub(super) fn wire(tui: &Rc<TuiApp>) {
             t.state.borrow_mut().scrub = Some((target, Instant::now()));
         }
     });
+    wire_waveform(tui);
     wire_clicks(tui);
 
     let t = Rc::clone(tui);
@@ -100,6 +101,33 @@ pub(super) fn wire(tui: &Rc<TuiApp>) {
         .on_key_capture(move |cx, key| t.handle_key_capture(cx, key));
     let t = Rc::clone(tui);
     tui.app.on_key(move |cx, key| t.handle_key(cx, key));
+}
+
+fn wire_waveform(tui: &Rc<TuiApp>) {
+    let t = Rc::clone(tui);
+    tui.widgets.player.waveform.update(move |bar| {
+        let t = Rc::clone(&t);
+        bar.on_scrub(move |ratio| {
+            let mut state = t.state.borrow_mut();
+            let dur_ms = state
+                .snapshot
+                .now_playing
+                .track
+                .as_ref()
+                .map_or(0, claveso_core::format::track_duration_ms);
+            if dur_ms == 0 {
+                return;
+            }
+            let seconds = f64::from(u32::try_from(dur_ms).unwrap_or(u32::MAX).max(1));
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "waveform ratio is clamped to 0..=1 and maps to non-negative milliseconds"
+            )]
+            let target = (ratio.clamp(0.0, 1.0) * seconds).round() as u64;
+            state.scrub = Some((target.min(dur_ms), Instant::now()));
+        });
+    });
 }
 
 fn click(tui: &Rc<TuiApp>, widget: &Text, action: impl Fn(&TuiApp) + 'static) {

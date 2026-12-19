@@ -3,6 +3,7 @@ mod overlay;
 mod player_bar;
 pub(crate) mod sidebar;
 mod top_bar;
+pub(crate) mod waveform;
 
 use opentui::prelude::*;
 

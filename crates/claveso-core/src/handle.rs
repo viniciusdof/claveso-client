@@ -78,6 +78,7 @@ impl Core {
         initial.playback.preamp_db = preamp_db;
         initial.ui.theme = settings.current().theme();
         initial.ui.locale_choice = settings.current().locale();
+        initial.ui.waveform = settings.current().waveform();
         initial.ui.system_locale = config.system_locale;
         initial.ui.seek_step_ms = i64::from(settings.current().seek_step_ms());
         initial.ui.volume_step = settings.current().volume_step();

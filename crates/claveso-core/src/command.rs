@@ -217,6 +217,11 @@ pub enum Command {
         /// Language to use.
         locale: Option<Locale>,
     },
+    /// Persists whether the seek bar draws the analyzed waveform.
+    SetWaveform {
+        /// Whether to load and draw waveforms.
+        enabled: bool,
+    },
     /// Re-reads the local output devices into [`crate::PlaybackLocalState::output_devices`].
     RefreshOutputDevices,
     /// Moves local playback to a device and persists the choice.

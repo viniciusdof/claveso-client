@@ -105,6 +105,55 @@ pub(crate) fn ratio_to_u64(ratio: f32, max: u64) -> u64 {
     (f64::from(ratio.clamp(0.0, 1.0)) * (max as f64)).round() as u64
 }
 
+const WAVEFORM_BARS: usize = 48;
+const WAVEFORM_MIN_H: f32 = 2.0;
+const WAVEFORM_MAX_H: f32 = 16.0;
+const WAVEFORM_GAP: f32 = 1.0;
+
+pub(crate) fn progress_slider(
+    key: &'static str,
+    label: impl Into<String>,
+    ratio: f32,
+    peaks: Option<&[u8]>,
+    p: Palette,
+    on_drag: impl Fn(&mut AppState, &mut Drag, &mut Tx) + 'static,
+) -> El {
+    let Some(peaks) = peaks.filter(|peaks| !peaks.is_empty()) else {
+        return slider(key, label, ratio, p, on_drag);
+    };
+    let bars = claveso_core::waveform::bars(peaks, WAVEFORM_BARS);
+    let count = u16::try_from(bars.len()).map_or(f32::MAX, f32::from);
+    let played = ratio.clamp(0.0, 1.0) * count;
+    let mut out = row()
+        .key(key)
+        .role("slider")
+        .label(label)
+        .grow(1.0)
+        .min_w(0.0)
+        .h(space::XXL)
+        .gap(WAVEFORM_GAP)
+        .center_y()
+        .on_drag(on_drag);
+    for (index, peak) in bars.into_iter().enumerate() {
+        let height = WAVEFORM_MIN_H + f32::from(peak) / 255.0 * (WAVEFORM_MAX_H - WAVEFORM_MIN_H);
+        out = out.child(
+            el().key(format!("progress-bar-{index}"))
+                .grow(1.0)
+                .min_w(0.0)
+                .h(height)
+                .radius(RADIUS)
+                .fill(
+                    if u16::try_from(index).map_or(f32::MAX, f32::from) + 0.5 <= played {
+                        p.accent
+                    } else {
+                        p.faint
+                    },
+                ),
+        );
+    }
+    out
+}
+
 pub(crate) fn slider(
     key: &'static str,
     label: impl Into<String>,

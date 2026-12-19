@@ -47,12 +47,15 @@ fn card(key: &'static str, title: impl IntoTextStr, p: Palette) -> El {
         .child(text(title).font(TYPE_SECTION).color(p.fg))
 }
 
-fn setting_group(title: impl IntoTextStr, hint: impl IntoTextStr, control: El, p: Palette) -> El {
-    col()
+fn setting_group(title: impl IntoTextStr, hint: Option<String>, control: El, p: Palette) -> El {
+    let group = col()
         .gap(space::SM)
-        .child(text(title).font(TYPE_BODY_BOLD).color(p.fg))
-        .child(text(hint).font(TYPE_CAPTION).color(p.faint))
-        .child(control)
+        .child(text(title).font(TYPE_BODY_BOLD).color(p.fg));
+    let group = match hint {
+        Some(hint) => group.child(text(hint).font(TYPE_CAPTION).color(p.faint)),
+        None => group,
+    };
+    group.child(control)
 }
 
 fn audio_card(state: &AppState) -> El {
@@ -111,21 +114,21 @@ fn audio_card(state: &AppState) -> El {
     card("settings-audio-card", l.t("settings.audio").to_string(), p)
         .child(setting_group(
             l.t("settings.stream_quality").to_string(),
-            l.t("settings.stream_quality_hint").to_string(),
+            Some(l.t("settings.stream_quality_hint").to_string()),
             quality_row,
             p,
         ))
         .child(divider(p))
         .child(setting_group(
             "ReplayGain 2.0",
-            l.t("settings.replay_gain_hint").to_string(),
+            Some(l.t("settings.replay_gain_hint").to_string()),
             rg_row,
             p,
         ))
         .child(divider(p))
         .child(setting_group(
             l.t("settings.preamp").to_string(),
-            l.t("settings.preamp_hint").to_string(),
+            Some(l.t("settings.preamp_hint").to_string()),
             preamp_row(playback.preamp_db, p),
             p,
         ))
@@ -177,14 +180,14 @@ fn storage_card(state: &AppState) -> El {
     )
     .child(setting_group(
         l.t("settings.cache").to_string(),
-        l.t("settings.cache_hint").to_string(),
+        Some(l.t("settings.cache_hint").to_string()),
         usage,
         p,
     ))
     .child(divider(p))
     .child(setting_group(
         l.t("settings.cache_limit").to_string(),
-        l.t("settings.cache_limit_hint").to_string(),
+        Some(l.t("settings.cache_limit_hint").to_string()),
         limits,
         p,
     ))
@@ -236,6 +239,32 @@ fn appearance_card(state: &AppState) -> El {
     )
     .child(divider(p))
     .child(language_group(state))
+    .child(divider(p))
+    .child(waveform_group(state))
+}
+
+fn waveform_group(state: &AppState) -> El {
+    let p = state.palette();
+    let ui = state.snapshot.ui;
+    let l = ui.locale();
+    let chips = [
+        (true, "on", l.t("settings.waveform_on")),
+        (false, "off", l.t("settings.waveform_off")),
+    ]
+    .into_iter()
+    .fold(
+        row().key("settings-waveform").gap(space::MD),
+        |acc, (enabled, id, label)| {
+            acc.child(chip(
+                format!("waveform-{id}"),
+                label,
+                ui.waveform == enabled,
+                p,
+                move |s: &mut AppState| s.dispatch(Command::SetWaveform { enabled }),
+            ))
+        },
+    );
+    setting_group(l.t("settings.waveform").to_string(), None, chips, p)
 }
 
 fn language_group(state: &AppState) -> El {
@@ -262,12 +291,7 @@ fn language_group(state: &AppState) -> El {
             ))
         },
     );
-    setting_group(
-        locale.t("settings.language").to_string(),
-        locale.t("settings.language_hint").to_string(),
-        chips,
-        p,
-    )
+    setting_group(locale.t("settings.language").to_string(), None, chips, p)
 }
 
 fn theme_card(variant: ThemeVariant, active: bool, p: Palette) -> El {

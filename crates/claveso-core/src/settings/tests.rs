@@ -21,6 +21,7 @@ fn defaults_roundtrip_through_toml() -> Result<(), CoreError> {
     let body = fs::read_to_string(&path).map_err(|err| CoreError::Storage(err.to_string()))?;
     assert!(body.contains("quality = \"original\""));
     assert!(body.contains("theme = \"dark\""));
+    assert!(body.contains("waveform = true"));
     assert!(body.contains("replay_gain = \"track\""));
     Ok(())
 }

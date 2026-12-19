@@ -124,6 +124,8 @@ pub struct NowPlaying {
     pub track: Option<Track>,
     /// Synced or plain lyrics when loaded.
     pub lyrics: Option<Lyrics>,
+    /// Audio shape for the seek bar, once the server has analyzed the track.
+    pub waveform: Option<claveso_sdk::protocol::Waveform>,
 }
 
 /// Disk used by cached covers and metadata.
@@ -144,6 +146,8 @@ pub struct UiPreferences {
     pub locale_choice: Option<Locale>,
     /// OS language detected at startup.
     pub system_locale: Locale,
+    /// Whether the seek bar draws the analyzed waveform.
+    pub waveform: bool,
     /// Offset for one seek key press, in milliseconds.
     pub seek_step_ms: i64,
     /// Percentage points for one volume key press.
@@ -164,6 +168,7 @@ impl Default for UiPreferences {
             theme: ThemeVariant::default(),
             locale_choice: None,
             system_locale: Locale::default(),
+            waveform: true,
             seek_step_ms: 10_000,
             volume_step: 5,
         }

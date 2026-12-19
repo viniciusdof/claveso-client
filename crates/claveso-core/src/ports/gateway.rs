@@ -7,7 +7,7 @@ use claveso_sdk::protocol::{
     Album, AlbumDetail, Artist, ArtistDetail, ArtistListQuery, CurrentUser, Favorite, FavoriteKind,
     HistoryEntry, HistoryReceipt, Id, ListQuery, Lyrics, NewHistoryEntry, Page, PageQuery,
     Playlist, PlaylistDetail, SearchQuery, SearchResults, ServerInfo, SessionCommand,
-    SignInResponse, Track, TrackListQuery, UserListenRule,
+    SignInResponse, Track, TrackListQuery, UserListenRule, Waveform,
 };
 use tokio::sync::watch;
 
@@ -108,6 +108,9 @@ pub trait ServerGateway: Send + Sync {
 
     /// Fetches lyrics for a track.
     async fn lyrics(&self, id: Id) -> Result<Option<Lyrics>, CoreError>;
+
+    /// Fetches the waveform for a track, or `None` when the server has not analyzed it.
+    async fn waveform(&self, id: Id) -> Result<Option<Waveform>, CoreError>;
 
     /// Fetches an album cover image, or `None` when `if_none_match` still matches it.
     async fn album_cover(

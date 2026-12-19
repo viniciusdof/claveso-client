@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use claveso_core::protocol::{
     Album, Artist, ArtistDetail, ConnectDevice, Credit, Favorite, HistoryEntry, HistoryKind, Id,
-    Role, SearchResults, Track,
+    Role, SearchResults, Track, Waveform,
 };
 use claveso_core::testing::{
     FakeServer, Fixtures, album, album_detail, artist, artist_ref, device, playlist, synced_lyrics,
@@ -113,6 +113,15 @@ pub(crate) fn fixtures() -> Fixtures {
                 (0, "And we will never be alone again"),
                 (10_000, "'Cause it doesn't happen every day"),
             ]),
+        )]
+        .into(),
+        waveforms: [(
+            Id::from(101),
+            Waveform {
+                peaks: (0..1000)
+                    .map(|index| u8::try_from(index % 256).unwrap_or(0))
+                    .collect(),
+            },
         )]
         .into(),
         playlists: vec![playlist(300, "Late Night Vinyl", &[instant_crush])],

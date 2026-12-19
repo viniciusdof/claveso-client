@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use claveso_core::protocol::{
-    Album, ArtistDetail, ConnectDevice, Favorite, Id, SearchResults, Track,
+    Album, ArtistDetail, ConnectDevice, Favorite, Id, SearchResults, Track, Waveform,
 };
 use claveso_core::testing::{
     FakeServer, Fixtures, album, album_detail, artist, artist_ref, device, playlist, synced_lyrics,
@@ -87,6 +87,15 @@ pub(crate) fn fixtures() -> Fixtures {
         lyrics: [(
             Id::from(101),
             synced_lyrics(&[(0, "We're up all night"), (10_000, "To get lucky")]),
+        )]
+        .into(),
+        waveforms: [(
+            Id::from(101),
+            Waveform {
+                peaks: (0..1000)
+                    .map(|index| u8::try_from((index * 7) % 256).unwrap_or(0))
+                    .collect(),
+            },
         )]
         .into(),
         cover: None,

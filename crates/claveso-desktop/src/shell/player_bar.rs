@@ -7,7 +7,7 @@ use crate::icons;
 use crate::state::{AppState, Popover, Route, Scrub};
 use crate::theme::{MONO_SM, RADIUS, TYPE_BODY_BOLD, TYPE_CAPTION, size, space};
 use crate::widgets::{
-    CoverSize, cover, icon_button, link_text, ratio_to_u64, slider, truncated_text,
+    CoverSize, cover, icon_button, link_text, progress_slider, ratio_to_u64, truncated_text,
 };
 use claveso_core::format as fmt;
 
@@ -163,10 +163,16 @@ fn progress(state: &AppState, show_volume: bool) -> El {
         .gap(space::MD)
         .center_y()
         .child(text(fmt::duration_ms(pos_ms)).font(MONO_SM).color(p.soft))
-        .child(slider(
+        .child(progress_slider(
             "player-progress",
             state.locale().t("desktop.player.position"),
             ratio,
+            state
+                .snapshot
+                .now_playing
+                .waveform
+                .as_ref()
+                .map(|waveform| waveform.peaks.as_slice()),
             p,
             move |s: &mut AppState, d: &mut Drag, _| {
                 if let Some(ratio) = s.scrub_drag(Scrub::Progress, d)

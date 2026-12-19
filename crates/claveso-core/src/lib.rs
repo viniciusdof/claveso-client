@@ -22,6 +22,7 @@ mod storage;
 #[cfg(feature = "test-support")]
 pub mod testing;
 pub mod theme;
+pub mod waveform;
 
 rust_i18n::i18n!("locales", fallback = "en");
 
