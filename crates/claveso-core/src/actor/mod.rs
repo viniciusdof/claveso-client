@@ -17,6 +17,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tracing::debug;
 
+use self::library::TrackFetch;
 use self::playlist::PlaylistLane;
 use crate::clock::Clock;
 use crate::config::{AudioQuality, CoreConfig, ServerProfile};
@@ -66,7 +67,8 @@ pub(crate) struct CoreActor {
     connect_task: Option<JoinHandle<()>>,
     connect_tx: mpsc::Sender<ConnectState>,
     queue_fetch_task: Option<JoinHandle<()>>,
-    tracks_tx: mpsc::Sender<Vec<Track>>,
+    last_queue_fetch: Option<(u64, u64)>,
+    tracks_tx: mpsc::Sender<TrackFetch>,
     server_info: Option<ServerInfo>,
     active_playback: Option<ActivePlayback>,
     prefetched_track: Option<Id>,
@@ -87,7 +89,7 @@ struct Inbox {
     audio: mpsc::UnboundedReceiver<AudioEvent>,
     position: watch::Receiver<Option<(Id, u64)>>,
     media: mpsc::UnboundedReceiver<MediaCommand>,
-    tracks: mpsc::Receiver<Vec<Track>>,
+    tracks: mpsc::Receiver<TrackFetch>,
     queries: mpsc::UnboundedReceiver<QueryDone>,
 }
 
@@ -156,6 +158,7 @@ impl CoreActor {
             query_tx,
             playlist_tx: None,
             latest_play: None,
+            last_queue_fetch: None,
             history_flushing: false,
             history_force_pending: false,
             last_reported_ms: 0,
@@ -213,8 +216,8 @@ impl CoreActor {
                         self.on_audio_event(AudioEvent::Position { track_id, position_ms }).await;
                     }
                 }
-                Some(tracks) = inbox.tracks.recv() => {
-                    self.cache_tracks(&tracks);
+                Some(message) = inbox.tracks.recv() => {
+                    self.on_track_fetch(message);
                 }
                 _ = history_tick.tick() => {
                     self.flush_history(false);

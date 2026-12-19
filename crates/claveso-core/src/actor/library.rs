@@ -1,5 +1,8 @@
-use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+use std::time::Duration;
 
 use claveso_sdk::protocol::limits::MAX_TRACK_BATCH;
 use claveso_sdk::protocol::{
@@ -17,6 +20,13 @@ use crate::{Command, CoreError, Event, RequestId};
 
 const MAX_CACHED_TRACKS: u32 = 20_000;
 const COVER_REVALIDATE_AFTER_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
+const QUEUE_FETCH_RETRY: Duration = Duration::from_secs(1);
+
+pub(super) enum TrackFetch {
+    Tracks(Vec<Track>),
+    Failed,
+    Retry,
+}
 
 impl CoreActor {
     pub(super) async fn handle_authed_command(&mut self, request_id: RequestId, command: Command) {
@@ -501,7 +511,29 @@ impl CoreActor {
         self.cache_tracks(&fetched);
     }
 
+    pub(super) fn on_track_fetch(&mut self, message: TrackFetch) {
+        match message {
+            TrackFetch::Tracks(tracks) => self.cache_tracks(&tracks),
+            TrackFetch::Failed => {
+                self.last_queue_fetch = None;
+                let tx = self.tracks_tx.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(QUEUE_FETCH_RETRY).await;
+                    let _ = tx.send(TrackFetch::Retry).await;
+                });
+            }
+            TrackFetch::Retry => {
+                let queue = self.shared.snapshot_arc().connect.session.queue.clone();
+                self.spawn_remaining_queue_fetch(&queue);
+            }
+        }
+    }
+
     pub(super) fn spawn_remaining_queue_fetch(&mut self, queue: &[Id]) {
+        let key = queue_fetch_key(self.gateway_epoch, queue);
+        if self.last_queue_fetch == Some(key) {
+            return;
+        }
         if let Some(task) = self.queue_fetch_task.take() {
             task.abort();
         }
@@ -509,39 +541,86 @@ impl CoreActor {
             return;
         };
         let existing = self.shared.snapshot_arc().queue_tracks.clone();
-        let mut cached_hits = Vec::new();
         let mut missing = Vec::new();
+        let mut seen = HashSet::new();
         for &track_id in queue {
-            if existing.contains_key(&track_id) || missing.contains(&track_id) {
+            if existing.contains_key(&track_id) || !seen.insert(track_id) {
                 continue;
             }
-            if let Some(cached) = self.load_cached::<Track>("track", &track_id.to_string()) {
-                cached_hits.push(cached);
-            } else {
-                missing.push(track_id);
-            }
+            missing.push(track_id);
         }
-        if !cached_hits.is_empty() {
-            self.cache_tracks(&cached_hits);
+        if missing.is_empty() {
+            self.last_queue_fetch = Some(key);
+            return;
         }
+        let cached = self.load_cached_tracks(&missing);
+        if !cached.is_empty() {
+            let tracks: Vec<Track> = cached.values().cloned().collect();
+            self.cache_tracks(&tracks);
+        }
+        let missing: Vec<Id> = missing
+            .into_iter()
+            .filter(|id| !cached.contains_key(id))
+            .collect();
+        self.last_queue_fetch = Some(key);
         if missing.is_empty() {
             return;
         }
         let tx = self.tracks_tx.clone();
         self.queue_fetch_task = Some(tokio::spawn(async move {
             let mut batch = Vec::new();
+            let mut failed = false;
             for chunk in missing.chunks(MAX_TRACK_BATCH) {
-                if let Ok(tracks) = gateway.tracks(chunk).await {
-                    batch.extend(tracks);
-                    if batch.len() >= 16 && tx.send(std::mem::take(&mut batch)).await.is_err() {
-                        return;
+                match gateway.tracks(chunk).await {
+                    Ok(tracks) => {
+                        batch.extend(tracks);
+                        if batch.len() >= 16
+                            && tx
+                                .send(TrackFetch::Tracks(std::mem::take(&mut batch)))
+                                .await
+                                .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    Err(err) => {
+                        warn!(%err, "failed to fetch queue track metadata");
+                        failed = true;
+                        break;
                     }
                 }
             }
-            if !batch.is_empty() {
-                let _ = tx.send(batch).await;
+            if !batch.is_empty() && tx.send(TrackFetch::Tracks(batch)).await.is_err() {
+                return;
+            }
+            if failed {
+                let _ = tx.send(TrackFetch::Failed).await;
             }
         }));
+    }
+
+    fn load_cached_tracks(&self, ids: &[Id]) -> HashMap<Id, Track> {
+        let Some(profile) = &self.active_profile else {
+            return HashMap::new();
+        };
+        let keys: Vec<String> = ids.iter().map(ToString::to_string).collect();
+        let entries = match self
+            .store
+            .get_metadata_many::<Track>(&profile.id, "track", &keys)
+        {
+            Ok(entries) => entries,
+            Err(err) => {
+                warn!(%err, "failed to load cached tracks");
+                return HashMap::new();
+            }
+        };
+        let mut out = HashMap::new();
+        for &id in ids {
+            if let Some(track) = entries.get(&id.to_string()) {
+                out.insert(id, track.clone());
+            }
+        }
+        out
     }
 
     pub(super) fn cache_tracks(&self, tracks: &[Track]) {
@@ -555,11 +634,10 @@ impl CoreActor {
             warn!(error = %err, "failed to trim the metadata cache");
         }
         self.shared.update_snapshot(|snapshot| {
-            let mut next: HashMap<Id, Track> = (*snapshot.queue_tracks).clone();
+            let queue_tracks = Arc::make_mut(&mut snapshot.queue_tracks);
             for track in tracks {
-                next.insert(track.id, track.clone());
+                queue_tracks.insert(track.id, track.clone());
             }
-            snapshot.queue_tracks = Arc::new(next);
         });
     }
 
@@ -578,4 +656,10 @@ impl CoreActor {
             .ok()
             .flatten()
     }
+}
+
+fn queue_fetch_key(epoch: u64, queue: &[Id]) -> (u64, u64) {
+    let mut hasher = DefaultHasher::new();
+    queue.hash(&mut hasher);
+    (epoch, hasher.finish())
 }

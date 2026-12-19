@@ -267,9 +267,7 @@ impl SharedState {
 
     pub(crate) fn update_snapshot(&self, mutate: impl FnOnce(&mut AppSnapshot)) {
         if let Ok(mut guard) = self.snapshot.write() {
-            let mut next = (**guard).clone();
-            mutate(&mut next);
-            *guard = Arc::new(next);
+            mutate(Arc::make_mut(&mut guard));
         }
         self.wake();
     }

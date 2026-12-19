@@ -51,6 +51,7 @@ impl TuiApp {
                 Action::CloseOverlay => {
                     state.close_overlay();
                 }
+                Action::Smart(action) => state.apply_smart_action(action),
             }
             if closes {
                 state.popover = None;

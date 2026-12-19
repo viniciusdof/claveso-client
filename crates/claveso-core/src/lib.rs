@@ -17,6 +17,7 @@ mod playback;
 mod ports;
 mod replay_gain;
 mod settings;
+pub mod smart;
 mod snapshot;
 mod storage;
 #[cfg(feature = "test-support")]

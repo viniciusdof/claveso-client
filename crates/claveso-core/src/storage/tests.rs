@@ -1,6 +1,7 @@
 use std::fs;
 
 use claveso_sdk::protocol::{Id, NewHistoryEntry};
+use rusqlite::params;
 use uuid::Uuid;
 
 use super::LocalStore;
@@ -316,6 +317,107 @@ fn cover_cache_evicts_least_recently_used_and_enforces_size_limit() -> Result<()
     )?;
     assert!(png_path.is_file());
     assert!(!jpg_path.exists(), "replaced format file should be removed");
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn unknown_history_kind_is_dropped_without_blocking_valid_entries() -> Result<(), CoreError> {
+    let dir = temp_root("store-history-kind");
+    let store = LocalStore::open_in_memory(&dir)?;
+    let prod = ProfileId::new("prod")?;
+    let client_id = Uuid::new_v4().to_string();
+    {
+        let conn = store.lock()?;
+        conn.execute(
+            "INSERT INTO pending_history
+                (client_id, profile_id, track_id, kind, started_at, listened_ms, attempts, next_retry_at)
+             VALUES (?1, ?2, 1, 'mystery', 0, 1000, 0, 0)",
+            params![client_id, prod.as_str()],
+        )
+        .map_err(|err| CoreError::Storage(err.to_string()))?;
+    }
+    let valid = NewHistoryEntry {
+        client_id: Uuid::new_v4().to_string(),
+        track_id: Id::from(42),
+        kind: HistoryKind::Play,
+        started_at: 10,
+        listened_ms: 60_000,
+    };
+    store.enqueue_history(&prod, &valid)?;
+    let due = store.due_history_batch(&prod, 100, 10, true)?;
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].entry, valid);
+    assert_eq!(store.pending_history_count(Some(&prod))?, 1);
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn corrupt_metadata_is_deleted_in_single_and_batch_reads() -> Result<(), CoreError> {
+    let dir = temp_root("store-corrupt-metadata");
+    let store = LocalStore::open_in_memory(&dir)?;
+    let prod = ProfileId::new("prod")?;
+    store.put_metadata(&prod, "track", "1", &10_i32, 1)?;
+    store.put_metadata(&prod, "track", "2", &"not-a-number", 2)?;
+
+    let many = store.get_metadata_many::<i32>(&prod, "track", &["1".to_owned(), "2".to_owned()])?;
+    assert_eq!(many.get("1"), Some(&10));
+    assert!(!many.contains_key("2"));
+    assert_eq!(
+        store.get_metadata::<String>(&prod, "track", "2")?,
+        None,
+        "corrupt batch entry must be deleted"
+    );
+
+    store.put_metadata(&prod, "track", "3", &"also-bad", 3)?;
+    assert_eq!(store.get_metadata::<i32>(&prod, "track", "3")?, None);
+    assert_eq!(
+        store.get_metadata::<String>(&prod, "track", "3")?,
+        None,
+        "corrupt single entry must be deleted"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn unsupported_cover_content_type_is_rejected() -> Result<(), CoreError> {
+    let dir = temp_root("store-cover-type");
+    let store = LocalStore::open_in_memory(&dir)?;
+    let prod = ProfileId::new("prod")?;
+    let result = store.put_cover(
+        &prod,
+        Id::from(1),
+        Some(256),
+        &CoverImage {
+            content_type: "image/gif",
+            bytes: &[1; 4],
+            etag: None,
+        },
+        100,
+    );
+    assert!(matches!(result, Err(CoreError::Storage(_))));
+    assert_eq!(store.cache_used_bytes()?, 0);
+    assert!(store.get_cover(&prod, Id::from(1), Some(256))?.is_none());
+
+    let with_params = store.put_cover(
+        &prod,
+        Id::from(2),
+        Some(256),
+        &CoverImage {
+            content_type: "image/webp; charset=binary",
+            bytes: &[2; 4],
+            etag: None,
+        },
+        100,
+    )?;
+    assert_eq!(
+        with_params.extension().and_then(std::ffi::OsStr::to_str),
+        Some("webp")
+    );
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())

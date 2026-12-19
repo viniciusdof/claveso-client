@@ -1,0 +1,281 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use bytes::Bytes;
+use claveso_sdk::protocol::{
+    Album, AlbumDetail, Artist, ArtistDetail, ConnectDevice, Favorite, FavoriteKind, HistoryEntry,
+    Id, ListenRule, Lyrics, NewHistoryEntry, Page, PlaylistDetail, PlaylistEntry, SearchResults,
+    SessionCommand, SessionState, Track, UserListenRule, Waveform,
+};
+
+use super::gateway::FakeGatewayFactory;
+use super::{ManualClock, TINY_PNG, renumber};
+use crate::CoreError;
+use crate::clock::Clock;
+use crate::ports::GatewayFactory;
+
+/// Catalog and Connect state served by [`FakeServer`].
+#[derive(Clone)]
+pub struct Fixtures {
+    /// Device id handed out on sign-in and used as this client's Connect identity.
+    pub device_id: Id,
+    /// Username reported by `me()`.
+    pub username: String,
+    /// Session state on Connect join.
+    pub session: SessionState,
+    /// Devices listed on Connect join; the entry matching `device_id` mirrors the join's `player` flag.
+    pub devices: Vec<ConnectDevice>,
+    /// Artist list.
+    pub artists: Vec<Artist>,
+    /// Artist pages by id.
+    pub artist_details: Vec<ArtistDetail>,
+    /// Album list.
+    pub albums: Vec<Album>,
+    /// Album pages by id; their tracks are also resolvable by id.
+    pub album_details: Vec<AlbumDetail>,
+    /// Extra tracks resolvable by id.
+    pub tracks: Vec<Track>,
+    /// Response to every search.
+    pub search: SearchResults,
+    /// Lyrics by track id.
+    pub lyrics: HashMap<Id, Lyrics>,
+    /// Analyzed waveforms by track id.
+    pub waveforms: HashMap<Id, Waveform>,
+    /// Cover bytes for every album, or `None` to answer not found.
+    pub cover: Option<Bytes>,
+    /// Initial playlists.
+    pub playlists: Vec<PlaylistDetail>,
+    /// Listening history page.
+    pub history: Vec<HistoryEntry>,
+    /// The user's favorites, newest first.
+    pub favorites: Vec<Favorite>,
+    /// Listen rule the fake server reports.
+    pub listen_rule: UserListenRule,
+}
+
+impl Default for Fixtures {
+    fn default() -> Self {
+        Self {
+            device_id: Id::from(77),
+            username: "alice".to_owned(),
+            session: SessionState::default(),
+            devices: Vec::new(),
+            artists: Vec::new(),
+            artist_details: Vec::new(),
+            albums: Vec::new(),
+            album_details: Vec::new(),
+            tracks: Vec::new(),
+            search: SearchResults::default(),
+            lyrics: HashMap::new(),
+            waveforms: HashMap::new(),
+            cover: Some(Bytes::from_static(TINY_PNG)),
+            playlists: Vec::new(),
+            history: Vec::new(),
+            favorites: Vec::new(),
+            listen_rule: UserListenRule {
+                rule: ListenRule {
+                    min_track_ms: 30_000,
+                    percent: 50,
+                    max_ms: 240_000,
+                },
+                server: ListenRule {
+                    min_track_ms: 30_000,
+                    percent: 50,
+                    max_ms: 240_000,
+                },
+                custom: false,
+            },
+        }
+    }
+}
+
+/// In-memory `claveso-server` with failure knobs and call recording.
+pub struct FakeServer {
+    pub(super) clock: Mutex<Clock>,
+    pub(super) fixtures: Fixtures,
+    pub(super) playlists: Mutex<Vec<PlaylistDetail>>,
+    pub(super) next_playlist_id: AtomicI64,
+    /// Every Connect session command received, in order.
+    pub connect_commands: Arc<Mutex<Vec<SessionCommand>>>,
+    /// Listens accepted by `record_history`.
+    pub recorded_history: Mutex<Vec<NewHistoryEntry>>,
+    /// `(track_id, profile, start_ms)` of every transcode request.
+    pub transcode_calls: Mutex<Vec<(Id, String, u64)>>,
+    /// Number of cover downloads served.
+    pub cover_fetches: AtomicUsize,
+    /// Favorite marks that were set or removed, in order.
+    pub favorite_writes: Mutex<Vec<(FavoriteKind, Id, bool)>>,
+    /// Number of single-track lookups served.
+    pub track_fetches: AtomicUsize,
+    /// Number of batch track lookups served.
+    pub track_batch_fetches: AtomicUsize,
+    /// Number of waveform lookups served.
+    pub waveform_fetches: AtomicUsize,
+    /// Whether the server advertises background analysis.
+    pub analysis: AtomicBool,
+    /// Set once `sign_out` is called.
+    pub signed_out: AtomicBool,
+    /// Makes `record_history` fail as if offline.
+    pub fail_history: AtomicBool,
+    /// Tracks that make `record_history` reject the whole batch as invalid.
+    pub rejected_history_tracks: Mutex<Vec<Id>>,
+    /// Makes `tracks` fail as if the batch endpoint is unavailable.
+    pub fail_track_batch: AtomicBool,
+    /// Makes `album` block until `release_album` grants a permit.
+    pub hold_album: AtomicBool,
+    /// Permits for held `album` calls.
+    pub release_album: tokio::sync::Semaphore,
+    /// Makes `waveform` block until `release_waveform` grants a permit.
+    pub hold_waveform: AtomicBool,
+    /// Permits for held `waveform` calls.
+    pub release_waveform: tokio::sync::Semaphore,
+    /// Makes `record_history` block until `release_history` grants a permit.
+    pub hold_history: AtomicBool,
+    /// Permits for held `record_history` calls.
+    pub release_history: tokio::sync::Semaphore,
+    /// Caps items per list page; zero serves each list in one page.
+    pub page_size: AtomicUsize,
+}
+
+impl FakeServer {
+    /// Server serving `fixtures`.
+    #[must_use]
+    pub fn new(fixtures: Fixtures) -> Arc<Self> {
+        let next_id = fixtures
+            .playlists
+            .iter()
+            .map(|p| p.playlist.id.get())
+            .max()
+            .unwrap_or(0)
+            + 1;
+        Arc::new(Self {
+            clock: Mutex::default(),
+            playlists: Mutex::new(fixtures.playlists.clone()),
+            next_playlist_id: AtomicI64::new(next_id),
+            fixtures,
+            connect_commands: Arc::new(Mutex::new(Vec::new())),
+            recorded_history: Mutex::new(Vec::new()),
+            transcode_calls: Mutex::new(Vec::new()),
+            cover_fetches: AtomicUsize::new(0),
+            favorite_writes: Mutex::new(Vec::new()),
+            track_fetches: AtomicUsize::new(0),
+            track_batch_fetches: AtomicUsize::new(0),
+            waveform_fetches: AtomicUsize::new(0),
+            analysis: AtomicBool::new(true),
+            signed_out: AtomicBool::new(false),
+            fail_history: AtomicBool::new(false),
+            rejected_history_tracks: Mutex::new(Vec::new()),
+            fail_track_batch: AtomicBool::new(false),
+            hold_album: AtomicBool::new(false),
+            release_album: tokio::sync::Semaphore::new(0),
+            hold_waveform: AtomicBool::new(false),
+            release_waveform: tokio::sync::Semaphore::new(0),
+            hold_history: AtomicBool::new(false),
+            release_history: tokio::sync::Semaphore::new(0),
+            page_size: AtomicUsize::new(0),
+        })
+    }
+
+    /// Makes later Connect sessions read `clock` instead of the system time.
+    pub fn use_clock(&self, clock: &Arc<ManualClock>) {
+        let clock = Arc::clone(clock);
+        if let Ok(mut guard) = self.clock.lock() {
+            *guard = Clock::new(move || clock.now_ms());
+        }
+    }
+
+    /// Serves every list in pages of at most `size` items; zero serves a list in one page.
+    pub fn set_page_size(&self, size: usize) {
+        self.page_size.store(size, Ordering::SeqCst);
+    }
+
+    /// Gateway factory whose gateways all talk to this server.
+    #[must_use]
+    pub fn factory(self: &Arc<Self>) -> Arc<dyn GatewayFactory> {
+        Arc::new(FakeGatewayFactory(Arc::clone(self)))
+    }
+
+    /// Whether Connect has received `command`.
+    #[must_use]
+    pub fn received(&self, command: &SessionCommand) -> bool {
+        self.connect_commands
+            .lock()
+            .is_ok_and(|g| g.contains(command))
+    }
+
+    /// Simulates another client editing playlist `id`, invalidating cached revisions.
+    pub fn bump_playlist_revision(&self, id: Id) {
+        if let Ok(mut guard) = self.playlists()
+            && let Some(detail) = guard.iter_mut().find(|p| p.playlist.id == id)
+        {
+            detail.playlist.revision += 1;
+        }
+    }
+
+    pub(super) fn find_track(&self, id: Id) -> Option<Track> {
+        self.fixtures
+            .album_details
+            .iter()
+            .flat_map(|d| &d.tracks)
+            .chain(&self.fixtures.tracks)
+            .find(|t| t.id == id)
+            .cloned()
+    }
+
+    pub(super) fn playlists(&self) -> Result<MutexGuard<'_, Vec<PlaylistDetail>>, CoreError> {
+        self.playlists
+            .lock()
+            .map_err(|_| CoreError::Storage("fake playlists lock poisoned".to_owned()))
+    }
+
+    pub(super) fn edit_playlist(
+        &self,
+        id: Id,
+        revision: i64,
+        edit: impl FnOnce(&mut PlaylistDetail),
+    ) -> Result<PlaylistDetail, CoreError> {
+        let mut guard = self.playlists()?;
+        let detail = guard
+            .iter_mut()
+            .find(|p| p.playlist.id == id)
+            .ok_or_else(|| CoreError::NotFound("playlist".to_owned()))?;
+        if detail.playlist.revision != revision {
+            return Err(CoreError::Conflict);
+        }
+        edit(detail);
+        renumber(detail);
+        detail.playlist.revision += 1;
+        Ok(detail.clone())
+    }
+
+    pub(super) fn entries_for(&self, tracks: &[Id]) -> Vec<PlaylistEntry> {
+        tracks
+            .iter()
+            .map(|&track_id| PlaylistEntry {
+                position: 0,
+                track_id,
+                track: self.find_track(track_id),
+            })
+            .collect()
+    }
+}
+
+pub(super) fn page<T>(server: &FakeServer, offset: Option<i64>, items: Vec<T>) -> Page<T> {
+    let size = server.page_size.load(Ordering::SeqCst);
+    let total = i64::try_from(items.len()).unwrap_or(i64::MAX);
+    let start = usize::try_from(offset.unwrap_or(0))
+        .unwrap_or(0)
+        .min(items.len());
+    let items: Vec<T> = if size == 0 {
+        items.into_iter().skip(start).collect()
+    } else {
+        items.into_iter().skip(start).take(size).collect()
+    };
+    Page {
+        items,
+        total,
+        offset: i64::try_from(start).unwrap_or(i64::MAX),
+        limit: i64::try_from(size).unwrap_or(i64::MAX),
+    }
+}

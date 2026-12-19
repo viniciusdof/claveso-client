@@ -1265,9 +1265,47 @@ fn queue_metadata_is_fetched_in_one_batch() -> Result<(), CoreError> {
         0,
         "queue metadata must not use single-track lookups"
     );
+    let batches = h.server.track_batch_fetches.load(Ordering::SeqCst);
     assert!(
-        h.server.track_batch_fetches.load(Ordering::SeqCst) >= 1,
+        batches >= 1,
         "queue metadata must come from the batch endpoint"
+    );
+    let _ = h.core.dispatch(Command::SetVolume { volume: 50 });
+    assert!(wait_until(|| h.core.snapshot().connect.session.volume == 50));
+    let _ = h.core.dispatch(Command::SetVolume { volume: 60 });
+    assert!(wait_until(|| h.core.snapshot().connect.session.volume == 60));
+    assert_eq!(
+        h.server.track_batch_fetches.load(Ordering::SeqCst),
+        batches,
+        "unchanged queue must not be fetched again on Connect updates"
+    );
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn queue_metadata_retries_after_a_failed_batch() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-retry-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+    h.server.fail_track_batch.store(true, Ordering::SeqCst);
+    let _ = h.core.dispatch(Command::PlayQueue {
+        tracks: vec![Id::from(101), Id::from(102)],
+        start_index: 0,
+    });
+    assert!(wait_until(|| {
+        h.server.track_batch_fetches.load(Ordering::SeqCst) >= 2
+            && !h.core.snapshot().queue_tracks.contains_key(&Id::from(101))
+    }));
+    std::thread::sleep(Duration::from_millis(50));
+    h.server.fail_track_batch.store(false, Ordering::SeqCst);
+    assert!(
+        wait_until(|| {
+            let snapshot = h.core.snapshot();
+            snapshot.queue_tracks.contains_key(&Id::from(101))
+                && snapshot.queue_tracks.contains_key(&Id::from(102))
+        }),
+        "failed queue metadata fetch must be retried"
     );
     h.core.shutdown();
     let _ = fs::remove_dir_all(&root);

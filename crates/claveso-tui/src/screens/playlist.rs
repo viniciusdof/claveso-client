@@ -19,16 +19,31 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
             start_index,
         })
     };
-    let mut out = ScreenView::new(
-        detail.playlist.name.clone(),
+    let smart = detail.playlist.rules.is_some();
+    let subtitle = if smart {
+        format!(
+            "{} · {} · {}",
+            l.t("common.smart"),
+            l.count("format.tracks", detail.entries.len()),
+            fmt::duration_i64(detail.playlist.duration_ms.unwrap_or(0))
+        )
+    } else {
         format!(
             "{} · {}",
             l.count("format.tracks", detail.entries.len()),
             fmt::duration_i64(detail.playlist.duration_ms.unwrap_or(0))
-        ),
-    );
-    out.rows = vec![
-        Row::new(format!("▶ {}", l.t("common.play")), "", play(0)),
+        )
+    };
+    let mut out = ScreenView::new(detail.playlist.name.clone(), subtitle);
+    out.rows = vec![Row::new(format!("▶ {}", l.t("common.play")), "", play(0))];
+    if smart {
+        out.rows.push(Row::new(
+            format!("✎ {}", l.t("common.smart_edit")),
+            "",
+            Action::Smart(crate::state::SmartAction::Edit(id)),
+        ));
+    }
+    out.rows.extend([
         Row::new(
             format!("✎ {}", l.t("common.rename")),
             "",
@@ -41,7 +56,7 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
             Action::Modal(Modal::ConfirmDeletePlaylist(id)),
         )
         .playlist(id),
-    ];
+    ]);
     let len = detail.entries.len();
     out.rows
         .extend(detail.entries.iter().enumerate().map(|(idx, entry)| {
@@ -50,8 +65,8 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
                 position: idx,
                 len,
             };
-            match &entry.track {
-                Some(track) => Row::new(
+            if let Some(track) = &entry.track {
+                let row = Row::new(
                     format!("{:>2} {}", idx + 1, track.title),
                     format!(
                         "{} · {}",
@@ -61,9 +76,10 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
                     play(idx),
                 )
                 .track(track.id)
-                .entry(slot)
-                .favorite(FavoriteKind::Track, track.id, track.favorite),
-                None => Row::new(
+                .favorite(FavoriteKind::Track, track.id, track.favorite);
+                if smart { row } else { row.entry(slot) }
+            } else {
+                let row = Row::new(
                     format!(
                         "{:>2} {}",
                         idx + 1,
@@ -71,8 +87,8 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
                     ),
                     l.t("common.unavailable"),
                     Action::None,
-                )
-                .entry(slot),
+                );
+                if smart { row } else { row.entry(slot) }
             }
         }));
     out

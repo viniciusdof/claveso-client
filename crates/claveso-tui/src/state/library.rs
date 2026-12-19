@@ -231,8 +231,9 @@ impl AppState {
                 self.search_next = next_search_offset(self.search_offset, SEARCH_LIMIT, &page);
             }
             Event::PlaylistLoaded { detail, .. } => self.apply_playlist_detail(detail),
-            Event::PlaylistUpdated { detail, .. } => {
+            Event::PlaylistUpdated { request_id, detail } => {
                 self.apply_playlist_detail(detail);
+                self.finish_smart_update(request_id);
                 self.set_banner(Banner::Info(
                     self.locale().t("common.playlist_updated").into(),
                 ));
@@ -257,6 +258,9 @@ impl AppState {
             }
             Event::Error { request_id, error } => {
                 self.tracks_loading = false;
+                if self.fail_smart_request(request_id, &error) {
+                    return;
+                }
                 if request_id.is_some() && request_id == self.pending.sign_in {
                     self.pending.sign_in = None;
                 }
@@ -473,6 +477,7 @@ impl AppState {
             sign_in: self.pending.sign_in.take(),
             ..Pending::default()
         };
+        self.reset_smart();
         self.history_stack.clear();
         self.route = Route::Home;
         self.selected = 0;

@@ -179,7 +179,7 @@ impl TuiApp {
         let target = match overlay {
             Some(Overlay::Modal(Modal::SignIn)) => FocusTarget::SignIn,
             Some(Overlay::Modal(
-                Modal::NewPlaylist | Modal::RenamePlaylist(_) | Modal::Filters,
+                Modal::NewPlaylist | Modal::RenamePlaylist(_) | Modal::Filters | Modal::SmartPrompt,
             )) => FocusTarget::Prompt,
             Some(_) => FocusTarget::OverlayList,
             None => match state.focus {

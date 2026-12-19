@@ -143,7 +143,14 @@ pub(crate) fn playlists(state: &AppState) -> ScreenView {
             .playlist(pl.id)
         })
         .collect();
-    empty(out, &l.t("tui.empty.playlists").to_string())
+    let new_smart = Row::new(
+        format!("+ {}", l.t("common.smart_new")),
+        "",
+        Action::Smart(crate::state::SmartAction::New),
+    );
+    let mut out = empty(out, &l.t("tui.empty.playlists").to_string());
+    out.rows.push(new_smart);
+    out
 }
 
 pub(crate) fn history(state: &AppState) -> ScreenView {

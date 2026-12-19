@@ -1,6 +1,7 @@
 mod forms;
 mod library;
 mod nav;
+pub(crate) mod smart;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,6 +18,7 @@ use claveso_core::{
 
 pub(crate) use self::forms::SignInForm;
 pub(crate) use self::nav::{ArtistTab, HomeFilter, Route, SongTab};
+pub(crate) use self::smart::{SmartAction, SmartEditor, SmartPromptKind};
 use crate::theme::{Palette, ThemeVariant};
 
 const BANNER_TTL: Duration = Duration::from_secs(5);
@@ -39,6 +41,8 @@ pub(crate) enum Modal {
     ConfirmDeletePlaylist(Id),
     Filters,
     Genres,
+    SmartRules,
+    SmartPrompt,
     Help,
 }
 
@@ -108,6 +112,7 @@ pub(crate) struct Pending {
     pub(crate) detail: Option<RequestId>,
     pub(crate) search: Option<RequestId>,
     pub(crate) sign_in: Option<RequestId>,
+    pub(crate) smart: Option<RequestId>,
 }
 
 pub(crate) struct AppState {
@@ -141,6 +146,9 @@ pub(crate) struct AppState {
     pub(crate) page_filter: String,
     pub(crate) pending_tracks: Vec<Id>,
     pub(crate) bootstrapped_profile: Option<ProfileId>,
+    pub(crate) smart: SmartEditor,
+    pub(crate) smart_prompt: Option<SmartPromptKind>,
+    pub(crate) smart_error: Option<String>,
 }
 
 /// Search results the client asks for per page.
@@ -286,6 +294,9 @@ impl AppState {
             page_filter: String::new(),
             pending_tracks: Vec::new(),
             bootstrapped_profile: None,
+            smart: SmartEditor::default(),
+            smart_prompt: None,
+            smart_error: None,
         }
     }
 
@@ -348,6 +359,9 @@ impl AppState {
 
     pub(crate) fn open_modal(&mut self, modal: Modal) {
         self.popover = None;
+        self.pending.smart = None;
+        self.smart_prompt = None;
+        self.smart_error = None;
         self.modal = Some(modal);
     }
 
@@ -360,8 +374,12 @@ impl AppState {
     }
 
     pub(crate) fn close_overlay(&mut self) -> bool {
-        if self.modal.take().is_some() {
+        if let Some(modal) = self.modal.take() {
             self.pending_tracks.clear();
+            if matches!(modal, Modal::SmartRules | Modal::SmartPrompt) {
+                self.pending.smart = None;
+            }
+            self.smart_prompt = None;
             return true;
         }
         self.popover.take().is_some()

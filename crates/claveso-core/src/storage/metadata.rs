@@ -1,6 +1,9 @@
+use std::collections::HashMap;
+
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use tracing::warn;
 
 use super::{LocalStore, storage_err};
 use crate::CoreError;
@@ -83,6 +86,72 @@ impl LocalStore {
         let Some(payload) = payload else {
             return Ok(None);
         };
-        Ok(serde_json::from_str(&payload).ok())
+        match serde_json::from_str(&payload) {
+            Ok(value) => Ok(Some(value)),
+            Err(err) => {
+                warn!(%err, %profile_id, %kind, %item_id, "removing corrupt metadata cache entry");
+                conn.execute(
+                    "DELETE FROM metadata_cache
+                     WHERE profile_id = ?1 AND kind = ?2 AND item_id = ?3",
+                    params![profile_id.as_str(), kind, item_id],
+                )
+                .map_err(storage_err)?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Loads several cached JSON metadata entries, deleting any corrupt rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Storage`] on database query or cleanup failure.
+    pub fn get_metadata_many<T: DeserializeOwned>(
+        &self,
+        profile_id: &ProfileId,
+        kind: &str,
+        item_ids: &[String],
+    ) -> Result<HashMap<String, T>, CoreError> {
+        if item_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let ids = serde_json::to_string(item_ids).map_err(storage_err)?;
+        let conn = self.metadata_lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT item_id, payload FROM metadata_cache
+                 WHERE profile_id = ?1 AND kind = ?2
+                   AND item_id IN (SELECT value FROM json_each(?3))",
+            )
+            .map_err(storage_err)?;
+        let rows = stmt
+            .query_map(params![profile_id.as_str(), kind, ids], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(storage_err)?;
+        let mut out = HashMap::new();
+        let mut corrupt = Vec::new();
+        for row in rows {
+            let (id, payload) = row.map_err(storage_err)?;
+            match serde_json::from_str(&payload) {
+                Ok(value) => {
+                    out.insert(id, value);
+                }
+                Err(err) => {
+                    warn!(%err, %profile_id, %kind, %id, "removing corrupt metadata cache entry");
+                    corrupt.push(id);
+                }
+            }
+        }
+        drop(stmt);
+        for id in corrupt {
+            conn.execute(
+                "DELETE FROM metadata_cache
+                 WHERE profile_id = ?1 AND kind = ?2 AND item_id = ?3",
+                params![profile_id.as_str(), kind, id],
+            )
+            .map_err(storage_err)?;
+        }
+        Ok(out)
     }
 }

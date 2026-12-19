@@ -1,0 +1,36 @@
+ ┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+ │ claveso  / Search artists, albums, tracks...   [‹ Back]                                     [vinicius ▾]  [? Help] │
+ └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ ┌─ claveso ──────────────┐ ┌─ Settings ──────────────────────────────────────────────────────────────────────────────┐
+ │  + New playlist        │ │ Signed in                                                                               │
+ │  ▾ Playlists  1        │ │                                                                                         │
+ │     Favorites          │ │ Audio playback, appearance, and Connect sync preferences.                               │
+ │  Albums  2             │ │                                                                                         │
+ │  Artists  1            │ │  ▶ ● Quality: Original                                                                  │
+ │  Tracks  3             │ │                                                                                       █ │
+ │  Favorites  3          │ │    ○ Quality: OPUS 128 kbps                                                             │
+ │  History               │ │                                                                                         │
+ │                        │ │    ○ ReplayGain: Off                                                                    │
+ │                        │ │                                                                                         │
+ │                        │ │    ● ReplayGain: Track                                                                  │
+ │                        │ │                                                                                         │
+ │                        │ │    ○ ReplayGain: Album                                                                  │
+ │                        │ │                                                                                         │
+ │                        │ │    Preamp -1 dB                                                                         │
+ │                        │ │    Current: +0.0 dB                                                                     │
+ │                        │ │    Preamp +1 dB                                                                         │
+ │                        │ │    Current: +0.0 dB                                                                     │
+ │                        │ │    ○ Theme: terminal-dark                                                               │
+ │                        │ │                                                                                         │
+ │                        │ │    ● Theme: terminal-light                                                              │
+ │                        │ │                                                                                         │
+ │                        │ │    ● Language: System (English)                                                         │
+ │                        │ │                                                                                         │
+ │                        │ │                                                                                         │
+ │ ● Original             │ │                                                                                         │
+ │ ReplayGain Track       │ │ [Tab] Panes  [/] Search  [Space] Play  [L] Lyrics  [Q] Queue  [D] Devices  [P] Profile  │
+ └────────────────────────┘ └─────────────────────────────────────────────────────────────────────────────────────────┘
+ ┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+ │ [▶ Play] [⏮] [⏭] [⤮ Shuffle] [↻ Repeat] 00:00  ████                                            00:00  [V Vol 100%] │
+ │ Nothing playing                                                       [+] [i] [L Lyrics] [Q Queue 0] [D Devices 2] │
+ └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

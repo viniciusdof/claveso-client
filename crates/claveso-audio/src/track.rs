@@ -45,6 +45,7 @@ pub(crate) struct ActiveTrack {
     pub(crate) cancel: StreamCancelHandle,
     pub(crate) gain: f32,
     applied_gain: f32,
+    decoder_done: bool,
 }
 
 pub(crate) enum Decoded {
@@ -58,8 +59,8 @@ impl ActiveTrack {
         Self {
             track_id: source.track_id,
             decoder,
-            converter: AudioConverter::new(
-                spec.channels,
+            converter: AudioConverter::with_layout(
+                spec.layout,
                 spec.sample_rate,
                 output.channels,
                 output.sample_rate,
@@ -67,6 +68,7 @@ impl ActiveTrack {
             cancel: source.cancel,
             gain: source.gain,
             applied_gain: source.gain,
+            decoder_done: false,
         }
     }
 
@@ -75,15 +77,25 @@ impl ActiveTrack {
         output: OutputConfig,
         pcm: &mut Vec<f32>,
     ) -> Result<Decoded, CoreError> {
-        let Some(chunk) = self.decoder.next_packet()? else {
+        if self.decoder_done {
             return Ok(Decoded::Eof);
+        }
+        let Some(chunk) = self.decoder.next_packet()? else {
+            self.decoder_done = true;
+            pcm.clear();
+            self.converter.finish(pcm);
+            if pcm.is_empty() {
+                return Ok(Decoded::Eof);
+            }
+            self.apply_gain(pcm);
+            return Ok(Decoded::Pcm);
         };
         if !self
             .converter
-            .matches_input(chunk.spec.channels, chunk.spec.sample_rate)
+            .matches_input(chunk.spec.layout, chunk.spec.sample_rate)
         {
-            self.converter = AudioConverter::new(
-                chunk.spec.channels,
+            self.converter = AudioConverter::with_layout(
+                chunk.spec.layout,
                 chunk.spec.sample_rate,
                 output.channels,
                 output.sample_rate,
@@ -91,11 +103,15 @@ impl ActiveTrack {
         }
         pcm.clear();
         self.converter.process(chunk.samples, pcm);
-        for sample in pcm.iter_mut() {
+        self.apply_gain(pcm);
+        Ok(Decoded::Pcm)
+    }
+
+    fn apply_gain(&mut self, pcm: &mut [f32]) {
+        for sample in pcm {
             self.applied_gain = step_gain(self.applied_gain, self.gain);
             *sample *= self.applied_gain;
         }
-        Ok(Decoded::Pcm)
     }
 }
 

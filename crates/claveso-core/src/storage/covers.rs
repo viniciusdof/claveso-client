@@ -117,7 +117,7 @@ impl LocalStore {
         let dir = self.profile_cover_dir(profile_id);
         fs::create_dir_all(&dir).map_err(storage_err)?;
         let size_key = size.unwrap_or(0);
-        let ext = cover_extension(content_type);
+        let ext = cover_extension(content_type)?;
         let file_name = format!("{}_{size_key}.{ext}", album_id.get());
         let final_path = dir.join(&file_name);
         crate::file::write_atomic(&final_path, bytes)?;
@@ -257,12 +257,17 @@ impl LocalStore {
     }
 }
 
-fn cover_extension(content_type: &str) -> &'static str {
-    if content_type.contains("png") {
-        "png"
-    } else if content_type.contains("webp") {
-        "webp"
+fn cover_extension(content_type: &str) -> Result<&'static str, CoreError> {
+    let mime = content_type.split(';').next().unwrap_or_default().trim();
+    if mime.eq_ignore_ascii_case("image/jpeg") {
+        Ok("jpg")
+    } else if mime.eq_ignore_ascii_case("image/png") {
+        Ok("png")
+    } else if mime.eq_ignore_ascii_case("image/webp") {
+        Ok("webp")
     } else {
-        "jpg"
+        Err(CoreError::Storage(format!(
+            "unsupported cover content type \"{content_type}\""
+        )))
     }
 }

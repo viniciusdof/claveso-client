@@ -1,5 +1,6 @@
 use claveso_sdk::protocol::{HistoryKind, Id, NewHistoryEntry};
 use rusqlite::params;
+use tracing::warn;
 
 use super::{LocalStore, storage_err};
 use crate::CoreError;
@@ -83,19 +84,34 @@ impl LocalStore {
             .map_err(storage_err)?;
 
         let mut out = Vec::new();
+        let mut corrupt = Vec::new();
         for row in rows {
             let (client_id, track_id, kind, started_at, listened_ms, attempts) =
                 row.map_err(storage_err)?;
-            out.push(PendingHistoryRow {
-                entry: NewHistoryEntry {
-                    client_id,
-                    track_id: Id::from(track_id),
-                    kind: parse_history_kind(&kind),
-                    started_at,
-                    listened_ms: u64::try_from(listened_ms).unwrap_or(0),
-                },
-                attempts: u32::try_from(attempts).unwrap_or(u32::MAX),
-            });
+            match parse_history_kind(&kind) {
+                Ok(kind) => out.push(PendingHistoryRow {
+                    entry: NewHistoryEntry {
+                        client_id,
+                        track_id: Id::from(track_id),
+                        kind,
+                        started_at,
+                        listened_ms: u64::try_from(listened_ms).unwrap_or(0),
+                    },
+                    attempts: u32::try_from(attempts).unwrap_or(u32::MAX),
+                }),
+                Err(err) => {
+                    warn!(%err, %client_id, %kind, "removing history entry with unknown kind");
+                    corrupt.push(client_id);
+                }
+            }
+        }
+        drop(stmt);
+        for client_id in corrupt {
+            conn.execute(
+                "DELETE FROM pending_history WHERE client_id = ?1",
+                params![client_id],
+            )
+            .map_err(storage_err)?;
         }
         Ok(out)
     }
@@ -188,9 +204,12 @@ const fn history_kind_str(kind: HistoryKind) -> &'static str {
     }
 }
 
-fn parse_history_kind(raw: &str) -> HistoryKind {
+fn parse_history_kind(raw: &str) -> Result<HistoryKind, CoreError> {
     match raw {
-        "skip" => HistoryKind::Skip,
-        _ => HistoryKind::Play,
+        "play" => Ok(HistoryKind::Play),
+        "skip" => Ok(HistoryKind::Skip),
+        _ => Err(CoreError::Storage(format!(
+            "unknown history kind \"{raw}\""
+        ))),
     }
 }

@@ -56,6 +56,7 @@ impl CoreActor {
         if let Some(task) = self.queue_fetch_task.take() {
             task.abort();
         }
+        self.last_queue_fetch = None;
         self.active_connect = None;
         self.stop_local_playback(HistoryKind::Skip);
         self.shared.update_snapshot(|snapshot| {

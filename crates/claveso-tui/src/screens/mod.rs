@@ -31,6 +31,7 @@ pub(crate) enum Action {
     ConfirmDelete,
     SelectGenre(Option<String>),
     CloseOverlay,
+    Smart(crate::state::SmartAction),
 }
 
 impl Action {

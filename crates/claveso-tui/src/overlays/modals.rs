@@ -59,6 +59,23 @@ pub(super) fn filters(state: &AppState) -> OverlayView {
     }
 }
 
+pub(super) fn smart_prompt(state: &AppState) -> OverlayView {
+    let l = state.snapshot.ui.locale();
+    let (label_key, value) = state.smart_prompt_field();
+    OverlayView {
+        title: format!(" {} ", l.t("common.smart")),
+        hint: format!(
+            "[Enter] {}  [Esc] {}",
+            l.t("common.save"),
+            l.t("common.cancel")
+        ),
+        body: OverlayBody::Prompt {
+            label: l.t(label_key).to_string(),
+            value,
+        },
+    }
+}
+
 pub(super) fn genres(state: &AppState) -> OverlayView {
     let l = state.snapshot.ui.locale();
     let mut rows = vec![Row::new(

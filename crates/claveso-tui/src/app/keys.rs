@@ -56,7 +56,9 @@ impl TuiApp {
         if key.matches("escape") {
             cx.stop_propagation();
             self.with_state(|s| {
-                if !s.close_overlay() {
+                if s.modal == Some(Modal::SmartPrompt) {
+                    s.cancel_smart_prompt();
+                } else if !s.close_overlay() {
                     s.focus = Focus::Main;
                 }
             });

@@ -3,6 +3,7 @@ use std::sync::OnceLock;
 #[cfg(test)]
 use claveso_core::AudioSource;
 use claveso_core::CoreError;
+use symphonia::core::audio::Channels;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::common::Tier;
@@ -14,6 +15,8 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{Time, TimeBase};
 use symphonia_opus::OpusDecoder;
 
+use crate::resample::ChannelLayout;
+
 #[cfg(test)]
 use crate::stream::{ProgressiveMediaSource, StreamConfig};
 
@@ -21,6 +24,26 @@ use crate::stream::{ProgressiveMediaSource, StreamConfig};
 pub(crate) struct DecodedSpec {
     pub(crate) sample_rate: u32,
     pub(crate) channels: usize,
+    pub(crate) layout: ChannelLayout,
+}
+
+impl DecodedSpec {
+    fn new(sample_rate: Option<u32>, channels: Option<&Channels>) -> Result<Self, CoreError> {
+        let sample_rate = sample_rate
+            .filter(|rate| *rate > 0)
+            .ok_or_else(|| CoreError::Audio("track missing sample rate".to_owned()))?;
+        let channels =
+            channels.ok_or_else(|| CoreError::Audio("track missing channel layout".to_owned()))?;
+        let layout = ChannelLayout::from_channels(channels);
+        if layout.count() == 0 {
+            return Err(CoreError::Audio("track has no audio channels".to_owned()));
+        }
+        Ok(Self {
+            sample_rate,
+            channels: layout.count(),
+            layout,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,12 +109,7 @@ impl TrackDecoder {
             .ok_or_else(|| CoreError::Audio("track missing audio codec parameters".to_owned()))?
             .clone();
 
-        let sample_rate = codec_params.sample_rate.unwrap_or(48_000);
-        let channels = codec_params
-            .channels
-            .as_ref()
-            .map_or(2, symphonia::core::audio::Channels::count)
-            .max(1);
+        let spec = DecodedSpec::new(codec_params.sample_rate, codec_params.channels.as_ref())?;
 
         let decoder = codec_registry()
             .make_audio_decoder(&codec_params, &AudioDecoderOptions::default())
@@ -102,10 +120,7 @@ impl TrackDecoder {
             decoder,
             track_id,
             time_base,
-            spec: DecodedSpec {
-                sample_rate,
-                channels,
-            },
+            spec,
             seekable,
             pcm_scratch: Vec::with_capacity(8_192),
             pcm_offset: 0,
@@ -218,10 +233,7 @@ impl TrackDecoder {
                         continue;
                     }
                     let spec = decoded.spec();
-                    self.spec = DecodedSpec {
-                        sample_rate: spec.rate(),
-                        channels: spec.channels().count().max(1),
-                    };
+                    self.spec = DecodedSpec::new(Some(spec.rate()), Some(spec.channels()))?;
                     self.pcm_scratch.clear();
                     self.pcm_offset = 0;
                     decoded.copy_to_vec_interleaved(&mut self.pcm_scratch);
@@ -307,4 +319,34 @@ pub(crate) fn hint_from_content_type(content_type: Option<&str>) -> Hint {
         hint.with_extension(ext);
     }
     hint
+}
+
+#[cfg(test)]
+mod tests {
+    use symphonia::core::audio::Position;
+
+    use super::*;
+
+    #[test]
+    fn missing_or_invalid_audio_spec_is_rejected() {
+        let stereo = Channels::Positioned(Position::FRONT_LEFT | Position::FRONT_RIGHT);
+        assert!(DecodedSpec::new(Some(48_000), Some(&stereo)).is_ok());
+        assert!(matches!(
+            DecodedSpec::new(None, Some(&stereo)),
+            Err(CoreError::Audio(_))
+        ));
+        assert!(matches!(
+            DecodedSpec::new(Some(0), Some(&stereo)),
+            Err(CoreError::Audio(_))
+        ));
+        assert!(matches!(
+            DecodedSpec::new(Some(48_000), None),
+            Err(CoreError::Audio(_))
+        ));
+        let no_channels = Channels::None;
+        assert!(matches!(
+            DecodedSpec::new(Some(48_000), Some(&no_channels)),
+            Err(CoreError::Audio(_))
+        ));
+    }
 }

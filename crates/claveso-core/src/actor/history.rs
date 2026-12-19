@@ -73,7 +73,11 @@ impl CoreActor {
                 .due_history_batch(&profile_id, now, MAX_HISTORY_BATCH.min(100), force)
             {
                 Ok(rows) if !rows.is_empty() => rows,
-                _ => return,
+                Ok(_) => return,
+                Err(err) => {
+                    warn!(%err, "failed to load pending listening history");
+                    return;
+                }
             };
 
         self.history_flushing = true;
