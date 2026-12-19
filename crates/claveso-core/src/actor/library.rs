@@ -67,6 +67,13 @@ impl CoreActor {
                     .and_then(|detail| playable_queue(&detail, start_index));
                 Reply::Play { request_id, result }
             }),
+            command @ (Command::InviteToSession { .. }
+            | Command::AcceptInvitation { .. }
+            | Command::DismissInvitation { .. }
+            | Command::SetMemberRole { .. }
+            | Command::RemoveMember { .. }
+            | Command::EndJam
+            | Command::LeaveJam) => self.handle_jam_command(request_id, gateway, command),
             Command::LoadPlaylists { .. }
             | Command::LoadPlaylist { .. }
             | Command::CreatePlaylist { .. }

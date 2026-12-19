@@ -1,4 +1,4 @@
-use claveso_core::protocol::{Id, SearchQuery};
+use claveso_core::protocol::{Id, MemberRole, SearchQuery};
 use claveso_core::{Command, LibraryFilter, SecretString};
 use rune::TextEdit;
 
@@ -90,6 +90,33 @@ impl AppState {
             self.dispatch(Command::CreatePlaylist { name, tracks });
         }
         self.playlist_name = TextEdit::default();
+        self.modal = None;
+    }
+
+    pub(crate) fn start_invite(&mut self) {
+        self.invite_username = TextEdit::default();
+        self.invite_role = MemberRole::Contributor;
+        self.open_modal(Modal::Invite);
+    }
+
+    pub(crate) fn cycle_invite_role(&mut self) {
+        self.invite_role = match self.invite_role {
+            MemberRole::Controller => MemberRole::Contributor,
+            MemberRole::Owner | MemberRole::Contributor => MemberRole::Controller,
+        };
+    }
+
+    pub(crate) fn submit_invite(&mut self) {
+        let username = self.invite_username.text.trim().to_owned();
+        if username.is_empty() {
+            self.banner = Some(Banner::Error(
+                self.locale().t("common.jam_username_required").into(),
+            ));
+            return;
+        }
+        let role = self.invite_role;
+        self.dispatch(Command::InviteToSession { username, role });
+        self.invite_username = TextEdit::default();
         self.modal = None;
     }
 

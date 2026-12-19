@@ -1,3 +1,4 @@
+use claveso_core::format as fmt;
 use claveso_core::protocol::Id;
 use rune::{El, col, el, icon, row, text};
 
@@ -6,7 +7,7 @@ use crate::input::{KEYMAP, key_label};
 use crate::state::AppState;
 use crate::theme::{MONO_MD, TYPE_BODY, size, space};
 use crate::widgets::{
-    MediaRow, danger_button, media_row, modal_frame, popover_list, primary_button,
+    MediaRow, chip, danger_button, media_row, modal_frame, popover_list, primary_button,
     secondary_button, text_field,
 };
 
@@ -56,6 +57,53 @@ pub(super) fn playlist_name(state: &AppState, rename: bool) -> El {
                 None,
                 p,
                 AppState::submit_playlist_name,
+            ),
+            state,
+        ))
+}
+
+pub(super) fn jam_invite(state: &AppState) -> El {
+    let p = state.palette();
+    let l = state.locale();
+    let role = fmt::member_role(l, state.invite_role);
+    modal_frame("jam-invite-modal", l.t("common.jam_invite"), p)
+        .child(
+            text_field(
+                &state.invite_username,
+                "jam-invite-username",
+                l.t("common.jam_username"),
+                l.t("common.username_placeholder"),
+                p,
+            )
+            .on_edit(|s: &mut AppState| &mut s.invite_username)
+            .on_submit(|s: &mut AppState, _| s.submit_invite()),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(
+                    text(l.t("common.jam_role").to_string())
+                        .font(TYPE_BODY)
+                        .color(p.soft),
+                )
+                .child(chip(
+                    "jam-invite-role",
+                    role.clone(),
+                    true,
+                    p,
+                    AppState::cycle_invite_role,
+                )),
+        )
+        .child(modal_actions(
+            "jam-invite-cancel",
+            primary_button(
+                "jam-invite-submit",
+                l.t("common.jam_invite"),
+                None,
+                p,
+                AppState::submit_invite,
             ),
             state,
         ))

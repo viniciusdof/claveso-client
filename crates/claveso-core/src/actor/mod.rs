@@ -1,5 +1,6 @@
 mod auth;
 mod history;
+mod jam;
 mod library;
 mod local;
 mod playback;

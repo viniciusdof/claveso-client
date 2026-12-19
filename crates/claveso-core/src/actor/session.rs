@@ -97,6 +97,7 @@ impl CoreActor {
                 device_id: Some(state.device_id),
                 session: state.session.clone(),
                 devices: Arc::new(state.devices.clone()),
+                invitations: state.invitations.clone(),
                 clock_offset_ms: state.clock_offset_ms,
             };
             if let AuthState::SignedIn { device_id, .. } = &mut snapshot.auth {

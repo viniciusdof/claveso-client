@@ -5,9 +5,10 @@ use bytes::Bytes;
 use claveso_sdk::ConnectState;
 use claveso_sdk::protocol::{
     Album, AlbumDetail, Artist, ArtistDetail, ArtistListQuery, CurrentUser, Favorite, FavoriteKind,
-    HistoryEntry, HistoryReceipt, Id, ListQuery, Lyrics, NewHistoryEntry, Page, PageQuery,
-    Playlist, PlaylistDetail, SearchQuery, SearchResults, ServerInfo, SessionCommand,
-    SignInResponse, SmartRules, Track, TrackListQuery, UserListenRule, Waveform,
+    HistoryEntry, HistoryReceipt, Id, Invitation, Invitations, ListQuery, Lyrics, MemberRole,
+    NewHistoryEntry, Page, PageQuery, Playlist, PlaylistDetail, SearchQuery, SearchResults,
+    ServerInfo, SessionCommand, SignInResponse, SmartRules, Track, TrackListQuery, UserListenRule,
+    Waveform,
 };
 use tokio::sync::watch;
 
@@ -64,6 +65,30 @@ pub trait ServerGateway: Send + Sync {
 
     /// Joins the live Connect WebSocket session.
     async fn connect(&self, player: bool) -> Result<Box<dyn GatewayConnect>, CoreError>;
+
+    /// Invites another user to the current session.
+    async fn invite(&self, username: &str, role: MemberRole) -> Result<Invitation, CoreError>;
+
+    /// Fetches pending invitations to and from the signed-in user.
+    async fn invitations(&self) -> Result<Invitations, CoreError>;
+
+    /// Accepts a pending Jam invitation.
+    async fn accept_invitation(&self, id: Id) -> Result<(), CoreError>;
+
+    /// Declines a received invitation or cancels one sent by this user.
+    async fn dismiss_invitation(&self, id: Id) -> Result<(), CoreError>;
+
+    /// Changes a guest's role in the user's session.
+    async fn set_member_role(&self, user_id: Id, role: MemberRole) -> Result<(), CoreError>;
+
+    /// Removes a guest from the user's session.
+    async fn remove_member(&self, user_id: Id) -> Result<(), CoreError>;
+
+    /// Ends the user's Jam and cancels its invitations.
+    async fn end_jam(&self) -> Result<(), CoreError>;
+
+    /// Leaves the Jam the user joined.
+    async fn leave_jam(&self) -> Result<(), CoreError>;
 
     /// Fetches a page of artists.
     async fn artists(&self, query: &ArtistListQuery) -> Result<Page<Artist>, CoreError>;

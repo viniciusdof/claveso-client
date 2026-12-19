@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use claveso_core::i18n::Locale;
 use claveso_core::protocol::{
-    Album, AlbumDetail, Artist, ArtistDetail, Favorite, HistoryEntry, Id, Lyrics, Playback,
-    Playlist, PlaylistDetail, SearchResults, Track,
+    Album, AlbumDetail, Artist, ArtistDetail, Favorite, HistoryEntry, Id, Lyrics, MemberRole,
+    Playback, Playlist, PlaylistDetail, SearchResults, Track,
 };
 use claveso_core::{
     AppSnapshot, Command, CoreHandle, EventSubscription, LibraryFilter, ProfileId, RequestId,
@@ -43,6 +43,7 @@ pub(crate) enum Modal {
     Genres,
     SmartRules,
     SmartPrompt,
+    Invite,
     Help,
 }
 
@@ -149,6 +150,7 @@ pub(crate) struct AppState {
     pub(crate) smart: SmartEditor,
     pub(crate) smart_prompt: Option<SmartPromptKind>,
     pub(crate) smart_error: Option<String>,
+    pub(crate) invite_role: MemberRole,
 }
 
 /// Search results the client asks for per page.
@@ -169,6 +171,7 @@ pub(crate) struct ViewKey {
     overlay: Option<Overlay>,
     banner: Option<Banner>,
     page_filter: String,
+    invite_role: MemberRole,
     search_query: String,
     version: u64,
     profile: Option<ProfileId>,
@@ -218,6 +221,7 @@ impl AppState {
             overlay: self.overlay(),
             banner: self.banner.as_ref().map(|(banner, _)| banner.clone()),
             page_filter: self.page_filter.clone(),
+            invite_role: self.invite_role,
             search_query: self.search_query.clone(),
             version: self.data_version,
             profile: self.snapshot.active_profile_id.clone(),
@@ -297,6 +301,7 @@ impl AppState {
             smart: SmartEditor::default(),
             smart_prompt: None,
             smart_error: None,
+            invite_role: MemberRole::Contributor,
         }
     }
 

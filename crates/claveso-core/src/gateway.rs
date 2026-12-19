@@ -6,9 +6,10 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use claveso_sdk::protocol::{
     Album, AlbumDetail, Artist, ArtistDetail, ArtistListQuery, CurrentUser, Favorite, FavoriteKind,
-    HistoryEntry, HistoryReceipt, Id, ListQuery, Lyrics, NewHistoryEntry, Page, PageQuery,
-    Playlist, PlaylistDetail, SearchQuery, SearchResults, ServerInfo, SessionCommand,
-    SignInResponse, SmartRules, Track, TrackListQuery, UserListenRule, Waveform,
+    HistoryEntry, HistoryReceipt, Id, Invitation, Invitations, ListQuery, Lyrics, MemberRole,
+    NewHistoryEntry, Page, PageQuery, Playlist, PlaylistDetail, SearchQuery, SearchResults,
+    ServerInfo, SessionCommand, SignInResponse, SmartRules, Track, TrackListQuery, UserListenRule,
+    Waveform,
 };
 use claveso_sdk::{Client, Connect, ConnectState, SdkError, TrackStream};
 use tokio::sync::{mpsc, watch};
@@ -161,6 +162,61 @@ impl ServerGateway for SdkGateway {
     async fn connect(&self, player: bool) -> Result<Box<dyn GatewayConnect>, CoreError> {
         let connect = self.client.connect(player).await.map_err(map_sdk_error)?;
         Ok(Box::new(SdkConnect { inner: connect }))
+    }
+
+    #[instrument(skip(self), fields(username, ?role))]
+    async fn invite(&self, username: &str, role: MemberRole) -> Result<Invitation, CoreError> {
+        self.client
+            .invite(username, role)
+            .await
+            .map_err(map_sdk_error)
+    }
+
+    #[instrument(skip(self))]
+    async fn invitations(&self) -> Result<Invitations, CoreError> {
+        self.client.invitations().await.map_err(map_sdk_error)
+    }
+
+    #[instrument(skip(self), fields(invitation_id = %id))]
+    async fn accept_invitation(&self, id: Id) -> Result<(), CoreError> {
+        self.client
+            .accept_invitation(id)
+            .await
+            .map_err(map_sdk_error)
+    }
+
+    #[instrument(skip(self), fields(invitation_id = %id))]
+    async fn dismiss_invitation(&self, id: Id) -> Result<(), CoreError> {
+        self.client
+            .dismiss_invitation(id)
+            .await
+            .map_err(map_sdk_error)
+    }
+
+    #[instrument(skip(self), fields(user_id = %user_id, ?role))]
+    async fn set_member_role(&self, user_id: Id, role: MemberRole) -> Result<(), CoreError> {
+        self.client
+            .set_member_role(user_id, role)
+            .await
+            .map_err(map_sdk_error)
+    }
+
+    #[instrument(skip(self), fields(user_id = %user_id))]
+    async fn remove_member(&self, user_id: Id) -> Result<(), CoreError> {
+        self.client
+            .remove_member(user_id)
+            .await
+            .map_err(map_sdk_error)
+    }
+
+    #[instrument(skip(self))]
+    async fn end_jam(&self) -> Result<(), CoreError> {
+        self.client.end_jam().await.map_err(map_sdk_error)
+    }
+
+    #[instrument(skip(self))]
+    async fn leave_jam(&self) -> Result<(), CoreError> {
+        self.client.leave_jam().await.map_err(map_sdk_error)
     }
 
     #[instrument(skip(self))]

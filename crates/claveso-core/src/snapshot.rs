@@ -4,7 +4,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use claveso_sdk::protocol::{
-    ConnectDevice, CurrentUser, Id, Lyrics, Playback, ServerInfo, SessionState, Track,
+    ConnectDevice, CurrentUser, Id, Invitations, Lyrics, MemberRole, Playback, ServerInfo,
+    SessionMember, SessionState, Track,
 };
 
 use crate::Command;
@@ -65,6 +66,8 @@ pub struct ConnectSnapshot {
     pub session: SessionState,
     /// Devices in the session and shared devices elsewhere.
     pub devices: Arc<Vec<ConnectDevice>>,
+    /// Pending Jam invitations to and from the signed-in user.
+    pub invitations: Invitations,
     /// Estimated server clock minus local clock in milliseconds.
     pub clock_offset_ms: i64,
 }
@@ -244,5 +247,32 @@ impl AppSnapshot {
     #[must_use]
     pub fn current_position_ms(&self) -> Option<u64> {
         self.playback_position_ms(now_unix_ms())
+    }
+
+    /// Session member entry for the signed-in user, when the session is known.
+    #[must_use]
+    pub fn current_member(&self) -> Option<&SessionMember> {
+        let AuthState::SignedIn { user, .. } = &self.auth else {
+            return None;
+        };
+        self.connect
+            .session
+            .members
+            .iter()
+            .find(|member| member.user_id == user.id)
+    }
+
+    /// Whether the signed-in user owns the current session.
+    #[must_use]
+    pub fn is_jam_host(&self) -> bool {
+        self.current_member()
+            .is_some_and(|member| member.role == MemberRole::Owner)
+    }
+
+    /// Whether the signed-in user joined another user's session.
+    #[must_use]
+    pub fn is_jam_guest(&self) -> bool {
+        self.current_member()
+            .is_some_and(|member| member.role != MemberRole::Owner)
     }
 }

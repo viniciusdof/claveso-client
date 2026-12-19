@@ -71,3 +71,8 @@ other = "%{count} favorites"
 [format.listens]
 one = "%{count} listen"
 other = "%{count} listens"
+
+[format.member_role]
+owner = "Owner"
+controller = "Controller"
+contributor = "Contributor"

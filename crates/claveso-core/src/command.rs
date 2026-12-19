@@ -3,8 +3,8 @@
 use std::fmt;
 
 use claveso_sdk::protocol::{
-    ArtistListQuery, FavoriteKind, Id, ListQuery, PageQuery, Repeat, SearchQuery, SmartRules,
-    TrackListQuery,
+    ArtistListQuery, FavoriteKind, Id, ListQuery, MemberRole, PageQuery, Repeat, SearchQuery,
+    SmartRules, TrackListQuery,
 };
 
 use crate::config::{AudioQuality, ProfileId, ReplayGainMode};
@@ -193,6 +193,39 @@ pub enum Command {
         /// Target Connect device identifier.
         device_id: Id,
     },
+    /// Invites another user to the current session, starting or extending a Jam.
+    InviteToSession {
+        /// Username to invite.
+        username: String,
+        /// Role the invited user receives on joining.
+        role: MemberRole,
+    },
+    /// Accepts a pending Jam invitation and moves this user's devices there.
+    AcceptInvitation {
+        /// Invitation identifier.
+        id: Id,
+    },
+    /// Declines a received invitation or cancels one this user sent.
+    DismissInvitation {
+        /// Invitation identifier.
+        id: Id,
+    },
+    /// Changes a guest's role in the current Jam.
+    SetMemberRole {
+        /// Guest user identifier.
+        user_id: Id,
+        /// New role.
+        role: MemberRole,
+    },
+    /// Removes a guest from the current Jam.
+    RemoveMember {
+        /// Guest user identifier.
+        user_id: Id,
+    },
+    /// Ends the Jam, sending every guest home and cancelling invitations.
+    EndJam,
+    /// Leaves the Jam this user joined and returns to their own session.
+    LeaveJam,
 
     /// Updates the preferred audio quality / transcode profile.
     SetAudioQuality {

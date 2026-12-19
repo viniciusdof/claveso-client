@@ -64,7 +64,13 @@ impl TuiApp {
             });
             return;
         }
-        let signing_in = self.state.borrow().modal == Some(Modal::SignIn);
+        let modal = self.state.borrow().modal;
+        if modal == Some(Modal::Invite) && key.matches("tab") {
+            cx.stop_propagation();
+            self.with_state(crate::state::AppState::cycle_invite_role);
+            return;
+        }
+        let signing_in = modal == Some(Modal::SignIn);
         if signing_in && (key.matches("tab") || key.matches("shift+tab")) {
             cx.stop_propagation();
             self.cycle_sign_in_field(key.matches("shift+tab"));

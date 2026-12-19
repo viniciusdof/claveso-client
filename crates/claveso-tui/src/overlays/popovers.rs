@@ -1,4 +1,5 @@
 use claveso_core::format as fmt;
+use claveso_core::protocol::MemberRole;
 use claveso_core::{AppSnapshot, AuthState, Command};
 
 use super::{OverlayBody, OverlayView};
@@ -127,6 +128,7 @@ pub(super) fn devices(state: &AppState) -> OverlayView {
                 )
             }),
     );
+    rows.extend(jam_rows(state));
     rows.push(Row::new(
         l.t("common.audio_settings"),
         "",
@@ -141,6 +143,134 @@ pub(super) fn devices(state: &AppState) -> OverlayView {
         ),
         rows,
     )
+}
+
+fn jam_rows(state: &AppState) -> Vec<Row> {
+    let snap = &state.snapshot;
+    let l = snap.ui.locale();
+    let signed_in = matches!(
+        &snap.auth,
+        AuthState::SignedIn { server_info, .. } if server_info.features.jam
+    );
+    let Some(member) = snap.current_member().filter(|_| signed_in) else {
+        return Vec::new();
+    };
+    let mut rows = vec![Row::new(l.t("common.jam"), "", Action::None)];
+    jam_invitation_rows(snap, l, &mut rows);
+    jam_member_rows(snap, l, member, &mut rows);
+    rows
+}
+
+fn jam_invitation_rows(snap: &AppSnapshot, l: claveso_core::i18n::Locale, rows: &mut Vec<Row>) {
+    for invitation in &snap.connect.invitations.received {
+        let role = fmt::member_role(l, invitation.role);
+        let id = invitation.id;
+        rows.push(Row::new(
+            format!(
+                "  {} {}",
+                l.t("common.jam_invited_by")
+                    .arg("user", &invitation.from)
+                    .arg("role", role),
+                l.t("common.jam_accept")
+            ),
+            l.t("common.jam_decline"),
+            Action::command(Command::AcceptInvitation { id }),
+        ));
+        let from = invitation.from.clone();
+        rows.push(Row::new(
+            format!("  ✕ {} {}", l.t("common.jam_decline"), from),
+            "",
+            Action::command(Command::DismissInvitation { id }),
+        ));
+    }
+    for invitation in &snap.connect.invitations.sent {
+        let role = fmt::member_role(l, invitation.role);
+        let id = invitation.id;
+        rows.push(Row::new(
+            format!(
+                "  {}",
+                l.t("common.jam_waiting")
+                    .arg("user", &invitation.to)
+                    .arg("role", role)
+            ),
+            l.t("common.jam_cancel_invitation"),
+            Action::command(Command::DismissInvitation { id }),
+        ));
+    }
+}
+
+fn jam_member_rows(
+    snap: &AppSnapshot,
+    l: claveso_core::i18n::Locale,
+    member: &claveso_core::protocol::SessionMember,
+    rows: &mut Vec<Row>,
+) {
+    if member.role == MemberRole::Owner {
+        rows.push(Row::new(
+            format!("  + {}", l.t("common.jam_invite")),
+            "",
+            Action::Modal(Modal::Invite),
+        ));
+    } else {
+        let host = snap
+            .connect
+            .session
+            .members
+            .first()
+            .map_or("", |member| member.username.as_str());
+        rows.push(Row::new(
+            format!("  {}", l.t("common.jam_guest_of").arg("host", host)),
+            fmt::member_role(l, member.role),
+            Action::None,
+        ));
+    }
+    if member.role == MemberRole::Owner {
+        for guest in snap
+            .connect
+            .session
+            .members
+            .iter()
+            .filter(|member| member.role != MemberRole::Owner)
+        {
+            let next = if guest.role == MemberRole::Controller {
+                MemberRole::Contributor
+            } else {
+                MemberRole::Controller
+            };
+            let user_id = guest.user_id;
+            rows.push(Row::new(
+                format!("  {} · {}", guest.username, fmt::member_role(l, guest.role)),
+                "",
+                Action::command(Command::SetMemberRole {
+                    user_id,
+                    role: next,
+                }),
+            ));
+            rows.push(Row::new(
+                format!(
+                    "  ✕ {}",
+                    l.t("common.jam_remove_member").arg("user", &guest.username)
+                ),
+                "",
+                Action::command(Command::RemoveMember { user_id }),
+            ));
+        }
+    }
+    if member.role == MemberRole::Owner {
+        if snap.connect.session.members.len() > 1 || !snap.connect.invitations.sent.is_empty() {
+            rows.push(Row::new(
+                format!("  {} {}", marker(false), l.t("common.jam_end")),
+                "",
+                Action::command(Command::EndJam),
+            ));
+        }
+    } else {
+        rows.push(Row::new(
+            format!("  {} {}", marker(false), l.t("common.jam_leave")),
+            "",
+            Action::command(Command::LeaveJam),
+        ));
+    }
 }
 
 fn local_output_rows(snap: &AppSnapshot, playing_here: bool) -> Vec<Row> {

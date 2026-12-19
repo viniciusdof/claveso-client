@@ -5,9 +5,10 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use claveso_sdk::protocol::{
     Album, AlbumDetail, Artist, ArtistDetail, ArtistListQuery, CurrentUser, Favorite, FavoriteKind,
-    HistoryEntry, HistoryReceipt, Id, Invitations, ListQuery, Lyrics, NewHistoryEntry, Page,
-    PageQuery, Playlist, PlaylistDetail, SearchQuery, SearchResults, ServerFeatures, ServerInfo,
-    SignInResponse, SmartRules, Track, TrackListQuery, TranscodeProfile, UserListenRule, Waveform,
+    HistoryEntry, HistoryReceipt, Id, Invitation, Invitations, ListQuery, Lyrics, MemberRole,
+    NewHistoryEntry, Page, PageQuery, Playback, Playlist, PlaylistDetail, SearchQuery,
+    SearchResults, ServerFeatures, ServerInfo, SessionMember, SignInResponse, SmartRules, Track,
+    TrackListQuery, TranscodeProfile, UserListenRule, Waveform,
 };
 use claveso_sdk::{ConnectState, ConnectStatus as SdkConnectStatus};
 use tokio::sync::watch;
@@ -106,19 +107,168 @@ impl ServerGateway for FakeGateway {
                 d
             })
             .collect();
+        let invitations = self.0.jam_invitations();
         let (tx, _rx) = watch::channel(ConnectState {
             status: SdkConnectStatus::Connected,
             device_id: fixtures.device_id,
             session: fixtures.session.clone(),
             devices,
-            invitations: Invitations::default(),
+            invitations,
             clock_offset_ms: 0,
         });
+        if let Ok(mut guard) = self.0.connect_tx.lock() {
+            *guard = Some(tx.clone());
+        }
         Ok(Box::new(FakeConnect {
             tx,
             clock: self.0.clock.lock().map_or_default(|clock| clock.clone()),
             commands: Arc::clone(&self.0.connect_commands),
         }))
+    }
+
+    async fn invite(&self, username: &str, role: MemberRole) -> Result<Invitation, CoreError> {
+        let id = Id::from(self.0.next_invitation_id.fetch_add(1, Ordering::SeqCst));
+        let session_id = self
+            .0
+            .connect_tx
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|tx| tx.borrow().session.id))
+            .unwrap_or_else(|| self.0.fixtures.session.id);
+        let invitation = Invitation {
+            id,
+            session_id,
+            from: self.0.fixtures.username.clone(),
+            to: username.to_owned(),
+            role,
+            expires_at_ms: i64::MAX,
+        };
+        self.0.update_jam_invitations(|invitations| {
+            invitations.sent.push(invitation.clone());
+        });
+        self.0.record_jam(format!("invite:{username}:{role:?}"));
+        Ok(invitation)
+    }
+
+    async fn invitations(&self) -> Result<Invitations, CoreError> {
+        if self.0.fail_invitations.load(Ordering::SeqCst) {
+            return Err(CoreError::Storage("invitations unavailable".to_owned()));
+        }
+        Ok(self.0.jam_invitations())
+    }
+
+    async fn accept_invitation(&self, id: Id) -> Result<(), CoreError> {
+        let mut accepted = None;
+        self.0.update_jam_invitations(|invitations| {
+            if let Some(index) = invitations
+                .received
+                .iter()
+                .position(|invitation| invitation.id == id)
+            {
+                accepted = Some(invitations.received.remove(index));
+            }
+        });
+        if let Some(invitation) = accepted
+            && let Ok(guard) = self.0.connect_tx.lock()
+            && let Some(tx) = guard.as_ref()
+        {
+            let username = self.0.fixtures.username.clone();
+            tx.send_modify(|state| {
+                state.session.id = invitation.session_id;
+                state.session.seq += 1;
+                state.session.queue.clear();
+                state.session.playback = Playback::Stopped;
+                state.session.active_device = None;
+                state.session.members = vec![
+                    SessionMember {
+                        user_id: Id::from(2),
+                        username: invitation.from,
+                        role: MemberRole::Owner,
+                    },
+                    SessionMember {
+                        user_id: Id::from(1),
+                        username,
+                        role: invitation.role,
+                    },
+                ];
+            });
+        }
+        self.0.record_jam(format!("accept:{id}"));
+        Ok(())
+    }
+
+    async fn dismiss_invitation(&self, id: Id) -> Result<(), CoreError> {
+        self.0.update_jam_invitations(|invitations| {
+            invitations
+                .received
+                .retain(|invitation| invitation.id != id);
+            invitations.sent.retain(|invitation| invitation.id != id);
+        });
+        self.0.record_jam(format!("dismiss:{id}"));
+        Ok(())
+    }
+
+    async fn set_member_role(&self, user_id: Id, role: MemberRole) -> Result<(), CoreError> {
+        if let Ok(guard) = self.0.connect_tx.lock()
+            && let Some(tx) = guard.as_ref()
+        {
+            tx.send_modify(|state| {
+                if let Some(member) = state
+                    .session
+                    .members
+                    .iter_mut()
+                    .find(|member| member.user_id == user_id)
+                {
+                    member.role = role;
+                }
+            });
+        }
+        self.0.record_jam(format!("role:{user_id}:{role:?}"));
+        Ok(())
+    }
+
+    async fn remove_member(&self, user_id: Id) -> Result<(), CoreError> {
+        if let Ok(guard) = self.0.connect_tx.lock()
+            && let Some(tx) = guard.as_ref()
+        {
+            tx.send_modify(|state| {
+                state
+                    .session
+                    .members
+                    .retain(|member| member.user_id != user_id);
+            });
+        }
+        self.0.record_jam(format!("remove:{user_id}"));
+        Ok(())
+    }
+
+    async fn end_jam(&self) -> Result<(), CoreError> {
+        self.0.update_jam_invitations(|invitations| {
+            invitations.sent.clear();
+        });
+        if let Ok(guard) = self.0.connect_tx.lock()
+            && let Some(tx) = guard.as_ref()
+        {
+            tx.send_modify(|state| {
+                state
+                    .session
+                    .members
+                    .retain(|member| member.role == MemberRole::Owner);
+            });
+        }
+        self.0.record_jam("end".to_owned());
+        Ok(())
+    }
+
+    async fn leave_jam(&self) -> Result<(), CoreError> {
+        if let Ok(guard) = self.0.connect_tx.lock()
+            && let Some(tx) = guard.as_ref()
+        {
+            let own = self.0.fixtures.session.clone();
+            tx.send_modify(|state| state.session = own.clone());
+        }
+        self.0.record_jam("leave".to_owned());
+        Ok(())
     }
 
     async fn artists(&self, query: &ArtistListQuery) -> Result<Page<Artist>, CoreError> {

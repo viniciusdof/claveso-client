@@ -57,6 +57,7 @@ pub(crate) fn view(state: &AppState) -> Option<OverlayView> {
         Overlay::Modal(Modal::ConfirmDeletePlaylist(id)) => modals::confirm_delete(state, id),
         Overlay::Modal(Modal::SmartRules) => smart::rules(state),
         Overlay::Modal(Modal::SmartPrompt) => modals::smart_prompt(state),
+        Overlay::Modal(Modal::Invite) => modals::jam_invite(state),
         Overlay::Modal(Modal::Help) => modals::help(state),
         Overlay::Popover(Popover::Lyrics) => popovers::lyrics(state),
         Overlay::Popover(Popover::Queue) => popovers::queue(state),

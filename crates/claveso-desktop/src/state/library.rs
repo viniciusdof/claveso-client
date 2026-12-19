@@ -53,7 +53,7 @@ impl AppState {
             .or_else(|| self.library.track_cache.get(&id))
     }
 
-    fn apply_event(&mut self, event: Event) {
+    pub(crate) fn apply_event(&mut self, event: Event) {
         if let Some(event) = self.apply_list_event(event) {
             self.apply_ui_event(event);
         }
@@ -219,6 +219,7 @@ impl AppState {
             Event::GenresLoaded { genres, .. } => {
                 self.library.genres = genres;
             }
+            Event::JamUpdated { .. } => self.handle_jam_updated(),
             Event::CoverReady {
                 request_id,
                 album_id,
@@ -256,6 +257,10 @@ impl AppState {
             | Event::FavoritesLoaded { .. }
             | Event::HistoryLoaded { .. } => {}
         }
+    }
+
+    fn handle_jam_updated(&mut self) {
+        self.banner = Some(Banner::Info(self.locale().t("common.jam_updated").into()));
     }
 
     fn finish_smart_update(&mut self, request_id: RequestId) {

@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use claveso_core::i18n::Locale;
 use claveso_core::protocol::{
-    Album, AlbumDetail, Artist, ArtistDetail, Favorite, HistoryEntry, Id, Lyrics, Playback,
-    Playlist, PlaylistDetail, SearchResults, Track,
+    Album, AlbumDetail, Artist, ArtistDetail, Favorite, HistoryEntry, Id, Lyrics, MemberRole,
+    Playback, Playlist, PlaylistDetail, SearchResults, Track,
 };
 use claveso_core::{
     AppSnapshot, Command, CoreHandle, EventSubscription, LibraryFilter, ProfileId, RequestId,
@@ -44,6 +44,7 @@ pub(crate) enum Modal {
     Filters,
     Genres,
     SmartRules,
+    Invite,
     Help,
 }
 
@@ -142,6 +143,8 @@ pub(crate) struct AppState {
     pub(crate) filter_input: TextEdit,
     pub(crate) pending_tracks: Vec<Id>,
     pub(crate) sign_in: SignInForm,
+    pub(crate) invite_username: TextEdit,
+    pub(crate) invite_role: MemberRole,
     pub(crate) smart: SmartEditor,
     pub(crate) smart_error: Option<String>,
     pub(crate) bootstrapped_profile: Option<ProfileId>,
@@ -176,6 +179,8 @@ impl Default for AppState {
             filter_input: TextEdit::default(),
             pending_tracks: Vec::new(),
             sign_in: SignInForm::default(),
+            invite_username: TextEdit::default(),
+            invite_role: MemberRole::Contributor,
             smart: SmartEditor::default(),
             smart_error: None,
             bootstrapped_profile: None,

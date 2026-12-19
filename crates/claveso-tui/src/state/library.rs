@@ -166,6 +166,10 @@ impl AppState {
         self.remember_tracks(&tracks);
     }
 
+    fn handle_jam_updated(&mut self) {
+        self.set_banner(Banner::Info(self.locale().t("common.jam_updated").into()));
+    }
+
     fn remove_playlist(&mut self, id: Id) {
         let before = self.library.playlists.len();
         self.library.playlists.retain(|p| p.id != id);
@@ -200,6 +204,7 @@ impl AppState {
             Event::GenresLoaded { genres, .. } => {
                 self.library.genres = genres;
             }
+            Event::JamUpdated { .. } => self.handle_jam_updated(),
             Event::FavoriteChanged {
                 kind, id, favorite, ..
             } => {

@@ -1,6 +1,6 @@
 use claveso_core::format as fmt;
 use claveso_core::i18n::Text;
-use claveso_core::protocol::Playback;
+use claveso_core::protocol::{MemberRole, Playback};
 use claveso_core::{AuthState, Command, OutputKind, ProfileId};
 use rune::{Align, Drag, El, Icon, Side, col, el, icon, row, text};
 
@@ -314,6 +314,7 @@ pub(super) fn devices(state: &AppState) -> El {
             p,
         ));
     }
+    list = append_jam(list, state, p);
 
     popover_frame(
         "devices",
@@ -425,10 +426,40 @@ fn device_row(
     commands: Vec<Command>,
     p: Palette,
 ) -> El {
+    action_row(key, glyph, title, subtitle, selected, p, move |s| {
+        for command in commands.clone() {
+            s.dispatch(command);
+        }
+        s.popover = None;
+    })
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "row builder mirrors device_row fields for interactive Jam actions"
+)]
+fn action_row(
+    key: String,
+    glyph: &'static Icon,
+    title: String,
+    subtitle: String,
+    selected: bool,
+    p: Palette,
+    on_press: impl Fn(&mut AppState) + 'static,
+) -> El {
+    let label = title.clone();
+    let mut text_col =
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .child(truncated_text(title, TYPE_BODY_BOLD, p.fg));
+    if !subtitle.is_empty() {
+        text_col = text_col.child(truncated_text(subtitle, MONO_SM, p.faint));
+    }
     row()
         .key(key)
         .role("button")
-        .label(title.clone())
+        .label(label)
         .w_full()
         .px(space::MD)
         .py(space::SM)
@@ -436,25 +467,208 @@ fn device_row(
         .radius(RADIUS)
         .center_y()
         .fill(if selected { p.well } else { p.panel })
-        .on_press(move |s: &mut AppState| {
-            for command in commands.clone() {
-                s.dispatch(command);
-            }
-            s.popover = None;
-        })
+        .on_press(on_press)
         .child(icon(glyph, size::ICON_LG).color(if selected { p.accent } else { p.soft }))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .child(truncated_text(title, TYPE_BODY_BOLD, p.fg))
-                .child(truncated_text(subtitle, MONO_SM, p.faint)),
-        )
+        .child(text_col)
         .child(if selected {
             icon(&icons::CHECK, size::ICON_SM).color(p.accent)
         } else {
             el().size(size::ICON_SM, size::ICON_SM)
         })
+}
+
+fn append_jam(mut list: El, state: &AppState, p: Palette) -> El {
+    let snap = &state.snapshot;
+    let l = state.locale();
+    let signed_in = matches!(
+        &snap.auth,
+        AuthState::SignedIn { server_info, .. } if server_info.features.jam
+    );
+    let Some(member) = snap.current_member().filter(|_| signed_in) else {
+        return list;
+    };
+    list = list.child(section_label(l.t("common.jam"), p));
+    list = jam_invitation_rows(list, state, p);
+    list = jam_member_rows(list, state, member, p);
+    list
+}
+
+fn jam_invitation_rows(mut list: El, state: &AppState, p: Palette) -> El {
+    let snap = &state.snapshot;
+    let l = state.locale();
+    for invitation in &snap.connect.invitations.received {
+        let role = fmt::member_role(l, invitation.role);
+        let title = l
+            .t("common.jam_invited_by")
+            .arg("user", &invitation.from)
+            .arg("role", role)
+            .to_string();
+        let id = invitation.id;
+        list = list.child(action_row(
+            format!("jam-accept-{id}"),
+            &icons::USER_PLUS,
+            title,
+            l.t("common.jam_accept").to_string(),
+            false,
+            p,
+            move |s| {
+                s.dispatch(Command::AcceptInvitation { id });
+                s.popover = None;
+            },
+        ));
+        let from = invitation.from.clone();
+        list = list.child(action_row(
+            format!("jam-decline-{id}"),
+            &icons::CLOSE,
+            l.t("common.jam_decline").to_string(),
+            from,
+            false,
+            p,
+            move |s| {
+                s.dispatch(Command::DismissInvitation { id });
+                s.popover = None;
+            },
+        ));
+    }
+    for invitation in &snap.connect.invitations.sent {
+        let role = fmt::member_role(l, invitation.role);
+        let title = l
+            .t("common.jam_waiting")
+            .arg("user", &invitation.to)
+            .arg("role", role)
+            .to_string();
+        let id = invitation.id;
+        list = list.child(action_row(
+            format!("jam-sent-{id}"),
+            &icons::ARTISTS,
+            title,
+            l.t("common.jam_cancel_invitation").to_string(),
+            false,
+            p,
+            move |s| {
+                s.dispatch(Command::DismissInvitation { id });
+                s.popover = None;
+            },
+        ));
+    }
+    list
+}
+
+fn jam_member_rows(
+    mut list: El,
+    state: &AppState,
+    member: &claveso_core::protocol::SessionMember,
+    p: Palette,
+) -> El {
+    let snap = &state.snapshot;
+    let l = state.locale();
+    if member.role == MemberRole::Owner {
+        list = list.child(action_row(
+            "jam-invite".to_owned(),
+            &icons::USER_PLUS,
+            l.t("common.jam_invite").to_string(),
+            String::new(),
+            false,
+            p,
+            AppState::start_invite,
+        ));
+    } else {
+        let host = snap
+            .connect
+            .session
+            .members
+            .first()
+            .map_or("", |member| member.username.as_str());
+        list = list.child(action_row(
+            "jam-guest".to_owned(),
+            &icons::ARTISTS,
+            l.t("common.jam_guest_of").arg("host", host).to_string(),
+            fmt::member_role(l, member.role),
+            false,
+            p,
+            |_| {},
+        ));
+    }
+    if member.role == MemberRole::Owner {
+        list = jam_guest_rows(list, state, p);
+        if snap.connect.session.members.len() > 1 || !snap.connect.invitations.sent.is_empty() {
+            list = list.child(action_row(
+                "jam-end".to_owned(),
+                &icons::SIGN_OUT,
+                l.t("common.jam_end").to_string(),
+                String::new(),
+                false,
+                p,
+                |s| {
+                    s.dispatch(Command::EndJam);
+                    s.popover = None;
+                },
+            ));
+        }
+    } else {
+        list = list.child(action_row(
+            "jam-leave".to_owned(),
+            &icons::SIGN_OUT,
+            l.t("common.jam_leave").to_string(),
+            String::new(),
+            false,
+            p,
+            |s| {
+                s.dispatch(Command::LeaveJam);
+                s.popover = None;
+            },
+        ));
+    }
+    list
+}
+
+fn jam_guest_rows(mut list: El, state: &AppState, p: Palette) -> El {
+    let l = state.locale();
+    for guest in state
+        .snapshot
+        .connect
+        .session
+        .members
+        .iter()
+        .filter(|member| member.role != MemberRole::Owner)
+    {
+        let next = if guest.role == MemberRole::Controller {
+            MemberRole::Contributor
+        } else {
+            MemberRole::Controller
+        };
+        let user_id = guest.user_id;
+        list = list.child(action_row(
+            format!("jam-role-{user_id}"),
+            &icons::ARTISTS,
+            guest.username.clone(),
+            fmt::member_role(l, guest.role),
+            false,
+            p,
+            move |s| {
+                s.dispatch(Command::SetMemberRole {
+                    user_id,
+                    role: next,
+                });
+                s.popover = None;
+            },
+        ));
+        list = list.child(action_row(
+            format!("jam-remove-{user_id}"),
+            &icons::TRASH,
+            l.t("common.jam_remove_member")
+                .arg("user", &guest.username)
+                .to_string(),
+            String::new(),
+            false,
+            p,
+            move |s| {
+                s.dispatch(Command::RemoveMember { user_id });
+                s.popover = None;
+            },
+        ));
+    }
+    list
 }
 
 pub(super) fn queue(state: &AppState) -> El {

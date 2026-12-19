@@ -1,3 +1,4 @@
+use claveso_core::format as fmt;
 use claveso_core::protocol::Id;
 
 use super::{OverlayBody, OverlayView};
@@ -72,6 +73,25 @@ pub(super) fn smart_prompt(state: &AppState) -> OverlayView {
         body: OverlayBody::Prompt {
             label: l.t(label_key).to_string(),
             value,
+        },
+    }
+}
+
+pub(super) fn jam_invite(state: &AppState) -> OverlayView {
+    let l = state.snapshot.ui.locale();
+    let role = fmt::member_role(l, state.invite_role);
+    OverlayView {
+        title: format!(" {} ", l.t("common.jam_invite")),
+        hint: format!(
+            "[Enter] {}  [Tab] {}: {}  [Esc] {}",
+            l.t("common.jam_invite"),
+            l.t("common.jam_role"),
+            role,
+            l.t("common.cancel")
+        ),
+        body: OverlayBody::Prompt {
+            label: l.t("common.jam_username").to_string(),
+            value: String::new(),
         },
     }
 }

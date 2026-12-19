@@ -3,10 +3,11 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use bytes::Bytes;
+use claveso_sdk::ConnectState;
 use claveso_sdk::protocol::{
     Album, AlbumDetail, Artist, ArtistDetail, ConnectDevice, Favorite, FavoriteKind, HistoryEntry,
-    Id, ListenRule, Lyrics, NewHistoryEntry, Page, PlaylistDetail, PlaylistEntry, SearchResults,
-    SessionCommand, SessionState, Track, UserListenRule, Waveform,
+    Id, Invitations, ListenRule, Lyrics, NewHistoryEntry, Page, PlaylistDetail, PlaylistEntry,
+    SearchResults, SessionCommand, SessionState, Track, UserListenRule, Waveform,
 };
 
 use super::gateway::FakeGatewayFactory;
@@ -52,6 +53,8 @@ pub struct Fixtures {
     pub favorites: Vec<Favorite>,
     /// Listen rule the fake server reports.
     pub listen_rule: UserListenRule,
+    /// Pending Jam invitations on Connect join.
+    pub invitations: Invitations,
 }
 
 impl Default for Fixtures {
@@ -86,6 +89,7 @@ impl Default for Fixtures {
                 },
                 custom: false,
             },
+            invitations: Invitations::default(),
         }
     }
 }
@@ -96,6 +100,11 @@ pub struct FakeServer {
     pub(super) fixtures: Fixtures,
     pub(super) playlists: Mutex<Vec<PlaylistDetail>>,
     pub(super) next_playlist_id: AtomicI64,
+    pub(super) connect_tx: Mutex<Option<tokio::sync::watch::Sender<ConnectState>>>,
+    pub(super) next_invitation_id: AtomicI64,
+    pub(super) jam_invitations: Mutex<Invitations>,
+    /// Jam mutations recorded by the fake gateway, in order.
+    pub jam_calls: Mutex<Vec<String>>,
     /// Every Connect session command received, in order.
     pub connect_commands: Arc<Mutex<Vec<SessionCommand>>>,
     /// Listens accepted by `record_history`.
@@ -118,6 +127,8 @@ pub struct FakeServer {
     pub signed_out: AtomicBool,
     /// Makes `record_history` fail as if offline.
     pub fail_history: AtomicBool,
+    /// Makes the pending invitations request fail.
+    pub fail_invitations: AtomicBool,
     /// Tracks that make `record_history` reject the whole batch as invalid.
     pub rejected_history_tracks: Mutex<Vec<Id>>,
     /// Makes `tracks` fail as if the batch endpoint is unavailable.
@@ -153,7 +164,11 @@ impl FakeServer {
             clock: Mutex::default(),
             playlists: Mutex::new(fixtures.playlists.clone()),
             next_playlist_id: AtomicI64::new(next_id),
+            connect_tx: Mutex::new(None),
+            next_invitation_id: AtomicI64::new(500),
+            jam_invitations: Mutex::new(fixtures.invitations.clone()),
             fixtures,
+            jam_calls: Mutex::new(Vec::new()),
             connect_commands: Arc::new(Mutex::new(Vec::new())),
             recorded_history: Mutex::new(Vec::new()),
             transcode_calls: Mutex::new(Vec::new()),
@@ -165,6 +180,7 @@ impl FakeServer {
             analysis: AtomicBool::new(true),
             signed_out: AtomicBool::new(false),
             fail_history: AtomicBool::new(false),
+            fail_invitations: AtomicBool::new(false),
             rejected_history_tracks: Mutex::new(Vec::new()),
             fail_track_batch: AtomicBool::new(false),
             hold_album: AtomicBool::new(false),
@@ -258,6 +274,33 @@ impl FakeServer {
                 track: self.find_track(track_id),
             })
             .collect()
+    }
+
+    pub(super) fn jam_invitations(&self) -> Invitations {
+        self.jam_invitations
+            .lock()
+            .map_or_else(|_| Invitations::default(), |guard| guard.clone())
+    }
+
+    pub(super) fn update_jam_invitations(&self, edit: impl FnOnce(&mut Invitations)) {
+        let updated = self.jam_invitations.lock().map_or_else(
+            |_| Invitations::default(),
+            |mut guard| {
+                edit(&mut guard);
+                guard.clone()
+            },
+        );
+        if let Ok(guard) = self.connect_tx.lock()
+            && let Some(tx) = guard.as_ref()
+        {
+            tx.send_modify(|state| state.invitations = updated);
+        }
+    }
+
+    pub(super) fn record_jam(&self, call: String) {
+        if let Ok(mut guard) = self.jam_calls.lock() {
+            guard.push(call);
+        }
     }
 }
 

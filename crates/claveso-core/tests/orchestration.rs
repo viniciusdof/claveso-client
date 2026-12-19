@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use claveso_core::i18n::Locale;
 use claveso_core::protocol::{
-    Favorite, FavoriteKind, Id, Playback, Repeat, ReplayGain, SessionCommand, SessionState,
-    Waveform,
+    Favorite, FavoriteKind, Id, Invitation, Invitations, MemberRole, Playback, Repeat, ReplayGain,
+    SessionCommand, SessionMember, SessionState, Waveform,
 };
 use claveso_core::testing::{
     FakeAudioBackend, FakeMediaControls, FakeServer, Fixtures, ManualClock, album, album_detail,
@@ -2007,6 +2007,174 @@ fn cache_limit_and_clear_update_the_snapshot_and_settings_file() -> Result<(), C
     assert!(wait_until(|| { h.core.snapshot().cache.used_bytes == 0 }));
     assert_eq!(h.core.snapshot().cache.max_bytes, 50 * 1024 * 1024);
 
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+fn jam_fixtures() -> claveso_core::testing::Fixtures {
+    let mut fixtures = fixtures();
+    fixtures.session.members = vec![
+        SessionMember {
+            user_id: Id::from(1),
+            username: "alice".to_owned(),
+            role: MemberRole::Owner,
+        },
+        SessionMember {
+            user_id: Id::from(2),
+            username: "bob".to_owned(),
+            role: MemberRole::Contributor,
+        },
+    ];
+    fixtures.invitations = Invitations {
+        received: vec![Invitation {
+            id: Id::from(42),
+            session_id: Id::from(9),
+            from: "bob".to_owned(),
+            to: "alice".to_owned(),
+            role: MemberRole::Controller,
+            expires_at_ms: i64::MAX,
+        }],
+        sent: Vec::new(),
+    };
+    fixtures
+}
+
+#[test]
+fn jam_commands_update_invitations_and_roles() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-jam-{}", Uuid::new_v4()));
+    let server = FakeServer::new(jam_fixtures());
+    let h = start_signed_in_core_on(&root, server, None)?;
+    let snapshot = h.core.snapshot();
+    assert_eq!(snapshot.connect.invitations.received.len(), 1);
+    assert!(snapshot.is_jam_host());
+    assert!(!snapshot.is_jam_guest());
+
+    let _ = h.core.dispatch(Command::InviteToSession {
+        username: "carol".to_owned(),
+        role: MemberRole::Contributor,
+    });
+    assert!(wait_until(|| {
+        h.core
+            .snapshot()
+            .connect
+            .invitations
+            .sent
+            .iter()
+            .any(|invitation| invitation.to == "carol")
+    }));
+    let sent_id = h.core.snapshot().connect.invitations.sent[0].id;
+    let _ = h.core.dispatch(Command::DismissInvitation { id: sent_id });
+    assert!(wait_until(|| {
+        h.core.snapshot().connect.invitations.sent.is_empty()
+    }));
+
+    let _ = h.core.dispatch(Command::SetMemberRole {
+        user_id: Id::from(2),
+        role: MemberRole::Controller,
+    });
+    assert!(wait_until(|| {
+        h.core
+            .snapshot()
+            .connect
+            .session
+            .members
+            .iter()
+            .any(|member| member.user_id == Id::from(2) && member.role == MemberRole::Controller)
+    }));
+
+    let _ = h.core.dispatch(Command::RemoveMember {
+        user_id: Id::from(2),
+    });
+    assert!(wait_until(|| {
+        h.core.snapshot().connect.session.members.len() == 1
+    }));
+
+    let _ = h.core.dispatch(Command::EndJam);
+    assert!(wait_until(|| {
+        h.server
+            .jam_calls
+            .lock()
+            .map_or_else(|_| Vec::new(), |guard| guard.clone())
+            .iter()
+            .any(|call| call == "end")
+    }));
+    assert!(
+        h.server
+            .jam_calls
+            .lock()
+            .map_or_else(|_| Vec::new(), |guard| guard.clone())
+            .iter()
+            .any(|call| call.starts_with("invite:carol:"))
+    );
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn jam_accept_and_leave_follow_connect_session_changes() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-jam-move-{}", Uuid::new_v4()));
+    let server = FakeServer::new(jam_fixtures());
+    let h = start_signed_in_core_on(&root, server, None)?;
+    let _ = h
+        .core
+        .dispatch(Command::AcceptInvitation { id: Id::from(42) });
+    assert!(wait_until(|| {
+        let snapshot = h.core.snapshot();
+        snapshot.connect.invitations.received.is_empty()
+            && snapshot.connect.session.id == Id::from(9)
+            && snapshot.is_jam_guest()
+            && snapshot
+                .connect
+                .session
+                .members
+                .iter()
+                .any(|member| member.role == MemberRole::Owner && member.username == "bob")
+    }));
+
+    let _ = h.core.dispatch(Command::LeaveJam);
+    assert!(wait_until(|| {
+        let snapshot = h.core.snapshot();
+        snapshot.connect.session.id == Id::from(1)
+            && snapshot.is_jam_host()
+            && snapshot.connect.invitations.received.is_empty()
+            && h.server
+                .jam_calls
+                .lock()
+                .map_or_else(|_| Vec::new(), |guard| guard.clone())
+                .iter()
+                .any(|call| call == "leave")
+    }));
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn jam_refresh_failure_is_reported_after_mutation() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-jam-err-{}", Uuid::new_v4()));
+    let server = FakeServer::new(fixtures());
+    let h = start_signed_in_core_on(&root, Arc::clone(&server), None)?;
+    server.fail_invitations.store(true, Ordering::SeqCst);
+    let events = h.core.subscribe();
+    let request = h.core.dispatch(Command::InviteToSession {
+        username: "carol".to_owned(),
+        role: MemberRole::Contributor,
+    });
+    assert!(
+        wait_event(
+            &events,
+            |event| matches!(event, Event::Error { request_id: Some(id), .. } if *id == request)
+        )
+        .is_some()
+    );
+    assert!(
+        server
+            .jam_calls
+            .lock()
+            .is_ok_and(|calls| calls.iter().any(|call| call == "invite:carol:Contributor"))
+    );
     h.core.shutdown();
     let _ = fs::remove_dir_all(&root);
     Ok(())

@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 mod favorites;
 mod filters;
 mod flow;
+mod jam;
 mod requests;
 mod settings;
 mod smart;

@@ -30,6 +30,7 @@ pub(crate) fn view(state: &AppState) -> Option<El> {
             Modal::Filters => ("filters-backdrop", modals::filters(state)),
             Modal::Genres => ("genres-backdrop", modals::genres(state)),
             Modal::SmartRules => ("smart-backdrop", smart::view(state)),
+            Modal::Invite => ("jam-invite-backdrop", modals::jam_invite(state)),
             Modal::Help => ("help-backdrop", modals::help(state)),
         };
         return Some(

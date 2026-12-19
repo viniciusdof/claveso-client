@@ -78,6 +78,8 @@ pub(super) fn wire(tui: &Rc<TuiApp>) {
                 s.apply_library_filters(value);
             } else if s.modal == Some(crate::state::Modal::SmartPrompt) {
                 s.submit_smart_prompt(value);
+            } else if s.modal == Some(crate::state::Modal::Invite) {
+                s.submit_invite(value);
             } else {
                 s.submit_playlist_name(value);
             }

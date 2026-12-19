@@ -1,4 +1,4 @@
-use claveso_core::protocol::{Id, SearchQuery};
+use claveso_core::protocol::{Id, MemberRole, SearchQuery};
 use claveso_core::{Command, SecretString};
 
 use super::{AppState, Banner, Focus, Modal, Route, SEARCH_LIMIT};
@@ -87,6 +87,28 @@ impl AppState {
             self.dispatch(Command::DeletePlaylist { id });
         }
         self.modal = None;
+    }
+
+    pub(crate) fn submit_invite(&mut self, raw: &str) {
+        let username = raw.trim().to_owned();
+        if username.is_empty() {
+            self.set_banner(Banner::Error(
+                self.locale().t("common.jam_username_required").into(),
+            ));
+            return;
+        }
+        let role = self.invite_role;
+        self.dispatch(Command::InviteToSession { username, role });
+        self.invite_role = MemberRole::Contributor;
+        self.modal = None;
+    }
+
+    pub(crate) fn cycle_invite_role(&mut self) {
+        self.invite_role = if self.invite_role == MemberRole::Controller {
+            MemberRole::Contributor
+        } else {
+            MemberRole::Controller
+        };
     }
 
     /// Returns whether the form was accepted, so the caller can clear the password field.

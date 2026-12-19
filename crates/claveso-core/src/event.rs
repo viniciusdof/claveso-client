@@ -118,6 +118,11 @@ pub enum Event {
         /// Page of history entries.
         page: Page<HistoryEntry>,
     },
+    /// A Jam command completed and the snapshot has the updated invitations.
+    JamUpdated {
+        /// Correlated request id.
+        request_id: RequestId,
+    },
     /// Favorite mark changed after [`crate::Command::SetFavorite`].
     FavoriteChanged {
         /// Correlated command request id.

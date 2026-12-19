@@ -1,7 +1,8 @@
 //! Display text helpers shared by every frontend so labels never drift between clients.
 
 use claveso_sdk::protocol::{
-    ArtistRef, Credit, HistoryEntry, HistoryKind, Role, SyncedLine, Track, TranscodeProfile,
+    ArtistRef, Credit, HistoryEntry, HistoryKind, MemberRole, Role, SyncedLine, Track,
+    TranscodeProfile,
 };
 
 use crate::config::{AudioQuality, ReplayGainMode};
@@ -116,6 +117,17 @@ pub fn role(locale: Locale, role: Role) -> String {
         Role::Remixer => locale.t("format.role.remixer"),
         Role::Director => locale.t("format.role.director"),
         Role::Performer => locale.t("format.role.performer"),
+    };
+    label.into()
+}
+
+/// Labels a Jam member role.
+#[must_use]
+pub fn member_role(locale: Locale, role: MemberRole) -> String {
+    let label = match role {
+        MemberRole::Owner => locale.t("format.member_role.owner"),
+        MemberRole::Controller => locale.t("format.member_role.controller"),
+        MemberRole::Contributor => locale.t("format.member_role.contributor"),
     };
     label.into()
 }
