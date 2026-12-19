@@ -19,7 +19,14 @@ use self::decoder::{DecodeEvent, DecodeLink, DecodePoll};
 const IDLE_POLL: Duration = Duration::from_millis(5);
 
 pub(crate) mod commands;
-mod decoder;
+pub(crate) mod decoder;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    Worked,
+    Idle,
+    Stopped,
+}
 
 struct Opening {
     seek: Option<u64>,
@@ -48,6 +55,7 @@ pub(crate) struct AudioWorker {
     seeking: bool,
     stall_reported: Arc<AtomicBool>,
     reporter: PositionReporter,
+    now: Instant,
 }
 
 impl AudioWorker {
@@ -55,12 +63,14 @@ impl AudioWorker {
         output_factory: Arc<dyn OutputFactory>,
         stream_config: StreamConfig,
         controls: Arc<Controls>,
+        decode: DecodeLink,
+        now: Instant,
     ) -> Self {
         Self {
             output_factory,
             stream_config,
             controls,
-            decode: DecodeLink::spawn(),
+            decode,
             decode_epoch: 0,
             opening: None,
             output_device: None,
@@ -74,58 +84,66 @@ impl AudioWorker {
             buffering: false,
             seeking: false,
             stall_reported: Arc::new(AtomicBool::new(false)),
-            reporter: PositionReporter::new(Instant::now()),
+            reporter: PositionReporter::new(now),
+            now,
         }
     }
 
     pub(crate) fn run(&mut self, rx: &Receiver<EngineCommand>) {
         loop {
-            if self.active.is_none() && self.segments.is_empty() {
-                match rx.recv() {
-                    Ok(command) => {
-                        if !self.handle_command(command) {
-                            return;
-                        }
+            match self.step(rx, Instant::now()) {
+                Step::Worked => {}
+                Step::Idle => {
+                    if !self.wait_for_command(rx) {
+                        return;
                     }
-                    Err(_) => return,
                 }
-            }
-
-            let mut worked = false;
-            while let Ok(command) = rx.try_recv() {
-                if !self.handle_command(command) {
-                    return;
-                }
-                worked = true;
-            }
-
-            if self.pending_offset >= self.pending_pcm.len() {
-                match self.decode.poll() {
-                    DecodePoll::Event(event) => {
-                        self.handle_decode(event);
-                        worked = true;
-                    }
-                    DecodePoll::Empty => {}
-                    DecodePoll::Gone => worked |= self.handle_decode_gone(),
-                }
-            }
-
-            self.check_output_progress();
-
-            if self.pending_offset < self.pending_pcm.len() {
-                worked |= self.push_pending_pcm() > 0;
-            }
-
-            if worked {
-                continue;
-            }
-            if !self.wait_briefly(rx) {
-                return;
+                Step::Stopped => return,
             }
         }
     }
 
-    fn wait_briefly(&mut self, rx: &Receiver<EngineCommand>) -> bool {
+    pub(crate) fn step(&mut self, rx: &Receiver<EngineCommand>, now: Instant) -> Step {
+        self.now = now;
+        let mut worked = false;
+        while let Ok(command) = rx.try_recv() {
+            if !self.handle_command(command) {
+                return Step::Stopped;
+            }
+            worked = true;
+        }
+        if self.has_nothing_loaded() {
+            return Step::Idle;
+        }
+
+        if self.pending_offset >= self.pending_pcm.len() {
+            match self.decode.poll() {
+                DecodePoll::Event(event) => {
+                    self.handle_decode(event);
+                    worked = true;
+                }
+                DecodePoll::Empty => {}
+                DecodePoll::Gone => worked |= self.handle_decode_gone(),
+            }
+        }
+
+        self.check_output_progress();
+
+        if self.pending_offset < self.pending_pcm.len() {
+            worked |= self.push_pending_pcm() > 0;
+        }
+
+        if worked { Step::Worked } else { Step::Idle }
+    }
+
+    fn has_nothing_loaded(&self) -> bool {
+        self.active.is_none() && self.segments.is_empty()
+    }
+
+    fn wait_for_command(&mut self, rx: &Receiver<EngineCommand>) -> bool {
+        if self.has_nothing_loaded() {
+            return rx.recv().is_ok_and(|command| self.handle_command(command));
+        }
         match rx.recv_timeout(IDLE_POLL) {
             Ok(command) => self.handle_command(command),
             Err(RecvTimeoutError::Timeout) => true,
@@ -287,7 +305,7 @@ impl AudioWorker {
         self.segments
             .push_back(TrackSegment::new(track_id, produced, actual_ms, false));
         self.update_adoption_candidate();
-        self.reporter.mark(track_id, actual_ms, Instant::now());
+        self.reporter.mark(track_id, actual_ms, self.now);
         self.emit(AudioEvent::Position {
             track_id,
             position_ms: actual_ms,
@@ -420,7 +438,7 @@ impl AudioWorker {
             && !self.priming
             && let Some((track_id, position_ms)) =
                 segments::heard_position(&self.segments, consumed, config)
-            && self.reporter.due(track_id, position_ms, Instant::now())
+            && self.reporter.due(track_id, position_ms, self.now)
         {
             self.emit(AudioEvent::Position {
                 track_id,

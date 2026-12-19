@@ -12,8 +12,8 @@ use claveso_core::protocol::{
     Waveform,
 };
 use claveso_core::testing::{
-    FakeAudioBackend, FakeMediaControls, FakeServer, Fixtures, album, album_detail, artist_ref,
-    playlist, synced_lyrics, track,
+    FakeAudioBackend, FakeMediaControls, FakeServer, Fixtures, ManualClock, album, album_detail,
+    artist_ref, playlist, synced_lyrics, track,
 };
 use claveso_core::theme::ThemeVariant;
 use claveso_core::{
@@ -79,8 +79,10 @@ fn fixtures() -> Fixtures {
     }
 }
 
-fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + timeout;
+const PATIENCE: Duration = Duration::from_secs(20);
+
+fn wait_until(mut pred: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + PATIENCE;
     while Instant::now() < deadline {
         if pred() {
             return true;
@@ -94,7 +96,7 @@ fn wait_for_cover_ready(
     events: &claveso_core::EventSubscription,
     target: claveso_core::RequestId,
 ) -> Option<std::path::PathBuf> {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + PATIENCE;
     while Instant::now() < deadline {
         if let Some(Event::CoverReady {
             request_id, path, ..
@@ -111,8 +113,33 @@ struct TestHarness {
     core: claveso_core::CoreHandle,
     server: Arc<FakeServer>,
     audio: Arc<FakeAudioBackend>,
+    media: Arc<FakeMediaControls>,
+    clock: Arc<ManualClock>,
     secrets: Arc<InMemorySecretStore>,
     profile_id: ProfileId,
+}
+
+impl TestHarness {
+    fn finish_current_step(&self) {
+        let events = self.core.subscribe();
+        let request = self.core.dispatch(Command::LoadGenres);
+        assert!(
+            wait_event(
+                &events,
+                |e| matches!(e, Event::GenresLoaded { request_id, .. } if *request_id == request)
+            )
+            .is_some()
+        );
+    }
+
+    fn listen_for(&self, ms: i64) {
+        self.finish_current_step();
+        self.clock.advance(ms);
+    }
+
+    fn apply_pending_replies(&self) {
+        assert!(wait_until(|| self.core.replies_in_flight() == 0));
+    }
 }
 
 fn start_signed_in_core(root: &std::path::Path) -> Result<TestHarness, CoreError> {
@@ -132,6 +159,10 @@ fn start_signed_in_core_on(
     settings_file: Option<std::path::PathBuf>,
 ) -> Result<TestHarness, CoreError> {
     let audio = Arc::new(FakeAudioBackend::default());
+    let media = Arc::new(FakeMediaControls::default());
+    let clock = ManualClock::new();
+    server.use_clock(&clock);
+    let core_clock = Arc::clone(&clock);
     let secrets = Arc::new(InMemorySecretStore::default());
 
     let mut builder = CoreConfig::builder(ClientFlavor::Tui, root.join("data"), root.join("cache"))
@@ -142,6 +173,8 @@ fn start_signed_in_core_on(
     let config = builder.build()?;
     let adapters = PlatformAdapters::builder(Arc::clone(&secrets) as Arc<dyn SecretStore>)
         .audio(Arc::clone(&audio) as Arc<dyn AudioBackend>)
+        .media_controls(Arc::clone(&media) as Arc<dyn MediaControls>)
+        .clock(move || core_clock.now_ms())
         .gateway_factory(server.factory())
         .build();
 
@@ -155,7 +188,7 @@ fn start_signed_in_core_on(
         password: SecretString::new("password123"),
         device_name: None,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         matches!(core.snapshot().auth, AuthState::SignedIn { .. })
             && core.snapshot().connect.status == ConnectStatus::Connected
     }));
@@ -163,6 +196,8 @@ fn start_signed_in_core_on(
         core,
         server,
         audio,
+        media,
+        clock,
         secrets,
         profile_id,
     })
@@ -177,7 +212,7 @@ fn waveform_follows_the_current_track_and_clears_with_the_session() -> Result<()
         album_id: Id::from(55),
         start_index: 0,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         let snap = h.core.snapshot();
         snap.now_playing
             .track
@@ -194,7 +229,7 @@ fn waveform_follows_the_current_track_and_clears_with_the_session() -> Result<()
         album_id: Id::from(55),
         start_index: 1,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         let snap = h.core.snapshot();
         snap.now_playing
             .track
@@ -208,7 +243,7 @@ fn waveform_follows_the_current_track_and_clears_with_the_session() -> Result<()
     }));
 
     let _ = h.core.dispatch(Command::SignOut);
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         matches!(h.core.snapshot().auth, AuthState::SignedOut)
             && h.core.snapshot().now_playing.waveform.is_none()
     }));
@@ -229,7 +264,7 @@ fn disabling_the_waveform_drops_a_reply_still_in_flight() -> Result<(), CoreErro
         album_id: Id::from(55),
         start_index: 0,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.core
             .snapshot()
             .now_playing
@@ -240,11 +275,9 @@ fn disabling_the_waveform_drops_a_reply_still_in_flight() -> Result<(), CoreErro
     }));
 
     let _ = h.core.dispatch(Command::SetWaveform { enabled: false });
-    assert!(wait_until(Duration::from_secs(3), || {
-        !h.core.snapshot().ui.waveform
-    }));
+    assert!(wait_until(|| { !h.core.snapshot().ui.waveform }));
     h.server.release_waveform.add_permits(1);
-    std::thread::sleep(Duration::from_millis(300));
+    h.apply_pending_replies();
     let snap = h.core.snapshot();
     assert!(
         snap.now_playing
@@ -270,7 +303,7 @@ fn a_stale_waveform_reply_does_not_replace_the_current_track() -> Result<(), Cor
         album_id: Id::from(55),
         start_index: 0,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.core
             .snapshot()
             .now_playing
@@ -285,7 +318,7 @@ fn a_stale_waveform_reply_does_not_replace_the_current_track() -> Result<(), Cor
         album_id: Id::from(55),
         start_index: 1,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         let snap = h.core.snapshot();
         snap.now_playing
             .track
@@ -299,7 +332,7 @@ fn a_stale_waveform_reply_does_not_replace_the_current_track() -> Result<(), Cor
     }));
 
     h.server.release_waveform.add_permits(1);
-    std::thread::sleep(Duration::from_millis(300));
+    h.apply_pending_replies();
     let snap = h.core.snapshot();
     assert!(
         snap.now_playing
@@ -335,7 +368,7 @@ fn waveform_setting_gates_loading_and_clears_the_current_shape() -> Result<(), C
         album_id: Id::from(55),
         start_index: 0,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         let snap = h.core.snapshot();
         snap.now_playing
             .track
@@ -347,7 +380,7 @@ fn waveform_setting_gates_loading_and_clears_the_current_shape() -> Result<(), C
     assert!(h.core.snapshot().now_playing.waveform.is_none());
 
     let _ = h.core.dispatch(Command::SetWaveform { enabled: true });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         let snap = h.core.snapshot();
         snap.ui.waveform
             && snap
@@ -359,7 +392,7 @@ fn waveform_setting_gates_loading_and_clears_the_current_shape() -> Result<(), C
     assert_eq!(h.server.waveform_fetches.load(Ordering::SeqCst), 1);
 
     let _ = h.core.dispatch(Command::SetWaveform { enabled: false });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         let snap = h.core.snapshot();
         !snap.ui.waveform && snap.now_playing.waveform.is_none()
     }));
@@ -367,7 +400,7 @@ fn waveform_setting_gates_loading_and_clears_the_current_shape() -> Result<(), C
         album_id: Id::from(55),
         start_index: 1,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.core
             .snapshot()
             .now_playing
@@ -379,7 +412,7 @@ fn waveform_setting_gates_loading_and_clears_the_current_shape() -> Result<(), C
         album_id: Id::from(55),
         start_index: 0,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         let snap = h.core.snapshot();
         snap.now_playing
             .track
@@ -409,7 +442,7 @@ fn waveform_is_not_requested_when_the_server_lacks_analysis() -> Result<(), Core
         album_id: Id::from(55),
         start_index: 0,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         let snap = h.core.snapshot();
         snap.now_playing
             .track
@@ -439,7 +472,7 @@ fn sign_in_playback_transfer_and_sign_out_flow() -> Result<(), CoreError> {
         album_id: Id::from(55),
         start_index: 0,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.audio.loaded_tracks() == vec![Id::from(101)]
             && h.audio.prefetched_tracks() == vec![Id::from(102)]
             && h.core.snapshot().now_playing.lyrics.is_some()
@@ -462,12 +495,12 @@ fn sign_in_playback_transfer_and_sign_out_flow() -> Result<(), CoreError> {
     let _ = h.core.dispatch(Command::TransferTo {
         device_id: Id::from(999),
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         !h.core.snapshot().playback.is_active_player && h.audio.stop_count() > stops_before
     }));
 
     let _ = h.core.dispatch(Command::SignOut);
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         matches!(h.core.snapshot().auth, AuthState::SignedOut)
     }));
     assert!(h.server.signed_out.load(Ordering::SeqCst));
@@ -498,7 +531,7 @@ fn selecting_an_unknown_profile_reports_an_error_and_signs_out() -> Result<(), C
         ))
         .is_some()
     );
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         matches!(h.core.snapshot().auth, AuthState::SignedOut)
     }));
 
@@ -531,26 +564,26 @@ fn cover_cache_deduplicates_and_offline_history_queues() -> Result<(), CoreError
         album_id: Id::from(55),
         start_index: 0,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.audio.loaded_tracks() == vec![Id::from(101)]
     }));
 
     h.server.fail_history.store(true, Ordering::SeqCst);
-    std::thread::sleep(Duration::from_millis(25));
+    h.listen_for(25);
     h.audio.emit(AudioEvent::TrackEnded {
         track_id: Id::from(101),
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.audio.adopted_tracks() == vec![Id::from(102)]
             && h.core.snapshot().pending_history_count == 1
     }));
 
     h.server.fail_history.store(false, Ordering::SeqCst);
-    std::thread::sleep(Duration::from_millis(25));
+    h.listen_for(25);
     h.audio.emit(AudioEvent::TrackEnded {
         track_id: Id::from(102),
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.server
             .recorded_history
             .lock()
@@ -568,6 +601,7 @@ fn auto_restore_and_media_commands_work_across_restart() -> Result<(), CoreError
     let h = start_signed_in_core(&root)?;
     let secrets = Arc::clone(&h.secrets);
     let server = Arc::clone(&h.server);
+    let clock = Arc::clone(&h.clock);
     h.core.shutdown();
 
     let media = Arc::new(FakeMediaControls::default());
@@ -576,11 +610,12 @@ fn auto_restore_and_media_commands_work_across_restart() -> Result<(), CoreError
         .build()?;
     let adapters = PlatformAdapters::builder(secrets as Arc<dyn SecretStore>)
         .media_controls(Arc::clone(&media) as Arc<dyn MediaControls>)
+        .clock(move || clock.now_ms())
         .gateway_factory(server.factory())
         .build();
 
     let restored = Core::start(config, adapters)?;
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         matches!(
             restored.snapshot().auth,
             AuthState::SignedIn {
@@ -591,7 +626,7 @@ fn auto_restore_and_media_commands_work_across_restart() -> Result<(), CoreError
     }));
 
     media.emit(MediaCommand::Next);
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         server
             .connect_commands
             .lock()
@@ -613,7 +648,7 @@ fn transcode_seek_preserves_listen_and_drift_reports_selectively() -> Result<(),
             profile: "opus-128".to_owned(),
         },
     });
-    assert!(wait_until(Duration::from_secs(2), || {
+    assert!(wait_until(|| {
         matches!(
             h.core.snapshot().playback.audio_quality,
             AudioQuality::Transcode { .. }
@@ -624,19 +659,18 @@ fn transcode_seek_preserves_listen_and_drift_reports_selectively() -> Result<(),
         album_id: Id::from(55),
         start_index: 0,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.audio.loaded_tracks() == vec![Id::from(101)]
     }));
 
-    std::thread::sleep(Duration::from_millis(25));
+    h.listen_for(25);
     let _ = h.core.dispatch(Command::Seek {
         position_ms: 45_000,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.server.transcode_calls.lock().is_ok_and(|g| {
-            g.iter().any(|(id, prof, ms)| {
-                *id == Id::from(101) && prof == "opus-128" && (45_000..=46_000).contains(ms)
-            })
+            g.iter()
+                .any(|(id, prof, ms)| *id == Id::from(101) && prof == "opus-128" && *ms == 45_000)
         })
     }));
     assert_eq!(h.core.snapshot().pending_history_count, 0);
@@ -645,30 +679,36 @@ fn transcode_seek_preserves_listen_and_drift_reports_selectively() -> Result<(),
         "transcode seek must not emit a fake Skip history entry"
     );
 
+    h.finish_current_step();
+    let seek_target = h
+        .core
+        .snapshot()
+        .playback
+        .local_position
+        .ok_or_else(|| CoreError::Storage("missing seek anchor".to_owned()))?
+        .position_ms;
+    let updates = h.media.update_count();
     h.audio.emit(AudioEvent::Position {
         track_id: Id::from(101),
-        position_ms: 46_000,
+        position_ms: seek_target + 1_000,
     });
-    std::thread::sleep(Duration::from_millis(40));
+    assert!(wait_until(|| h.media.update_count() > updates));
     assert!(
-        h.server.connect_commands.lock().is_ok_and(|g| {
-            !g.iter()
-                .any(|c| matches!(c, SessionCommand::PlayerReport { .. }))
-        }),
+        !sent(&h)
+            .iter()
+            .any(|c| matches!(c, SessionCommand::PlayerReport { .. })),
         "small drift below threshold must not send PlayerReport"
     );
 
     h.audio.emit(AudioEvent::Position {
         track_id: Id::from(101),
-        position_ms: 50_000,
+        position_ms: seek_target + 10_000,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
-        h.server.connect_commands.lock().is_ok_and(|g| {
-            g.contains(&SessionCommand::PlayerReport {
-                index: 0,
-                position_ms: 50_000,
-                buffering: false,
-            })
+    assert!(wait_until(|| {
+        h.server.received(&SessionCommand::PlayerReport {
+            index: 0,
+            position_ms: seek_target + 10_000,
+            buffering: false,
         })
     }));
 
@@ -686,27 +726,27 @@ fn flush_history_ignores_backoff_and_drops_only_the_rejected_entry() -> Result<(
         album_id: Id::from(55),
         start_index: 0,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.audio.loaded_tracks() == vec![Id::from(101)]
     }));
 
     h.server.fail_history.store(true, Ordering::SeqCst);
-    std::thread::sleep(Duration::from_millis(25));
+    h.listen_for(25);
     h.audio.emit(AudioEvent::TrackEnded {
         track_id: Id::from(101),
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.core.snapshot().pending_history_count == 1
     }));
 
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.audio.adopted_tracks() == vec![Id::from(102)]
     }));
-    std::thread::sleep(Duration::from_millis(25));
+    h.listen_for(25);
     h.audio.emit(AudioEvent::TrackEnded {
         track_id: Id::from(102),
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.core.snapshot().pending_history_count == 2
     }));
 
@@ -715,7 +755,7 @@ fn flush_history_ignores_backoff_and_drops_only_the_rejected_entry() -> Result<(
     }
     h.server.fail_history.store(false, Ordering::SeqCst);
     let _ = h.core.dispatch(Command::FlushHistory);
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.core.snapshot().pending_history_count == 0
     }));
     let recorded: Vec<_> = h
@@ -740,23 +780,23 @@ fn manual_flush_during_a_running_flush_still_runs() -> Result<(), CoreError> {
         album_id: Id::from(55),
         start_index: 0,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.audio.loaded_tracks() == vec![Id::from(101)]
     }));
 
     h.server.hold_history.store(true, Ordering::SeqCst);
-    std::thread::sleep(Duration::from_millis(25));
+    h.listen_for(25);
     h.audio.emit(AudioEvent::TrackEnded {
         track_id: Id::from(101),
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.audio.adopted_tracks() == vec![Id::from(102)]
     }));
-    std::thread::sleep(Duration::from_millis(25));
+    h.listen_for(25);
     h.audio.emit(AudioEvent::TrackEnded {
         track_id: Id::from(102),
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.core.snapshot().pending_history_count == 2
     }));
 
@@ -767,11 +807,11 @@ fn manual_flush_during_a_running_flush_still_runs() -> Result<(), CoreError> {
     let _ = h.core.dispatch(Command::SetAudioQuality {
         quality: marker.clone(),
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.core.snapshot().playback.audio_quality == marker
     }));
     h.server.release_history.add_permits(2);
-    assert!(wait_until(Duration::from_secs(3), || recorded() == 2));
+    assert!(wait_until(|| recorded() == 2));
 
     h.core.shutdown();
     let _ = fs::remove_dir_all(&root);
@@ -782,7 +822,7 @@ fn wait_event(
     events: &claveso_core::EventSubscription,
     mut pred: impl FnMut(&Event) -> bool,
 ) -> Option<Event> {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + PATIENCE;
     while Instant::now() < deadline {
         if let Some(event) = events.recv_timeout(Duration::from_millis(50))
             && pred(&event)
@@ -811,7 +851,7 @@ fn snapshot_churn_never_drops_request_results_for_slow_subscribers() -> Result<(
         let _ = h.core.dispatch(Command::SetAudioQuality {
             quality: last.clone(),
         });
-        assert!(wait_until(Duration::from_secs(3), || {
+        assert!(wait_until(|| {
             h.core.snapshot().playback.audio_quality == last
         }));
     }
@@ -820,7 +860,7 @@ fn snapshot_churn_never_drops_request_results_for_slow_subscribers() -> Result<(
     let _ = h.core.dispatch(Command::SetAudioQuality {
         quality: AudioQuality::Original,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.core.snapshot().playback.audio_quality == AudioQuality::Original
     }));
     assert!(
@@ -845,7 +885,7 @@ fn stalled_catalog_query_never_blocks_playback_or_drops_track_end() -> Result<()
         album_id: Id::from(55),
         start_index: 0,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.audio.loaded_tracks() == vec![Id::from(101)]
     }));
 
@@ -861,7 +901,7 @@ fn stalled_catalog_query_never_blocks_playback_or_drops_track_end() -> Result<()
         track_id: Id::from(101),
     });
     let _ = h.core.dispatch(Command::Pause);
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.server.received(&SessionCommand::TrackEnded { index: 0 })
             && h.server.received(&SessionCommand::Pause)
     }));
@@ -889,7 +929,7 @@ fn replay_gain_change_updates_playing_and_prefetched_tracks() -> Result<(), Core
         album_id: Id::from(55),
         start_index: 0,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.audio.loaded_tracks() == vec![Id::from(101)]
             && h.audio.prefetched_tracks() == vec![Id::from(102)]
     }));
@@ -898,7 +938,7 @@ fn replay_gain_change_updates_playing_and_prefetched_tracks() -> Result<(), Core
         mode: ReplayGainMode::Off,
         preamp_db: 0.0,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.audio.gain_updates() == vec![(Id::from(101), 1.0), (Id::from(102), 1.0)]
     }));
 
@@ -916,7 +956,7 @@ fn gapless_next_track_is_adopted_without_opening_a_new_stream() -> Result<(), Co
         album_id: Id::from(55),
         start_index: 0,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.audio.loaded_tracks() == vec![Id::from(101)]
             && h.audio.prefetched_tracks() == vec![Id::from(102)]
     }));
@@ -924,14 +964,14 @@ fn gapless_next_track_is_adopted_without_opening_a_new_stream() -> Result<(), Co
     h.audio.emit(AudioEvent::TrackEnded {
         track_id: Id::from(101),
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.audio.adopted_tracks() == vec![Id::from(102)]
             && h.audio.gain_updates() == vec![(Id::from(102), 1.0)]
     }));
     h.audio.emit(AudioEvent::TrackEnded {
         track_id: Id::from(102),
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.server.received(&SessionCommand::TrackEnded { index: 1 })
     }));
     assert_eq!(h.audio.loaded_tracks(), vec![Id::from(101)]);
@@ -950,13 +990,13 @@ fn pausing_keeps_the_position_and_resuming_reanchors_it() -> Result<(), CoreErro
         album_id: Id::from(55),
         start_index: 0,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.audio.loaded_tracks() == vec![Id::from(101)]
     }));
     let _ = h.core.dispatch(Command::Seek {
         position_ms: 90_000,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.core
             .snapshot()
             .playback
@@ -970,53 +1010,37 @@ fn pausing_keeps_the_position_and_resuming_reanchors_it() -> Result<(), CoreErro
         .local_position
         .ok_or_else(|| CoreError::Storage("missing seek anchor".to_owned()))?;
 
-    std::thread::sleep(Duration::from_millis(20));
+    let anchored_at = |ms: i64| {
+        h.core
+            .snapshot()
+            .playback
+            .local_position
+            .is_some_and(|position| position.position_ms == 90_000 && position.anchored_at_ms == ms)
+    };
+
+    h.clock.advance(20);
     let _ = h.core.dispatch(Command::Pause);
     assert!(
-        wait_until(Duration::from_secs(3), || {
-            h.core
-                .snapshot()
-                .playback
-                .local_position
-                .is_some_and(|position| {
-                    position.position_ms == 90_000
-                        && position.anchored_at_ms > anchored.anchored_at_ms
-                })
-        }),
+        wait_until(|| anchored_at(anchored.anchored_at_ms + 20)),
         "paused at {:?}",
         h.core.snapshot().playback.local_position
     );
-    let paused = h
-        .core
-        .snapshot()
-        .playback
-        .local_position
-        .ok_or_else(|| CoreError::Storage("missing pause anchor".to_owned()))?;
-    assert_eq!(h.core.snapshot().current_position_ms(), Some(90_000));
 
-    std::thread::sleep(Duration::from_millis(20));
+    h.clock.advance(20);
+    assert_eq!(
+        h.core.snapshot().playback_position_ms(h.clock.now_ms()),
+        Some(90_000)
+    );
     let _ = h.core.dispatch(Command::Resume);
     assert!(
-        wait_until(Duration::from_secs(3), || {
-            h.core
-                .snapshot()
-                .playback
-                .local_position
-                .is_some_and(|position| {
-                    position.position_ms == 90_000
-                        && position.anchored_at_ms > paused.anchored_at_ms
-                })
-        }),
+        wait_until(|| anchored_at(anchored.anchored_at_ms + 40)),
         "resumed at {:?}",
         h.core.snapshot().playback.local_position
     );
-    assert!(
-        h.core
-            .snapshot()
-            .current_position_ms()
-            .is_some_and(|position| (90_000..90_500).contains(&position)),
-        "resumed position {:?}",
-        h.core.snapshot().current_position_ms()
+    h.clock.advance(500);
+    assert_eq!(
+        h.core.snapshot().playback_position_ms(h.clock.now_ms()),
+        Some(90_500)
     );
 
     h.core.shutdown();
@@ -1033,7 +1057,7 @@ fn reload_request_reloads_the_playing_track_and_ignores_others() -> Result<(), C
         album_id: Id::from(55),
         start_index: 0,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.audio.loaded_tracks() == vec![Id::from(101)]
     }));
 
@@ -1046,7 +1070,7 @@ fn reload_request_reloads_the_playing_track_and_ignores_others() -> Result<(), C
         position_ms: 30_000,
     });
     assert!(
-        wait_until(Duration::from_secs(3), || {
+        wait_until(|| {
             h.audio.loaded_tracks() == vec![Id::from(101), Id::from(101)]
                 && h.audio.seeks().last() == Some(&(Id::from(101), 30_000))
                 && h.audio.seeks().iter().all(|(id, _)| *id == Id::from(101))
@@ -1076,27 +1100,23 @@ fn loading_a_new_track_during_a_stall_clears_buffering() -> Result<(), CoreError
         album_id: Id::from(55),
         start_index: 0,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.audio.loaded_tracks() == vec![Id::from(101)]
     }));
     h.audio.emit(AudioEvent::Buffering {
         track_id: Id::from(101),
         buffering: true,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
-        h.core.snapshot().playback.buffering
-    }));
+    assert!(wait_until(|| { h.core.snapshot().playback.buffering }));
 
     let _ = h.core.dispatch(Command::PlayQueue {
         tracks: vec![Id::from(102)],
         start_index: 0,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.audio.loaded_tracks() == vec![Id::from(101), Id::from(102)]
     }));
-    assert!(wait_until(Duration::from_secs(3), || {
-        !h.core.snapshot().playback.buffering
-    }));
+    assert!(wait_until(|| { !h.core.snapshot().playback.buffering }));
 
     h.core.shutdown();
     let _ = fs::remove_dir_all(&root);
@@ -1117,11 +1137,11 @@ fn slow_play_album_never_overrides_a_newer_play() -> Result<(), CoreError> {
         tracks: vec![Id::from(102)],
         start_index: 0,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.audio.loaded_tracks() == vec![Id::from(102)]
     }));
     h.server.release_album.add_permits(1);
-    std::thread::sleep(Duration::from_millis(300));
+    h.apply_pending_replies();
 
     let plays: Vec<SessionCommand> = sent(&h)
         .into_iter()
@@ -1153,7 +1173,7 @@ fn track_lists_genres_and_favorites_are_loaded() -> Result<(), CoreError> {
         query: page_query(None),
     });
 
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + PATIENCE;
     let mut tracks_seen = false;
     let mut genres_seen = false;
     let mut favorites_seen = false;
@@ -1204,7 +1224,7 @@ fn favorite_toggle_reaches_the_server_and_emits_an_event() -> Result<(), CoreErr
         id: Id::from(101),
         favorite: true,
     });
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + PATIENCE;
     let mut changed = None;
     while Instant::now() < deadline && changed.is_none() {
         if let Some(Event::FavoriteChanged {
@@ -1235,7 +1255,7 @@ fn queue_metadata_is_fetched_in_one_batch() -> Result<(), CoreError> {
         tracks: vec![Id::from(101), Id::from(102)],
         start_index: 0,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         let snapshot = h.core.snapshot();
         snapshot.queue_tracks.contains_key(&Id::from(101))
             && snapshot.queue_tracks.contains_key(&Id::from(102))
@@ -1263,19 +1283,17 @@ fn query_results_from_a_previous_sign_in_are_dropped() -> Result<(), CoreError> 
     h.server.hold_album.store(true, Ordering::SeqCst);
     let stale = h.core.dispatch(Command::LoadAlbum { id: Id::from(55) });
     let _ = h.core.dispatch(Command::SignOut);
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         matches!(h.core.snapshot().auth, AuthState::SignedOut)
     }));
     h.server.release_album.add_permits(1);
 
-    let deadline = Instant::now() + Duration::from_millis(300);
-    while Instant::now() < deadline {
-        if let Some(event) = events.recv_timeout(Duration::from_millis(20)) {
-            assert!(
-                !matches!(event, Event::AlbumLoaded { request_id, .. } if request_id == stale),
-                "stale album reply reached the frontend"
-            );
-        }
+    h.apply_pending_replies();
+    while let Some(event) = events.try_recv() {
+        assert!(
+            !matches!(event, Event::AlbumLoaded { request_id, .. } if request_id == stale),
+            "stale album reply reached the frontend"
+        );
     }
 
     h.core.shutdown();
@@ -1304,7 +1322,7 @@ fn relative_commands_compound_back_to_back() -> Result<(), CoreError> {
     for _ in 0..3 {
         let _ = h.core.dispatch(Command::CycleRepeat);
     }
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.server.received(&SessionCommand::SetRepeat {
             repeat: Repeat::Off,
         })
@@ -1347,12 +1365,12 @@ fn relative_commands_compound_back_to_back() -> Result<(), CoreError> {
         album_id: Id::from(55),
         start_index: 0,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.audio.loaded_tracks() == vec![Id::from(101)]
     }));
     let _ = h.core.dispatch(Command::SeekBy { delta_ms: 10_000 });
     let _ = h.core.dispatch(Command::SeekBy { delta_ms: 10_000 });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         sent(&h)
             .iter()
             .filter(|c| matches!(c, SessionCommand::Seek { .. }))
@@ -1363,7 +1381,7 @@ fn relative_commands_compound_back_to_back() -> Result<(), CoreError> {
         SessionCommand::Seek { position_ms } => Some(position_ms),
         _ => None,
     });
-    assert!(last_seek.is_some_and(|ms| (20_000..21_000).contains(&ms)));
+    assert_eq!(last_seek, Some(20_000));
 
     h.core.shutdown();
     let _ = fs::remove_dir_all(&root);
@@ -1417,7 +1435,7 @@ fn signed_in_playlist_core() -> Result<PlaylistHarness, CoreError> {
         password: SecretString::new("password123"),
         device_name: None,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         core.snapshot().connect.status == ConnectStatus::Connected
     }));
     Ok((core, events, server, root))
@@ -1438,7 +1456,7 @@ fn back_to_back_playlist_edits_both_apply() -> Result<(), CoreError> {
     });
 
     let mut revisions = HashMap::new();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + PATIENCE;
     while revisions.len() < 2 && Instant::now() < deadline {
         match events.recv_timeout(Duration::from_millis(50)) {
             Some(Event::PlaylistUpdated { request_id, detail }) => {
@@ -1516,7 +1534,7 @@ fn playlist_edits_track_revisions_in_core_and_recover_from_conflicts() -> Result
         playlist_id,
         start_index: 2,
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         server.received(&SessionCommand::PlayQueue {
             tracks: vec![Id::from(101), Id::from(102), Id::from(102)],
             start_index: 1,
@@ -1616,7 +1634,7 @@ fn settings_file_roundtrips_preferences_across_restarts() -> Result<(), CoreErro
         variant: ThemeVariant::Light,
     });
     let _ = core.dispatch(Command::SetWaveform { enabled: false });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         let snapshot = core.snapshot();
         snapshot.playback.audio_quality
             == AudioQuality::Transcode {
@@ -1677,9 +1695,7 @@ fn chosen_locale_persists_and_system_locale_applies_otherwise() -> Result<(), Co
     let _ = core.dispatch(Command::SetLocale {
         locale: Some(Locale::En),
     });
-    assert!(wait_until(Duration::from_secs(3), || {
-        core.snapshot().ui.locale() == Locale::En
-    }));
+    assert!(wait_until(|| { core.snapshot().ui.locale() == Locale::En }));
     assert!(read().contains("locale = \"en\""), "{}", read());
     core.shutdown();
 
@@ -1687,7 +1703,7 @@ fn chosen_locale_persists_and_system_locale_applies_otherwise() -> Result<(), Co
     assert_eq!(restarted.snapshot().ui.locale(), Locale::En);
     assert_eq!(restarted.snapshot().ui.locale_choice, Some(Locale::En));
     let _ = restarted.dispatch(Command::SetLocale { locale: None });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         restarted.snapshot().ui.locale() == Locale::PtBr
     }));
     assert!(!read().contains("locale"), "{}", read());
@@ -1736,7 +1752,7 @@ fn unavailable_transcode_profile_is_reset_after_sign_in() -> Result<(), CoreErro
     .map_err(|err| CoreError::Storage(err.to_string()))?;
 
     let h = start_signed_in_core_with(&root, Some(settings_path.clone()))?;
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.core.snapshot().playback.audio_quality == AudioQuality::Original
     }));
     let body =
@@ -1760,21 +1776,21 @@ fn relative_preamp_and_theme_commands_compound() -> Result<(), CoreError> {
     for _ in 0..3 {
         let _ = h.core.dispatch(Command::AdjustPreamp { delta_db: 1.0 });
     }
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         let playback = &h.core.snapshot().playback;
         (playback.preamp_db - 3.0).abs() < 1e-9
             && playback.replay_gain_mode == ReplayGainMode::Album
     }));
 
     let _ = h.core.dispatch(Command::AdjustPreamp { delta_db: 100.0 });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         (h.core.snapshot().playback.preamp_db - MAX_PREAMP_DB).abs() < 1e-9
     }));
 
     for _ in 0..3 {
         let _ = h.core.dispatch(Command::ToggleTheme);
     }
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.core.snapshot().ui.theme == ThemeVariant::Light
     }));
 
@@ -1805,14 +1821,14 @@ fn output_device_choice_reaches_the_backend_snapshot_and_settings_file() -> Resu
     h.audio.set_output_devices(devices.clone());
 
     let _ = h.core.dispatch(Command::RefreshOutputDevices);
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         *h.core.snapshot().playback.output_devices == devices
     }));
 
     let _ = h.core.dispatch(Command::SetOutputDevice {
         device: Some("usb-1".to_owned()),
     });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.core.snapshot().playback.output_device.as_deref() == Some("usb-1")
     }));
     assert_eq!(
@@ -1836,7 +1852,7 @@ fn cache_limit_and_clear_update_the_snapshot_and_settings_file() -> Result<(), C
     assert_eq!(h.core.snapshot().cache.max_bytes, 200 * 1024 * 1024);
 
     let _ = h.core.dispatch(Command::SetCacheLimit { max_size_mb: 50 });
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(|| {
         h.core.snapshot().cache.max_bytes == 50 * 1024 * 1024
     }));
     let body =
@@ -1845,9 +1861,7 @@ fn cache_limit_and_clear_update_the_snapshot_and_settings_file() -> Result<(), C
 
     let _ = h.core.dispatch(Command::SetCacheLimit { max_size_mb: 0 });
     let _ = h.core.dispatch(Command::ClearCache);
-    assert!(wait_until(Duration::from_secs(3), || {
-        h.core.snapshot().cache.used_bytes == 0
-    }));
+    assert!(wait_until(|| { h.core.snapshot().cache.used_bytes == 0 }));
     assert_eq!(h.core.snapshot().cache.max_bytes, 50 * 1024 * 1024);
 
     h.core.shutdown();

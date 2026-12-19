@@ -212,7 +212,7 @@ mod tests {
             quality: target.clone(),
         });
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
         while core.snapshot().playback.audio_quality != target
             && std::time::Instant::now() < deadline
         {

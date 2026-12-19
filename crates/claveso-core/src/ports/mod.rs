@@ -17,6 +17,7 @@ pub use self::media::{
     NoopMediaControls,
 };
 pub use self::secrets::{InMemorySecretStore, SecretKey, SecretStore};
+use crate::clock::Clock;
 
 /// Callback invoked whenever `claveso-core` publishes a new snapshot or event.
 pub type WakeupCallback = Arc<dyn Fn() + Send + Sync>;
@@ -33,6 +34,7 @@ pub struct PlatformAdapters {
     pub(crate) gateway_factory: Arc<dyn GatewayFactory>,
     /// Optional UI wakeup hook invoked on state/event updates.
     pub(crate) on_wake: Option<WakeupCallback>,
+    pub(crate) clock: Clock,
 }
 
 impl PlatformAdapters {
@@ -45,6 +47,7 @@ impl PlatformAdapters {
             media_controls: Arc::new(NoopMediaControls),
             gateway_factory: Arc::new(crate::gateway::SdkGatewayFactory),
             on_wake: None,
+            clock: Clock::default(),
         }
     }
 }
@@ -64,6 +67,7 @@ pub struct PlatformAdaptersBuilder {
     media_controls: Arc<dyn MediaControls>,
     gateway_factory: Arc<dyn GatewayFactory>,
     on_wake: Option<WakeupCallback>,
+    clock: Clock,
 }
 
 impl PlatformAdaptersBuilder {
@@ -95,6 +99,14 @@ impl PlatformAdaptersBuilder {
         self
     }
 
+    /// Replaces the system clock, in Unix milliseconds.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn clock(mut self, now_ms: impl Fn() -> i64 + Send + Sync + 'static) -> Self {
+        self.clock = Clock::new(now_ms);
+        self
+    }
+
     /// Builds [`PlatformAdapters`].
     #[must_use]
     pub fn build(self) -> PlatformAdapters {
@@ -104,6 +116,7 @@ impl PlatformAdaptersBuilder {
             media_controls: self.media_controls,
             gateway_factory: self.gateway_factory,
             on_wake: self.on_wake,
+            clock: self.clock,
         }
     }
 }

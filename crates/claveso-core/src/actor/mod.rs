@@ -18,9 +18,9 @@ use tokio::task::JoinHandle;
 use tracing::debug;
 
 use self::playlist::PlaylistLane;
-use crate::clock::now_unix_ms;
+use crate::clock::Clock;
 use crate::config::{AudioQuality, CoreConfig, ServerProfile};
-use crate::handle::{Envelope, SharedState};
+use crate::handle::{Envelope, InFlight, SharedState};
 use crate::history::ListenTracker;
 use crate::playback::{ActivePlayback, quality_offered};
 use crate::ports::{
@@ -47,10 +47,12 @@ enum Reply {
 struct QueryDone {
     epoch: u64,
     reply: Reply,
+    in_flight: Option<InFlight>,
 }
 
 pub(crate) struct CoreActor {
     config: CoreConfig,
+    clock: Clock,
     settings: SettingsStore,
     shared: Arc<SharedState>,
     store: LocalStore,
@@ -132,6 +134,7 @@ impl CoreActor {
         let (query_tx, query_rx) = mpsc::unbounded_channel();
         let actor = Self {
             config,
+            clock: adapters.clock,
             settings,
             shared,
             store,
@@ -222,11 +225,16 @@ impl CoreActor {
     }
 
     async fn on_query_done(&mut self, done: QueryDone) {
-        if done.epoch != self.gateway_epoch {
+        let QueryDone {
+            epoch,
+            reply,
+            in_flight: _in_flight,
+        } = done;
+        if epoch != self.gateway_epoch {
             debug!("dropping reply from a previous sign-in");
             return;
         }
-        match done.reply {
+        match reply {
             Reply::Apply(apply) => apply(self),
             Reply::Play { request_id, .. } if self.latest_play != Some(request_id) => {
                 debug!(?request_id, "dropping play superseded by a newer one");
@@ -252,9 +260,14 @@ impl CoreActor {
     fn spawn_reply(&self, reply: impl Future<Output = Reply> + Send + 'static) {
         let tx = self.query_tx.clone();
         let epoch = self.gateway_epoch;
+        let in_flight = Some(self.shared.track_reply());
         tokio::spawn(async move {
             let reply = reply.await;
-            let _ = tx.send(QueryDone { epoch, reply });
+            let _ = tx.send(QueryDone {
+                epoch,
+                reply,
+                in_flight,
+            });
         });
     }
 
@@ -332,7 +345,9 @@ impl CoreActor {
             task.abort();
         }
         self.active_connect = None;
-        if let Some(entry) = self.listen_tracker.finish(HistoryKind::Skip, now_unix_ms())
+        if let Some(entry) = self
+            .listen_tracker
+            .finish(HistoryKind::Skip, self.clock.now_ms())
             && let Some(profile) = &self.active_profile
         {
             let _ = self.store.enqueue_history(&profile.id, &entry);

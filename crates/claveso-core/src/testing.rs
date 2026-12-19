@@ -11,6 +11,7 @@ use claveso_sdk::{ConnectState, ConnectStatus as SdkConnectStatus};
 use tokio::sync::watch;
 use uuid::Uuid;
 
+use crate::clock::Clock;
 use crate::ports::{CoverPayload, GatewayConnect, GatewayFactory, ServerGateway};
 use crate::protocol::{
     Album, AlbumDetail, AlbumRef, Artist, ArtistDetail, ArtistListQuery, ArtistRef, ConnectDevice,
@@ -29,6 +30,29 @@ use crate::{
 #[must_use]
 pub fn temp_root(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!("claveso-{label}-{}", Uuid::new_v4()))
+}
+
+/// Clock that only moves when a test advances it.
+#[derive(Debug)]
+pub struct ManualClock(AtomicI64);
+
+impl ManualClock {
+    /// Clock stopped at the current system time.
+    #[must_use]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self(AtomicI64::new(crate::clock::now_unix_ms())))
+    }
+
+    /// Current time in Unix milliseconds.
+    #[must_use]
+    pub fn now_ms(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// Moves the clock forward by `ms`.
+    pub fn advance(&self, ms: i64) {
+        self.0.fetch_add(ms, Ordering::SeqCst);
+    }
 }
 
 /// A valid 1x1 PNG so image decoders accept fake covers.
@@ -284,6 +308,7 @@ impl Default for Fixtures {
 
 /// In-memory `claveso-server` with failure knobs and call recording.
 pub struct FakeServer {
+    clock: Mutex<Clock>,
     fixtures: Fixtures,
     playlists: Mutex<Vec<PlaylistDetail>>,
     next_playlist_id: AtomicI64,
@@ -339,6 +364,7 @@ impl FakeServer {
             .unwrap_or(0)
             + 1;
         Arc::new(Self {
+            clock: Mutex::default(),
             playlists: Mutex::new(fixtures.playlists.clone()),
             next_playlist_id: AtomicI64::new(next_id),
             fixtures,
@@ -362,6 +388,14 @@ impl FakeServer {
             release_history: tokio::sync::Semaphore::new(0),
             page_size: AtomicUsize::new(0),
         })
+    }
+
+    /// Makes later Connect sessions read `clock` instead of the system time.
+    pub fn use_clock(&self, clock: &Arc<ManualClock>) {
+        let clock = Arc::clone(clock);
+        if let Ok(mut guard) = self.clock.lock() {
+            *guard = Clock::new(move || clock.now_ms());
+        }
     }
 
     /// Serves every list in pages of at most `size` items; zero serves a list in one page.
@@ -555,6 +589,7 @@ impl ServerGateway for FakeGateway {
         });
         Ok(Box::new(FakeConnect {
             tx,
+            clock: self.0.clock.lock().map_or_default(|clock| clock.clone()),
             commands: Arc::clone(&self.0.connect_commands),
         }))
     }
@@ -873,14 +908,15 @@ impl AudioStreamReader for EmptyReader {
 
 struct FakeConnect {
     tx: watch::Sender<ConnectState>,
+    clock: Clock,
     commands: Arc<Mutex<Vec<SessionCommand>>>,
 }
 
-fn apply_session_command(state: &mut ConnectState, command: SessionCommand) {
+fn apply_session_command(state: &mut ConnectState, command: SessionCommand, now_ms: i64) {
     state.session.seq += 1;
-    let now = state.server_now_ms();
+    let now = now_ms.saturating_add(state.clock_offset_ms);
     let index = state.session.playback.index();
-    let position = state.position_ms().unwrap_or(0);
+    let position = state.session.playback.position_at(now).unwrap_or(0);
     match command {
         SessionCommand::PlayQueue {
             tracks,
@@ -960,7 +996,7 @@ impl GatewayConnect for FakeConnect {
             guard.push(command.clone());
         }
         self.tx
-            .send_modify(|state| apply_session_command(state, command));
+            .send_modify(|state| apply_session_command(state, command, self.clock.now_ms()));
         Ok(())
     }
 }
@@ -1144,9 +1180,16 @@ impl AudioBackend for FakeAudioBackend {
 #[derive(Default)]
 pub struct FakeMediaControls {
     sink: Mutex<Option<MediaCommandSink>>,
+    updates: AtomicUsize,
 }
 
 impl FakeMediaControls {
+    /// Number of `set_playback` calls.
+    #[must_use]
+    pub fn update_count(&self) -> usize {
+        self.updates.load(Ordering::SeqCst)
+    }
+
     /// Delivers `command` to the core as if the OS sent it.
     pub fn emit(&self, command: MediaCommand) {
         if let Ok(guard) = self.sink.lock()
@@ -1169,6 +1212,7 @@ impl MediaControls for FakeMediaControls {
     }
 
     fn set_playback(&self, _state: MediaPlaybackState) -> Result<(), CoreError> {
+        self.updates.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 }

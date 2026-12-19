@@ -6,6 +6,7 @@ use std::time::Duration;
 use claveso_core::protocol::Id;
 use tracing::warn;
 
+use super::Step;
 use crate::decode::{DecodedSpec, SeekOutcome, TrackDecoder};
 use crate::output::OutputConfig;
 use crate::stream::StreamCancelHandle;
@@ -120,19 +121,25 @@ pub(crate) struct DecodeLink {
 
 impl DecodeLink {
     pub(crate) fn spawn() -> Self {
+        let (mut link, decoder) = Self::connect();
+        link.thread = thread::Builder::new()
+            .name("claveso-audio-decoder".to_owned())
+            .spawn(move || decoder.run())
+            .ok();
+        link
+    }
+
+    pub(crate) fn connect() -> (Self, Decoder) {
         let (commands, command_rx) = mpsc::channel();
         let (event_tx, events) = mpsc::sync_channel(2);
         let (recycle, recycled) = mpsc::sync_channel(2);
-        let thread = thread::Builder::new()
-            .name("claveso-audio-decoder".to_owned())
-            .spawn(move || Decoder::new(event_tx, recycled).run(&command_rx))
-            .ok();
-        Self {
+        let link = Self {
             commands: Some(commands),
             recycle,
             events,
-            thread,
-        }
+            thread: None,
+        };
+        (link, Decoder::new(command_rx, event_tx, recycled))
     }
 
     pub(crate) fn load(&self, source: PendingSource, epoch: u64) {
@@ -195,7 +202,8 @@ impl Drop for DecodeLink {
     }
 }
 
-struct Decoder {
+pub(crate) struct Decoder {
+    commands: Receiver<DecodeCommand>,
     events: SyncSender<DecodeEvent>,
     recycled: Receiver<Vec<f32>>,
     free: Vec<Vec<f32>>,
@@ -209,8 +217,13 @@ struct Decoder {
 }
 
 impl Decoder {
-    fn new(events: SyncSender<DecodeEvent>, recycled: Receiver<Vec<f32>>) -> Self {
+    fn new(
+        commands: Receiver<DecodeCommand>,
+        events: SyncSender<DecodeEvent>,
+        recycled: Receiver<Vec<f32>>,
+    ) -> Self {
         Self {
+            commands,
             events,
             recycled,
             free: Vec::new(),
@@ -224,37 +237,45 @@ impl Decoder {
         }
     }
 
-    fn run(mut self, commands: &Receiver<DecodeCommand>) {
+    fn run(mut self) {
         loop {
-            while let Ok(mut buffer) = self.recycled.try_recv() {
-                buffer.clear();
-                if self.free.len() < 2 {
-                    self.free.push(buffer);
+            match self.step() {
+                Step::Worked => {}
+                Step::Idle if self.active.is_none() && self.queue.is_empty() => {
+                    match self.commands.recv() {
+                        Ok(command) => self.handle(command),
+                        Err(_) => return,
+                    }
                 }
+                Step::Idle => thread::sleep(RETRY),
+                Step::Stopped => return,
             }
-            if self.active.is_none() && self.queue.is_empty() {
-                match commands.recv() {
-                    Ok(command) => self.handle(command),
-                    Err(_) => return,
-                }
+        }
+    }
+
+    pub(crate) fn step(&mut self) -> Step {
+        while let Ok(mut buffer) = self.recycled.try_recv() {
+            buffer.clear();
+            if self.free.len() < 2 {
+                self.free.push(buffer);
             }
-            while let Ok(command) = commands.try_recv() {
-                self.handle(command);
+        }
+        while let Ok(command) = self.commands.try_recv() {
+            self.handle(command);
+        }
+        if self.queue.is_empty() && self.active.is_some() {
+            self.decode_one();
+        }
+        let Some(event) = self.queue.pop_front() else {
+            return Step::Idle;
+        };
+        match self.events.try_send(event) {
+            Ok(()) => Step::Worked,
+            Err(TrySendError::Full(event)) => {
+                self.queue.push_front(event);
+                Step::Idle
             }
-            if self.queue.is_empty() && self.active.is_some() {
-                self.decode_one();
-            }
-            let Some(event) = self.queue.pop_front() else {
-                continue;
-            };
-            match self.events.try_send(event) {
-                Ok(()) => {}
-                Err(TrySendError::Full(event)) => {
-                    self.queue.push_front(event);
-                    thread::sleep(RETRY);
-                }
-                Err(TrySendError::Disconnected(_)) => return,
-            }
+            Err(TrySendError::Disconnected(_)) => Step::Stopped,
         }
     }
 

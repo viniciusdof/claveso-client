@@ -26,6 +26,7 @@ impl PlaylistLane {
                 .send(QueryDone {
                     epoch,
                     reply: Reply::Apply(apply),
+                    in_flight: None,
                 })
                 .is_err()
             {

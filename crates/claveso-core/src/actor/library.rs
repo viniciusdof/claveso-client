@@ -10,7 +10,6 @@ use tracing::warn;
 
 use super::playlist::playable_queue;
 use super::{CoreActor, Reply};
-use crate::clock::now_unix_ms;
 use crate::playback::next_prefetch_track;
 use crate::ports::ServerGateway;
 use crate::snapshot::AuthState;
@@ -268,7 +267,7 @@ impl CoreActor {
                 return;
             }
         };
-        let now = now_unix_ms();
+        let now = self.clock.now_ms();
         if let Some(cached) = &cached
             && now.saturating_sub(cached.last_accessed) < COVER_REVALIDATE_AFTER_MS
         {
@@ -306,7 +305,7 @@ impl CoreActor {
                             bytes: &payload.bytes,
                             etag: payload.etag.as_deref(),
                         },
-                        now_unix_ms(),
+                        actor.clock.now_ms(),
                     );
                     match stored {
                         Ok(path) => actor.shared.emit(&Event::CoverReady {
@@ -321,7 +320,7 @@ impl CoreActor {
                 }
                 let _ = actor
                     .store
-                    .touch_cover(&profile_id, album_id, size, now_unix_ms());
+                    .touch_cover(&profile_id, album_id, size, actor.clock.now_ms());
                 match fallback {
                     Some(path) => actor.shared.emit(&Event::CoverReady {
                         request_id,
@@ -566,7 +565,7 @@ impl CoreActor {
         if let Some(profile) = &self.active_profile {
             let _ = self
                 .store
-                .put_metadata(&profile.id, kind, item_id, value, now_unix_ms());
+                .put_metadata(&profile.id, kind, item_id, value, self.clock.now_ms());
         }
     }
 

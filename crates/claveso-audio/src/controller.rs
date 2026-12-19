@@ -1,7 +1,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Instant;
 
 use claveso_core::protocol::Id;
 use claveso_core::{
@@ -14,6 +15,7 @@ use crate::device::list_output_devices;
 use crate::output::{GainAtomics, OutputFactory};
 use crate::stream::{StreamCancelHandle, StreamConfig};
 use crate::worker::AudioWorker;
+use crate::worker::decoder::DecodeLink;
 
 pub(crate) enum EngineCommand {
     Load {
@@ -108,20 +110,32 @@ impl AudioEngine {
         output_factory: Arc<dyn OutputFactory>,
         stream_config: StreamConfig,
     ) -> Self {
-        let (tx, rx) = mpsc::channel();
-        let controls = Arc::new(Controls::default());
-        let worker_controls = Arc::clone(&controls);
-        let worker = thread::Builder::new()
+        let (mut engine, rx) = Self::connect();
+        let controls = Arc::clone(&engine.controls);
+        engine.worker = thread::Builder::new()
             .name("claveso-audio-worker".to_owned())
             .spawn(move || {
-                AudioWorker::new(output_factory, stream_config, worker_controls).run(&rx);
+                AudioWorker::new(
+                    output_factory,
+                    stream_config,
+                    controls,
+                    DecodeLink::spawn(),
+                    Instant::now(),
+                )
+                .run(&rx);
             })
             .ok();
-        Self {
+        engine
+    }
+
+    pub(crate) fn connect() -> (Self, Receiver<EngineCommand>) {
+        let (tx, rx) = mpsc::channel();
+        let engine = Self {
             tx,
-            controls,
-            worker,
-        }
+            controls: Arc::new(Controls::default()),
+            worker: None,
+        };
+        (engine, rx)
     }
 
     fn send(&self, cmd: EngineCommand) -> Result<(), CoreError> {

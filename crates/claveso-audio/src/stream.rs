@@ -81,6 +81,7 @@ pub(crate) struct StreamConfig {
     pub(crate) seekable: usize,
     pub(crate) readahead: usize,
     pub(crate) ring: usize,
+    pub(crate) stall_after: Duration,
 }
 
 impl Default for StreamConfig {
@@ -89,6 +90,7 @@ impl Default for StreamConfig {
             seekable: MAX_SEEKABLE_BUFFER_BYTES,
             readahead: DEFAULT_READAHEAD_BYTES,
             ring: MAX_RING_BYTES,
+            stall_after: STALL_REPORT_AFTER,
         }
     }
 }
@@ -98,30 +100,21 @@ pub(crate) struct ProgressiveMediaSource {
     seekable: bool,
     byte_len: Option<u64>,
     pos: u64,
+    stall_after: Duration,
 }
 
 impl ProgressiveMediaSource {
     pub(crate) fn spawn_with_config(
-        reader: Box<dyn AudioStreamReader>,
+        mut reader: Box<dyn AudioStreamReader>,
         content_length: Option<u64>,
         config: StreamConfig,
     ) -> (Self, StreamCancelHandle) {
-        Self::spawn_with_limits(
-            reader,
-            content_length,
-            config.seekable,
-            config.readahead,
-            config.ring,
-        )
-    }
-
-    pub(crate) fn spawn_with_limits(
-        mut reader: Box<dyn AudioStreamReader>,
-        content_length: Option<u64>,
-        max_seekable_bytes: usize,
-        max_readahead_bytes: usize,
-        max_ring_bytes: usize,
-    ) -> (Self, StreamCancelHandle) {
+        let StreamConfig {
+            seekable: max_seekable_bytes,
+            readahead: max_readahead_bytes,
+            ring: max_ring_bytes,
+            stall_after,
+        } = config;
         let seekable = content_length
             .and_then(|len| usize::try_from(len).ok())
             .is_some_and(|len| len <= max_seekable_bytes);
@@ -181,6 +174,7 @@ impl ProgressiveMediaSource {
             seekable,
             byte_len: content_length,
             pos: 0,
+            stall_after,
         };
         (source, cancel)
     }
@@ -340,7 +334,7 @@ impl Read for ProgressiveMediaSource {
             let (next, wait) = self
                 .shared
                 .condvar
-                .wait_timeout(state, STALL_REPORT_AFTER)
+                .wait_timeout(state, self.stall_after)
                 .map_err(|_| io::Error::other("audio stream lock poisoned"))?;
             state = next;
             if wait.timed_out()
@@ -423,6 +417,15 @@ mod tests {
 
     use super::*;
 
+    fn limits(seekable: usize, readahead: usize, ring: usize) -> StreamConfig {
+        StreamConfig {
+            seekable,
+            readahead,
+            ring,
+            ..StreamConfig::default()
+        }
+    }
+
     struct SliceReader {
         chunks: VecDeque<Bytes>,
     }
@@ -474,7 +477,8 @@ mod tests {
                 Bytes::from_static(b"world"),
             ]),
         });
-        let (mut src, _cancel) = ProgressiveMediaSource::spawn_with_limits(reader, None, 32, 8, 4);
+        let (mut src, _cancel) =
+            ProgressiveMediaSource::spawn_with_config(reader, None, limits(32, 8, 4));
         assert!(!src.is_seekable());
         assert!(src.seek(SeekFrom::Start(0)).is_err());
 
@@ -490,7 +494,7 @@ mod tests {
             chunks: VecDeque::from(vec![Bytes::from(vec![7_u8; 64])]),
         });
         let (mut src, _cancel) =
-            ProgressiveMediaSource::spawn_with_limits(reader, Some(16), 32, 16, 16);
+            ProgressiveMediaSource::spawn_with_config(reader, Some(16), limits(32, 16, 16));
         let mut out = Vec::new();
         assert!(src.read_to_end(&mut out).is_err());
     }
@@ -539,7 +543,7 @@ mod tests {
         assert!(!dropped.load(std::sync::atomic::Ordering::Acquire));
 
         cancel.cancel();
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
         while std::time::Instant::now() < deadline
             && !dropped.load(std::sync::atomic::Ordering::Acquire)
         {

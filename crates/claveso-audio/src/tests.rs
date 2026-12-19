@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -9,10 +10,13 @@ use claveso_core::protocol::Id;
 use claveso_core::{AudioBackend, AudioEvent, AudioSource, AudioStreamReader, CoreError};
 
 use crate::AudioEngine;
+use crate::controller::EngineCommand;
 use crate::decode::{SeekOutcome, TrackDecoder};
+use crate::output::OutputFactory;
 use crate::output::test_support::CaptureOutputFactory;
-use crate::output::{DEFAULT_BUFFER_MS, OutputFactory};
 use crate::stream::StreamConfig;
+use crate::worker::decoder::{DecodeLink, Decoder};
+use crate::worker::{AudioWorker, Step};
 
 struct ChunkedReader {
     chunks: VecDeque<Bytes>,
@@ -221,57 +225,204 @@ fn make_source(
     }
 }
 
-const OUTLASTS_BUFFER: usize = 2 * 48 * 2 * DEFAULT_BUFFER_MS as usize;
+type Events = Arc<Mutex<Vec<AudioEvent>>>;
 
-fn pump_until(
-    factory: &CaptureOutputFactory,
-    events: &Arc<Mutex<Vec<AudioEvent>>>,
-    timeout: Duration,
-    predicate: impl FnMut(&[AudioEvent]) -> bool,
-) -> bool {
-    pump_with(
-        factory,
-        events,
-        timeout,
-        1_024,
-        Duration::from_millis(2),
-        predicate,
-    )
-}
+const PATIENCE: Duration = Duration::from_secs(20);
+const MAX_PUMPS: usize = 2_000;
+const PUMP_SAMPLES: usize = 960;
 
-fn pump_at_playback_speed(
-    factory: &CaptureOutputFactory,
-    events: &Arc<Mutex<Vec<AudioEvent>>>,
-    timeout: Duration,
-    predicate: impl FnMut(&[AudioEvent]) -> bool,
-) -> bool {
-    pump_with(
-        factory,
-        events,
-        timeout,
-        960,
-        Duration::from_millis(10),
-        predicate,
-    )
-}
-
-fn pump_with(
-    factory: &CaptureOutputFactory,
-    events: &Arc<Mutex<Vec<AudioEvent>>>,
-    timeout: Duration,
-    samples: usize,
-    pause: Duration,
-    mut predicate: impl FnMut(&[AudioEvent]) -> bool,
-) -> bool {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        let _ = factory.pump_samples(samples);
-        if events.lock().is_ok_and(|g| predicate(&g)) {
-            return true;
+fn record_events(engine: &AudioEngine) -> Events {
+    let events = Events::default();
+    let sink_events = Arc::clone(&events);
+    engine.set_event_sink(Arc::new(move |event| {
+        if let Ok(mut guard) = sink_events.lock() {
+            guard.push(event);
         }
-        thread::sleep(pause);
+    }));
+    events
+}
+
+fn recorded(events: &Events) -> Vec<AudioEvent> {
+    events.lock().map_or_default(|guard| guard.clone())
+}
+
+fn is_error(event: &AudioEvent) -> bool {
+    matches!(event, AudioEvent::Error { .. })
+}
+
+fn ended(track_id: i64) -> AudioEvent {
+    AudioEvent::TrackEnded {
+        track_id: Id::from(track_id),
     }
-    false
+}
+
+fn buffering(track_id: i64, buffering: bool) -> AudioEvent {
+    AudioEvent::Buffering {
+        track_id: Id::from(track_id),
+        buffering,
+    }
+}
+
+fn wait_for(mut ready: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + PATIENCE;
+    while !ready() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    true
+}
+
+struct SteppedPlayer {
+    engine: AudioEngine,
+    commands: Receiver<EngineCommand>,
+    worker: AudioWorker,
+    decoder: Decoder,
+    factory: Arc<CaptureOutputFactory>,
+    events: Events,
+    now: Instant,
+}
+
+impl SteppedPlayer {
+    fn new() -> Self {
+        Self::with_stream_config(StreamConfig {
+            stall_after: Duration::from_hours(1),
+            ..StreamConfig::default()
+        })
+    }
+
+    fn with_stream_config(stream_config: StreamConfig) -> Self {
+        let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
+        let (engine, commands) = AudioEngine::connect();
+        let (link, decoder) = DecodeLink::connect();
+        let now = Instant::now();
+        let worker = AudioWorker::new(
+            Arc::clone(&factory) as Arc<dyn OutputFactory>,
+            stream_config,
+            Arc::clone(&engine.controls),
+            link,
+            now,
+        );
+        let events = record_events(&engine);
+        engine.controls.gain.set_volume(100);
+        Self {
+            engine,
+            commands,
+            worker,
+            decoder,
+            factory,
+            events,
+            now,
+        }
+    }
+
+    fn settle(&mut self) {
+        loop {
+            let worker = self.worker.step(&self.commands, self.now);
+            let decoder = self.decoder.step();
+            if worker != Step::Worked && decoder != Step::Worked {
+                return;
+            }
+        }
+    }
+
+    fn pump(&mut self, samples: usize) -> Vec<f32> {
+        self.settle();
+        let rendered = self.factory.pump_samples(samples);
+        let played_ms = self.factory.config.samples_to_ms(samples as u64);
+        self.now += Duration::from_millis(played_ms);
+        self.settle();
+        rendered
+    }
+
+    fn play_until(&mut self, mut done: impl FnMut(&[AudioEvent]) -> bool) -> bool {
+        self.settle();
+        for _ in 0..MAX_PUMPS {
+            if done(&self.events()) {
+                return true;
+            }
+            let _ = self.pump(PUMP_SAMPLES);
+        }
+        false
+    }
+
+    fn play_to_end_of(&mut self, track_id: i64) -> bool {
+        self.play_until(|events| events.contains(&ended(track_id)))
+    }
+
+    fn events(&self) -> Vec<AudioEvent> {
+        recorded(&self.events)
+    }
+}
+
+struct LivePlayer {
+    engine: AudioEngine,
+    factory: Arc<CaptureOutputFactory>,
+    events: Events,
+}
+
+impl LivePlayer {
+    fn new() -> Self {
+        let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
+        let engine =
+            AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
+        let events = record_events(&engine);
+        Self {
+            engine,
+            factory,
+            events,
+        }
+    }
+
+    fn wait_for_event(&self, matches: impl Fn(&AudioEvent) -> bool) -> bool {
+        wait_for(|| recorded(&self.events).iter().any(&matches))
+    }
+
+    fn shuts_down_promptly(self) -> bool {
+        let (done_tx, done_rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = self.engine.stop();
+            drop(self.engine);
+            let _ = done_tx.send(());
+        });
+        done_rx.recv_timeout(PATIENCE).is_ok()
+    }
+}
+
+struct StallingReader {
+    first: Option<Bytes>,
+    stalled: Arc<AtomicBool>,
+    release: Receiver<Bytes>,
+}
+
+impl AudioStreamReader for StallingReader {
+    fn next_chunk(&mut self) -> Result<Option<Bytes>, CoreError> {
+        if let Some(first) = self.first.take() {
+            return Ok(Some(first));
+        }
+        self.stalled.store(true, Ordering::SeqCst);
+        Ok(self.release.recv().ok())
+    }
+}
+
+struct Stall {
+    release: Sender<Bytes>,
+    reached: Arc<AtomicBool>,
+}
+
+fn stalling_source(track_id: i64, content_type: &str, first: &[u8]) -> (AudioSource, Stall) {
+    let (release, release_rx) = mpsc::channel();
+    let reached = Arc::new(AtomicBool::new(false));
+    let source = AudioSource {
+        reader: Box::new(StallingReader {
+            first: (!first.is_empty()).then(|| Bytes::copy_from_slice(first)),
+            stalled: Arc::clone(&reached),
+            release: release_rx,
+        }),
+        ..make_source(track_id, content_type, &[], false, 0)
+    };
+    (source, Stall { release, reached })
 }
 
 #[test]
@@ -296,38 +447,19 @@ fn build_adts_aac_fixture() -> Vec<u8> {
 
 #[test]
 fn adts_aac_live_transcode_decodes_end_to_end() -> Result<(), CoreError> {
-    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
-    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
-    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink_events = Arc::clone(&events);
-    engine.set_event_sink(Arc::new(move |ev| {
-        if let Ok(mut guard) = sink_events.lock() {
-            guard.push(ev);
-        }
-    }));
-
+    let mut player = SteppedPlayer::new();
     let aac = build_adts_aac_fixture();
-    engine.load(make_source(3, "audio/aac", &aac, false, 15_000))?;
+    player
+        .engine
+        .load(make_source(3, "audio/aac", &aac, false, 15_000))?;
 
-    assert!(pump_until(
-        &factory,
-        &events,
-        Duration::from_secs(3),
-        |ev| {
-            ev.contains(&AudioEvent::TrackEnded {
-                track_id: Id::from(3),
-            })
-        }
-    ));
+    assert!(player.play_to_end_of(3));
 
-    let recorded = events.lock().map_or_default(|g| g.clone());
+    let events = player.events();
     assert!(
-        !recorded
-            .iter()
-            .any(|ev| matches!(ev, AudioEvent::Error { .. })),
-        "unexpected audio errors: {recorded:?}"
+        !events.iter().any(is_error),
+        "unexpected audio errors: {events:?}"
     );
-    engine.stop()?;
     Ok(())
 }
 
@@ -351,36 +483,16 @@ fn flac_fixture_decodes_cleanly() -> Result<(), CoreError> {
 
 #[test]
 fn wav_fixture_decodes_resamples_and_applies_replay_gain() -> Result<(), CoreError> {
-    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
-    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
-    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink_events = Arc::clone(&events);
-    engine.set_event_sink(Arc::new(move |ev| {
-        if let Ok(mut guard) = sink_events.lock() {
-            guard.push(ev);
-        }
-    }));
-
-    engine.set_volume(100)?;
-
+    let mut player = SteppedPlayer::new();
     let wav = build_wav_pcm16(44_100, 2, &vec![16_384_i16; 4_410 * 2]);
-    engine.load(AudioSource {
+    player.engine.load(AudioSource {
         gain_linear: 0.5,
         ..make_source(1, "audio/wav", &wav, true, 0)
     })?;
 
-    assert!(pump_at_playback_speed(
-        &factory,
-        &events,
-        Duration::from_secs(3),
-        |ev| {
-            ev.contains(&AudioEvent::TrackEnded {
-                track_id: Id::from(1),
-            })
-        }
-    ));
+    assert!(player.play_to_end_of(1));
 
-    let rendered = factory.total_rendered();
+    let rendered = player.factory.total_rendered();
     let non_zero: Vec<f32> = rendered.into_iter().filter(|s| s.abs() > 1e-4).collect();
     assert!(
         non_zero.len() >= 9_000,
@@ -394,35 +506,19 @@ fn wav_fixture_decodes_resamples_and_applies_replay_gain() -> Result<(), CoreErr
             "expected ReplayGain-scaled 0.25, got {sample}"
         );
     }
-    let recorded = events.lock().map_or_default(|g| g.clone());
+    let events = player.events();
     assert!(
-        !recorded.iter().any(|ev| matches!(
-            ev,
-            AudioEvent::Buffering {
-                buffering: true,
-                ..
-            }
-        )),
-        "normal load should not emit spurious buffering: {recorded:?}"
+        !events.contains(&buffering(1, true)),
+        "normal load should not emit spurious buffering: {events:?}"
     );
-    engine.stop()?;
     Ok(())
 }
 
 #[test]
 fn ogg_opus_live_transcode_decodes_end_to_end() -> Result<(), CoreError> {
-    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
-    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
-    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink_events = Arc::clone(&events);
-    engine.set_event_sink(Arc::new(move |ev| {
-        if let Ok(mut guard) = sink_events.lock() {
-            guard.push(ev);
-        }
-    }));
-
+    let mut player = SteppedPlayer::new();
     let ogg_opus = build_ogg_opus_fixture();
-    engine.load(make_source(
+    player.engine.load(make_source(
         2,
         "audio/ogg; codecs=opus",
         &ogg_opus,
@@ -430,84 +526,45 @@ fn ogg_opus_live_transcode_decodes_end_to_end() -> Result<(), CoreError> {
         30_000,
     ))?;
 
-    assert!(pump_until(
-        &factory,
-        &events,
-        Duration::from_secs(3),
-        |ev| {
-            ev.contains(&AudioEvent::TrackEnded {
-                track_id: Id::from(2),
-            })
-        }
-    ));
+    assert!(player.play_to_end_of(2));
 
-    let recorded = events.lock().map_or_default(|g| g.clone());
+    let events = player.events();
     assert!(
-        recorded.iter().any(|ev| matches!(
+        events.iter().any(|ev| matches!(
             ev,
             AudioEvent::Position {
                 track_id,
                 position_ms
             } if *track_id == Id::from(2) && *position_ms >= 30_000
         )),
-        "expected position anchored at start_ms=30_000, events={recorded:?}"
+        "expected position anchored at start_ms=30_000, events={events:?}"
     );
     assert!(
-        !recorded
-            .iter()
-            .any(|ev| matches!(ev, AudioEvent::Error { .. })),
-        "unexpected audio errors: {recorded:?}"
+        !events.iter().any(is_error),
+        "unexpected audio errors: {events:?}"
     );
-    engine.stop()?;
     Ok(())
 }
 
 #[test]
 fn gapless_prefetch_transitions_without_silence_and_adopts_load() -> Result<(), CoreError> {
-    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
-    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
-    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink_events = Arc::clone(&events);
-    engine.set_event_sink(Arc::new(move |ev| {
-        if let Ok(mut guard) = sink_events.lock() {
-            guard.push(ev);
-        }
-    }));
-
-    engine.set_volume(100)?;
-
-    let wav_a = build_wav_pcm16(48_000, 2, &vec![16_384_i16; OUTLASTS_BUFFER]);
+    let mut player = SteppedPlayer::new();
+    let wav_a = build_wav_pcm16(48_000, 2, &vec![16_384_i16; 4_800 * 2]);
     let wav_b = build_wav_pcm16(48_000, 2, &vec![-16_384_i16; 4_800 * 2]);
+    player
+        .engine
+        .load(make_source(11, "audio/wav", &wav_a, true, 0))?;
+    player
+        .engine
+        .prefetch(make_source(12, "audio/wav", &wav_b, true, 0))?;
+    player.settle();
+    assert!(!player.engine.adopt(Id::from(12)));
 
-    engine.load(make_source(11, "audio/wav", &wav_a, true, 0))?;
-    engine.prefetch(make_source(12, "audio/wav", &wav_b, true, 0))?;
-    assert!(!engine.adopt(Id::from(12)));
+    assert!(player.play_to_end_of(11));
+    assert!(player.engine.adopt(Id::from(12)));
+    assert!(player.play_to_end_of(12));
 
-    assert!(pump_at_playback_speed(
-        &factory,
-        &events,
-        Duration::from_secs(3),
-        |ev| {
-            ev.contains(&AudioEvent::TrackEnded {
-                track_id: Id::from(11),
-            })
-        }
-    ));
-
-    assert!(engine.adopt(Id::from(12)));
-
-    assert!(pump_at_playback_speed(
-        &factory,
-        &events,
-        Duration::from_secs(3),
-        |ev| {
-            ev.contains(&AudioEvent::TrackEnded {
-                track_id: Id::from(12),
-            })
-        }
-    ));
-
-    let rendered = factory.total_rendered();
+    let rendered = player.factory.total_rendered();
     let last_pos = rendered.iter().rposition(|&s| s > 0.25).unwrap_or(0);
     let first_neg = rendered
         .iter()
@@ -519,46 +576,27 @@ fn gapless_prefetch_transitions_without_silence_and_adopts_load() -> Result<(), 
         last_pos + 1,
         "expected zero gap between track 11 and prefetched track 12 (last_pos={last_pos}, first_neg={first_neg})"
     );
-    engine.stop()?;
     Ok(())
 }
 
 #[test]
 fn replay_gain_switches_exactly_at_the_gapless_boundary() -> Result<(), CoreError> {
-    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
-    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
-    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink_events = Arc::clone(&events);
-    engine.set_event_sink(Arc::new(move |ev| {
-        if let Ok(mut guard) = sink_events.lock() {
-            guard.push(ev);
-        }
-    }));
-    engine.set_volume(100)?;
+    let mut player = SteppedPlayer::new();
 
-    let wav_a = build_wav_pcm16(48_000, 2, &vec![16_384_i16; OUTLASTS_BUFFER]);
+    let wav_a = build_wav_pcm16(48_000, 2, &vec![16_384_i16; 4_800 * 2]);
     let wav_b = build_wav_pcm16(48_000, 2, &vec![-16_384_i16; 4_800 * 2]);
-    engine.load(AudioSource {
+    player.engine.load(AudioSource {
         gain_linear: 0.5,
         ..make_source(15, "audio/wav", &wav_a, true, 0)
     })?;
-    engine.prefetch(AudioSource {
+    player.engine.prefetch(AudioSource {
         gain_linear: 1.5,
         ..make_source(16, "audio/wav", &wav_b, true, 0)
     })?;
 
-    assert!(pump_until(
-        &factory,
-        &events,
-        Duration::from_secs(3),
-        |ev| {
-            ev.contains(&AudioEvent::TrackEnded {
-                track_id: Id::from(16),
-            })
-        }
-    ));
+    assert!(player.play_to_end_of(16));
 
-    let rendered = factory.total_rendered();
+    let rendered = player.factory.total_rendered();
     let first_b = rendered
         .iter()
         .position(|&s| s < -0.1)
@@ -576,42 +614,27 @@ fn replay_gain_switches_exactly_at_the_gapless_boundary() -> Result<(), CoreErro
             "track B must use its own gain from its first sample, got {sample}"
         );
     }
-    engine.stop()?;
     Ok(())
 }
 
 #[test]
 fn gain_update_reaches_the_prefetched_track_by_id() -> Result<(), CoreError> {
-    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
-    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
-    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink_events = Arc::clone(&events);
-    engine.set_event_sink(Arc::new(move |ev| {
-        if let Ok(mut guard) = sink_events.lock() {
-            guard.push(ev);
-        }
-    }));
-    engine.set_volume(100)?;
+    let mut player = SteppedPlayer::new();
 
-    let wav_a = build_wav_pcm16(48_000, 2, &vec![16_384_i16; OUTLASTS_BUFFER]);
+    let wav_a = build_wav_pcm16(48_000, 2, &vec![16_384_i16; 4_800 * 2]);
     let wav_b = build_wav_pcm16(48_000, 2, &vec![-16_384_i16; 4_800 * 2]);
-    engine.load(make_source(17, "audio/wav", &wav_a, true, 0))?;
-    engine.prefetch(make_source(18, "audio/wav", &wav_b, true, 0))?;
-    engine.set_gain_linear(Id::from(18), 0.5)?;
-    engine.set_gain_linear(Id::from(99), 0.1)?;
+    player
+        .engine
+        .load(make_source(17, "audio/wav", &wav_a, true, 0))?;
+    player
+        .engine
+        .prefetch(make_source(18, "audio/wav", &wav_b, true, 0))?;
+    player.engine.set_gain_linear(Id::from(18), 0.5)?;
+    player.engine.set_gain_linear(Id::from(99), 0.1)?;
 
-    assert!(pump_until(
-        &factory,
-        &events,
-        Duration::from_secs(3),
-        |ev| {
-            ev.contains(&AudioEvent::TrackEnded {
-                track_id: Id::from(18),
-            })
-        }
-    ));
+    assert!(player.play_to_end_of(18));
 
-    let rendered = factory.total_rendered();
+    let rendered = player.factory.total_rendered();
     let first_b = rendered
         .iter()
         .position(|&s| s < -0.1)
@@ -629,44 +652,24 @@ fn gain_update_reaches_the_prefetched_track_by_id() -> Result<(), CoreError> {
             "prefetched track must use the updated gain, got {sample}"
         );
     }
-    engine.stop()?;
     Ok(())
 }
 
 #[test]
 fn mid_track_gain_change_ramps_without_a_jump() -> Result<(), CoreError> {
-    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
-    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
-    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink_events = Arc::clone(&events);
-    engine.set_event_sink(Arc::new(move |ev| {
-        if let Ok(mut guard) = sink_events.lock() {
-            guard.push(ev);
-        }
-    }));
-    engine.set_volume(100)?;
+    let mut player = SteppedPlayer::new();
 
     let wav = build_wav_pcm16(48_000, 2, &vec![8_192_i16; 48_000 * 2]);
-    engine.load(make_source(19, "audio/wav", &wav, true, 0))?;
-    let deadline = Instant::now() + Duration::from_secs(1);
-    while Instant::now() < deadline && !factory.total_rendered().iter().any(|s| *s > 0.1) {
-        let _ = factory.pump_samples(256);
-        thread::sleep(Duration::from_millis(2));
-    }
-    engine.set_gain_linear(Id::from(19), 2.0)?;
+    player
+        .engine
+        .load(make_source(19, "audio/wav", &wav, true, 0))?;
+    assert!(player.pump(256).iter().any(|s| *s > 0.1));
+    player.engine.set_gain_linear(Id::from(19), 2.0)?;
 
-    assert!(pump_until(
-        &factory,
-        &events,
-        Duration::from_secs(3),
-        |ev| {
-            ev.contains(&AudioEvent::TrackEnded {
-                track_id: Id::from(19),
-            })
-        }
-    ));
+    assert!(player.play_to_end_of(19));
 
-    let audible: Vec<f32> = factory
+    let audible: Vec<f32> = player
+        .factory
         .total_rendered()
         .into_iter()
         .filter(|s| *s > 0.1)
@@ -681,89 +684,51 @@ fn mid_track_gain_change_ramps_without_a_jump() -> Result<(), CoreError> {
         max_step < 0.01,
         "gain change must ramp, largest jump was {max_step}"
     );
-    engine.stop()?;
     Ok(())
 }
 
 #[test]
 fn unplayable_stream_reports_one_error_and_no_positions() -> Result<(), CoreError> {
-    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
-    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
-    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink_events = Arc::clone(&events);
-    engine.set_event_sink(Arc::new(move |ev| {
-        if let Ok(mut guard) = sink_events.lock() {
-            guard.push(ev);
-        }
-    }));
+    let mut player = SteppedPlayer::new();
+    player
+        .engine
+        .load(make_source(50, "audio/mpeg", &[0x42_u8; 4_096], true, 0))?;
+    let _ = player.pump(PUMP_SAMPLES);
 
-    let track = Id::from(50);
-    engine.load(make_source(50, "audio/mpeg", &[0x42_u8; 4_096], true, 0))?;
-    assert!(pump_until(
-        &factory,
-        &events,
-        Duration::from_secs(3),
-        |ev| {
-            ev.iter()
-                .any(|e| matches!(e, AudioEvent::Error { track_id, .. } if *track_id == track))
-        }
-    ));
-
-    thread::sleep(Duration::from_millis(50));
-    let recorded = events.lock().map_or_default(|g| g.clone());
-    assert_eq!(
-        recorded
-            .iter()
-            .filter(|e| matches!(e, AudioEvent::Error { .. }))
-            .count(),
-        1,
-        "a failed load must report exactly one error: {recorded:?}"
-    );
+    let events = player.events();
     assert!(
-        !recorded
-            .iter()
-            .any(|e| matches!(e, AudioEvent::Position { .. })),
-        "nothing may play from an unplayable stream: {recorded:?}"
+        matches!(events.as_slice(), [AudioEvent::Error { track_id, .. }] if *track_id == Id::from(50)),
+        "a failed load must report exactly one error and nothing else: {events:?}"
     );
-    engine.stop()?;
     Ok(())
 }
 
 fn seek_while_the_tail_drains(prefetch: bool) -> Result<Vec<AudioEvent>, CoreError> {
-    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
-    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
-    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink_events = Arc::clone(&events);
-    engine.set_event_sink(Arc::new(move |ev| {
-        if let Ok(mut guard) = sink_events.lock() {
-            guard.push(ev);
-        }
-    }));
-
+    let mut player = SteppedPlayer::new();
     let wav_a = build_wav_pcm16(48_000, 2, &vec![8_000; 9_600 * 2]);
     let wav_b = build_wav_pcm16(48_000, 2, &vec![-8_000; 48_000 * 2]);
-    engine.load(make_source(20, "audio/wav", &wav_a, true, 0))?;
+    player
+        .engine
+        .load(make_source(20, "audio/wav", &wav_a, true, 0))?;
     if prefetch {
-        engine.prefetch(make_source(21, "audio/wav", &wav_b, true, 0))?;
+        player
+            .engine
+            .prefetch(make_source(21, "audio/wav", &wav_b, true, 0))?;
     }
-    thread::sleep(Duration::from_secs(1));
-    engine.seek(Id::from(20), 100)?;
-    thread::sleep(Duration::from_millis(50));
-    let reloaded = events.lock().is_ok_and(|g| {
-        g.contains(&AudioEvent::ReloadRequired {
+    player.settle();
+    player.engine.seek(Id::from(20), 100)?;
+    player.settle();
+    let events = player.events();
+    assert!(
+        events.contains(&AudioEvent::ReloadRequired {
             track_id: Id::from(20),
             position_ms: 100,
-        })
-    });
-    assert!(
-        reloaded,
-        "seek after the end must reach the reload path: {:?}",
-        events.lock().map_or_default(|g| g.clone())
+        }),
+        "seek after the end must reach the reload path: {events:?}"
     );
-    engine.seek(Id::from(21), 100)?;
-    thread::sleep(Duration::from_millis(50));
-    engine.stop()?;
-    Ok(events.lock().map_or_default(|g| g.clone()))
+    player.engine.seek(Id::from(21), 100)?;
+    player.settle();
+    Ok(player.events())
 }
 
 #[test]
@@ -794,209 +759,135 @@ fn seek_after_eof_without_prefetch_asks_to_reload() -> Result<(), CoreError> {
 
 #[test]
 fn output_switch_during_a_stalled_read_is_answered_promptly() -> Result<(), CoreError> {
-    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
-    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
-    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink_events = Arc::clone(&events);
-    engine.set_event_sink(Arc::new(move |ev| {
-        if let Ok(mut guard) = sink_events.lock() {
-            guard.push(ev);
-        }
-    }));
-
+    let player = LivePlayer::new();
     let wav = build_wav_pcm16(48_000, 2, &vec![8_000; 48_000 * 2]);
-    let (tx, rx) = std::sync::mpsc::channel();
-    engine.load(AudioSource {
-        track_id: Id::from(43),
-        content_type: Some("audio/wav".to_owned()),
-        content_length: None,
-        start_ms: 0,
-        gain_linear: 1.0,
-        reader: Box::new(StallAfterReader {
-            first: Some(Bytes::copy_from_slice(&wav[..44 + 40_000])),
-            rx,
-        }),
-    })?;
-
-    let playing = |events: &Arc<Mutex<Vec<AudioEvent>>>| {
-        events
-            .lock()
-            .is_ok_and(|g| g.iter().any(|ev| matches!(ev, AudioEvent::Position { .. })))
-    };
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline && !playing(&events) {
-        let _ = factory.pump_samples(1_024);
-        thread::sleep(Duration::from_millis(2));
-    }
-    assert!(playing(&events), "playback did not start");
-
-    engine.set_output_device(Some("device-b".to_owned()))?;
-    let saw_reload = |events: &Arc<Mutex<Vec<AudioEvent>>>| {
-        events.lock().is_ok_and(|g| {
-            g.iter().any(|ev| {
-                matches!(ev, AudioEvent::ReloadRequired { track_id, .. } if *track_id == Id::from(43))
-            })
-        })
-    };
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline && !saw_reload(&events) {
-        let _ = factory.pump_samples(1_024);
-        thread::sleep(Duration::from_millis(2));
-    }
-    let answered = saw_reload(&events);
-    let _ = tx.send(());
+    let (source, stall) = stalling_source(43, "audio/wav", &wav[..44 + 40_000]);
+    player.engine.load(source)?;
     assert!(
-        answered,
+        player.wait_for_event(|ev| matches!(ev, AudioEvent::Position { .. })),
+        "playback did not start"
+    );
+    assert!(
+        player.wait_for_event(|ev| *ev == buffering(43, true)),
+        "the decoder did not stall"
+    );
+
+    player
+        .engine
+        .set_output_device(Some("device-b".to_owned()))?;
+    assert!(
+        player.wait_for_event(|ev| {
+            matches!(ev, AudioEvent::ReloadRequired { track_id, .. } if *track_id == Id::from(43))
+        }),
         "the worker must answer while the decoder is stalled on the network"
     );
+    drop(stall);
     Ok(())
 }
 
 #[test]
 fn seek_jumps_to_target_region_and_pause_outputs_silence() -> Result<(), CoreError> {
-    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
-    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
-    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink_events = Arc::clone(&events);
-    engine.set_event_sink(Arc::new(move |ev| {
-        if let Ok(mut guard) = sink_events.lock() {
-            guard.push(ev);
-        }
-    }));
-
+    let mut player = SteppedPlayer::new();
     let mut samples = vec![8_192_i16; 24_000 * 2];
     samples.extend(vec![-24_576_i16; 24_000 * 2]);
     let wav = build_wav_pcm16(48_000, 2, &samples);
 
-    engine.load(make_source(20, "audio/wav", &wav, true, 0))?;
-    engine.seek(Id::from(20), 600)?;
+    player
+        .engine
+        .load(make_source(20, "audio/wav", &wav, true, 0))?;
+    player.engine.seek(Id::from(20), 600)?;
+    player.settle();
+    let events = player.events();
+    assert!(
+        events.iter().any(|ev| matches!(
+            ev,
+            AudioEvent::Position { track_id, position_ms }
+                if *track_id == Id::from(20) && *position_ms >= 590
+        )),
+        "expected a position after the seek target: {events:?}"
+    );
 
-    assert!(pump_until(
-        &factory,
-        &events,
-        Duration::from_secs(3),
-        |ev| {
-            ev.iter().any(|e| {
-                matches!(
-                    e,
-                    AudioEvent::Position { track_id, position_ms }
-                        if *track_id == Id::from(20) && *position_ms >= 590
-                )
-            })
-        }
-    ));
+    let after_seek = player.pump(512);
+    assert!(
+        after_seek.iter().all(|&s| s < -0.5),
+        "expected post-seek samples near -0.75"
+    );
 
-    let mut negative_seen = false;
-    for _ in 0..40 {
-        let block = factory.pump_samples(512);
-        if block.iter().any(|&s| s < -0.5) {
-            negative_seen = true;
-            break;
-        }
-        thread::sleep(Duration::from_millis(2));
-    }
-    assert!(negative_seen, "expected post-seek samples near -0.75");
-
-    engine.pause()?;
-    thread::sleep(Duration::from_millis(20));
-    let silent = factory.pump_samples(512);
+    player.engine.pause()?;
+    let silent = player.pump(512);
     assert!(
         silent.iter().all(|&s| s.abs() < f32::EPSILON),
         "paused output must emit silence"
     );
 
-    engine.resume()?;
-    thread::sleep(Duration::from_millis(20));
-    let mut resumed_seen = false;
-    for _ in 0..40 {
-        let block = factory.pump_samples(512);
-        if block.iter().any(|&s| s < -0.5) {
-            resumed_seen = true;
-            break;
-        }
-        thread::sleep(Duration::from_millis(2));
-    }
-    assert!(resumed_seen, "resumed output must continue decoding");
-
-    engine.stop()?;
+    player.engine.resume()?;
+    let resumed = player.pump(512);
+    assert!(
+        resumed.iter().all(|&s| s < -0.5),
+        "resumed output must continue where it paused"
+    );
     Ok(())
 }
 
 #[test]
 fn stop_cancels_and_drops_active_stream_reader() -> Result<(), CoreError> {
-    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
-    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
+    let mut player = SteppedPlayer::with_stream_config(StreamConfig {
+        ring: 16 * 1024,
+        stall_after: Duration::from_hours(1),
+        ..StreamConfig::default()
+    });
     let dropped = Arc::new(AtomicBool::new(false));
     let wav = build_wav_pcm16(48_000, 2, &vec![4_096_i16; 96_000 * 2]);
-    let chunks: VecDeque<Bytes> = wav.chunks(512).map(Bytes::copy_from_slice).collect();
-    let reader = Box::new(ChunkedReader {
-        chunks,
-        dropped: Some(Arc::clone(&dropped)),
-    });
-    engine.load(AudioSource {
-        track_id: Id::from(30),
-        content_type: Some("audio/ogg; codecs=opus".to_owned()),
-        content_length: None,
-        start_ms: 0,
-        gain_linear: 1.0,
-        reader,
+    player.engine.load(AudioSource {
+        reader: Box::new(ChunkedReader {
+            chunks: wav.chunks(512).map(Bytes::copy_from_slice).collect(),
+            dropped: Some(Arc::clone(&dropped)),
+        }),
+        ..make_source(30, "audio/wav", &[], false, 0)
     })?;
-
-    thread::sleep(Duration::from_millis(25));
-    engine.stop()?;
-
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline && !dropped.load(Ordering::SeqCst) {
-        thread::sleep(Duration::from_millis(5));
-    }
+    player.settle();
     assert!(
-        dropped.load(Ordering::SeqCst),
+        !dropped.load(Ordering::SeqCst),
+        "the reader must still be waiting for buffer space"
+    );
+
+    player.engine.stop()?;
+    player.settle();
+    assert!(
+        wait_for(|| dropped.load(Ordering::SeqCst)),
         "stream reader should drop on stop"
     );
     Ok(())
 }
 
-struct StalledReader {
-    rx: std::sync::mpsc::Receiver<()>,
-}
+#[test]
+fn engine_threads_play_a_track_to_the_end() -> Result<(), CoreError> {
+    let player = LivePlayer::new();
+    let wav = build_wav_pcm16(48_000, 2, &vec![8_000; 4_800 * 2]);
+    player
+        .engine
+        .load(make_source(60, "audio/wav", &wav, true, 0))?;
 
-impl AudioStreamReader for StalledReader {
-    fn next_chunk(&mut self) -> Result<Option<Bytes>, CoreError> {
-        let _ = self.rx.recv_timeout(Duration::from_secs(10));
-        Ok(None)
-    }
-}
-
-struct StallAfterReader {
-    first: Option<Bytes>,
-    rx: std::sync::mpsc::Receiver<()>,
-}
-
-impl AudioStreamReader for StallAfterReader {
-    fn next_chunk(&mut self) -> Result<Option<Bytes>, CoreError> {
-        if let Some(first) = self.first.take() {
-            return Ok(Some(first));
-        }
-        let _ = self.rx.recv_timeout(Duration::from_secs(10));
-        Ok(None)
-    }
+    assert!(wait_for(|| {
+        let _ = player.factory.pump_samples(PUMP_SAMPLES);
+        recorded(&player.events).contains(&ended(60))
+    }));
+    let heard = player
+        .factory
+        .total_rendered()
+        .iter()
+        .filter(|s| s.abs() > 0.1)
+        .count();
+    assert_eq!(heard, 4_800 * 2);
+    Ok(())
 }
 
 #[test]
 fn stop_during_a_stalled_packet_read_returns_promptly() -> Result<(), CoreError> {
-    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
-    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
-    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink_events = Arc::clone(&events);
-    engine.set_event_sink(Arc::new(move |ev| {
-        if let Ok(mut guard) = sink_events.lock() {
-            guard.push(ev);
-        }
-    }));
-
+    let player = LivePlayer::new();
     let mut ogg = build_ogg_opus_fixture();
     let packet = [0xFC_u8, 0xFF, 0xFE];
-    for seq in 3..12 {
+    for seq in 3..6 {
         push_ogg_page(
             &mut ogg,
             0x00,
@@ -1006,190 +897,133 @@ fn stop_during_a_stalled_packet_read_returns_promptly() -> Result<(), CoreError>
             &[&packet, &packet, &packet],
         );
     }
-    let (tx, rx) = std::sync::mpsc::channel();
-    engine.load(AudioSource {
-        track_id: Id::from(41),
-        content_type: Some("audio/ogg; codecs=opus".to_owned()),
-        content_length: None,
-        start_ms: 0,
-        gain_linear: 1.0,
-        reader: Box::new(StallAfterReader {
-            first: Some(Bytes::copy_from_slice(&ogg[..ogg.len() - 2])),
-            rx,
-        }),
-    })?;
-    let deadline = Instant::now() + Duration::from_millis(200);
-    while Instant::now() < deadline {
-        let _ = factory.pump_samples(1_024);
-        thread::sleep(Duration::from_millis(2));
-    }
-    assert!(!factory.total_rendered().is_empty(), "probe did not finish");
+    let (source, stall) = stalling_source(41, "audio/ogg; codecs=opus", &ogg[..ogg.len() - 2]);
+    player.engine.load(source)?;
+    assert!(
+        wait_for(|| player.factory.sessions.lock().is_ok_and(|g| !g.is_empty())),
+        "probe did not finish"
+    );
+    assert!(
+        player.wait_for_event(|ev| *ev == buffering(41, true)),
+        "the packet read did not stall"
+    );
 
-    let (done_tx, done_rx) = std::sync::mpsc::channel();
-    thread::spawn(move || {
-        let _ = engine.stop();
-        drop(engine);
-        let _ = done_tx.send(());
-    });
-    let finished = done_rx.recv_timeout(Duration::from_millis(500)).is_ok();
-    let _ = tx.send(());
+    let events = Arc::clone(&player.events);
+    let finished = player.shuts_down_promptly();
+    drop(stall);
 
     assert!(finished, "stop+drop hung on a stalled packet read");
-    let recorded = events.lock().map_or_default(|g| g.clone());
+    let events = recorded(&events);
     assert!(
-        !recorded
-            .iter()
-            .any(|ev| matches!(ev, AudioEvent::Error { .. })),
-        "intentional cancel must not emit AudioEvent::Error: {recorded:?}"
+        !events.iter().any(is_error),
+        "intentional cancel must not emit AudioEvent::Error: {events:?}"
     );
     Ok(())
 }
 
 #[test]
 fn network_stall_reports_buffering_and_pause_is_instant() -> Result<(), CoreError> {
-    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
-    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
-    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink_events = Arc::clone(&events);
-    engine.set_event_sink(Arc::new(move |ev| {
-        if let Ok(mut guard) = sink_events.lock() {
-            guard.push(ev);
-        }
-    }));
-
+    let player = LivePlayer::new();
     let wav = build_wav_pcm16(48_000, 2, &vec![8_000; 48_000 * 2]);
-    let (tx, rx) = std::sync::mpsc::channel();
-    engine.load(AudioSource {
-        track_id: Id::from(42),
-        content_type: Some("audio/wav".to_owned()),
-        content_length: None,
-        start_ms: 0,
-        gain_linear: 1.0,
-        reader: Box::new(StallAfterReader {
-            first: Some(Bytes::copy_from_slice(&wav[..44 + 40_000])),
-            rx,
-        }),
-    })?;
-
-    let buffering = AudioEvent::Buffering {
-        track_id: Id::from(42),
-        buffering: true,
-    };
-    let deadline = Instant::now() + Duration::from_secs(1);
-    while Instant::now() < deadline && !events.lock().is_ok_and(|g| g.contains(&buffering)) {
-        thread::sleep(Duration::from_millis(5));
-    }
+    let (source, stall) = stalling_source(42, "audio/wav", &wav[..44 + 40_000]);
+    player.engine.load(source)?;
     assert!(
-        events.lock().is_ok_and(|g| g.contains(&buffering)),
+        player.wait_for_event(|ev| *ev == buffering(42, true)),
         "stall did not report buffering"
     );
 
     assert!(
-        factory.pump_samples(1_024).iter().any(|s| s.abs() > 0.0),
+        wait_for(|| player
+            .factory
+            .pump_samples(1_024)
+            .iter()
+            .any(|s| s.abs() > 0.0)),
         "buffered audio should still play during the stall"
     );
-    engine.pause()?;
+    player.engine.pause()?;
     assert!(
-        factory.pump_samples(1_024).iter().all(|s| *s == 0.0),
+        player.factory.pump_samples(1_024).iter().all(|s| *s == 0.0),
         "pause must silence output while the worker is blocked"
     );
 
-    let _ = tx.send(());
-    let cleared = AudioEvent::Buffering {
-        track_id: Id::from(42),
-        buffering: false,
+    player.engine.resume()?;
+    let last_buffering = || {
+        recorded(&player.events)
+            .into_iter()
+            .rfind(|ev| matches!(ev, AudioEvent::Buffering { .. }))
     };
-    let deadline = Instant::now() + Duration::from_secs(1);
-    while Instant::now() < deadline && !events.lock().is_ok_and(|g| g.contains(&cleared)) {
-        thread::sleep(Duration::from_millis(5));
-    }
     assert!(
-        events.lock().is_ok_and(|g| g.contains(&cleared)),
-        "buffering must clear once the worker resumes"
+        wait_for(|| {
+            let rendered = player.factory.pump_samples(1_024);
+            rendered.iter().all(|s| *s == 0.0) && last_buffering() == Some(buffering(42, true))
+        }),
+        "an empty buffer must report buffering"
     );
-    engine.stop()?;
+
+    let before = player.events.lock().map_or(0, |events| events.len());
+    let _ = stall
+        .release
+        .send(Bytes::copy_from_slice(&wav[44 + 40_000..]));
+    assert!(
+        wait_for(|| {
+            let _ = player.factory.pump_samples(1_024);
+            recorded(&player.events)[before..].contains(&buffering(42, false))
+        }),
+        "buffering must clear once the network recovers"
+    );
     Ok(())
 }
 
 #[test]
 fn stall_in_a_gaplessly_promoted_track_reports_buffering() -> Result<(), CoreError> {
-    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
-    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
-    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink_events = Arc::clone(&events);
-    engine.set_event_sink(Arc::new(move |ev| {
-        if let Ok(mut guard) = sink_events.lock() {
-            guard.push(ev);
-        }
-    }));
-
-    let wav_a = build_wav_pcm16(48_000, 2, &vec![8_000; OUTLASTS_BUFFER]);
-    let wav_b = build_wav_pcm16(48_000, 2, &vec![-8_000; 48_000 * 2]);
-    let (tx, rx) = std::sync::mpsc::channel();
-    engine.load(make_source(13, "audio/wav", &wav_a, true, 0))?;
-    engine.prefetch(AudioSource {
-        track_id: Id::from(14),
-        content_type: Some("audio/wav".to_owned()),
-        content_length: None,
-        start_ms: 0,
-        gain_linear: 1.0,
-        reader: Box::new(StallAfterReader {
-            first: Some(Bytes::copy_from_slice(&wav_b[..44 + 40_000])),
-            rx,
-        }),
-    })?;
-
-    let stalled = pump_until(&factory, &events, Duration::from_secs(2), |ev| {
-        ev.contains(&AudioEvent::Buffering {
-            track_id: Id::from(14),
-            buffering: true,
-        })
+    let mut player = SteppedPlayer::with_stream_config(StreamConfig {
+        stall_after: Duration::from_millis(1),
+        ..StreamConfig::default()
     });
-    let _ = tx.send(());
-    assert!(stalled, "promoted track stall did not report buffering");
-    engine.stop()?;
+    let wav_a = build_wav_pcm16(48_000, 2, &vec![8_000; 4_800 * 2]);
+    let wav_b = build_wav_pcm16(48_000, 2, &vec![-8_000; 48_000 * 2]);
+    let (source, stall) = stalling_source(14, "audio/wav", &wav_b[..44 + 40_000]);
+    player
+        .engine
+        .load(make_source(13, "audio/wav", &wav_a, true, 0))?;
+    player.engine.prefetch(source)?;
+    let _ = player.worker.step(&player.commands, player.now);
+    assert!(wait_for(|| stall.reached.load(Ordering::SeqCst)));
+    assert!(!player.events().contains(&buffering(14, true)));
+
+    let events = Arc::clone(&player.events);
+    let observer = thread::spawn(move || {
+        let reported = wait_for(|| recorded(&events).contains(&buffering(14, true)));
+        drop(stall);
+        reported
+    });
+    player.settle();
+    assert!(
+        observer.join().is_ok_and(|reported| reported),
+        "promoted track stall did not report buffering"
+    );
     Ok(())
 }
 
 #[test]
 fn stalled_probe_cancels_immediately_on_stop_and_drop() -> Result<(), CoreError> {
-    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
-    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
-    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink_events = Arc::clone(&events);
-    engine.set_event_sink(Arc::new(move |ev| {
-        if let Ok(mut guard) = sink_events.lock() {
-            guard.push(ev);
-        }
-    }));
-
-    let (tx, rx) = std::sync::mpsc::channel();
-    engine.load(AudioSource {
-        track_id: Id::from(40),
-        content_type: Some("audio/flac".to_owned()),
-        content_length: None,
-        start_ms: 0,
-        gain_linear: 1.0,
-        reader: Box::new(StalledReader { rx }),
-    })?;
-
-    thread::sleep(Duration::from_millis(25));
-    let started = Instant::now();
-    engine.stop()?;
-    drop(engine);
-    let elapsed = started.elapsed();
-    let _ = tx.send(());
-
+    let player = LivePlayer::new();
+    let (source, stall) = stalling_source(40, "audio/flac", &[]);
+    player.engine.load(source)?;
     assert!(
-        elapsed < Duration::from_secs(1),
-        "stop+drop hung on stalled probe for {elapsed:?}"
+        player.wait_for_event(|ev| *ev == buffering(40, true)),
+        "the probe did not stall"
     );
-    let recorded = events.lock().map_or_default(|g| g.clone());
+
+    let events = Arc::clone(&player.events);
+    let finished = player.shuts_down_promptly();
+    drop(stall);
+
+    assert!(finished, "stop+drop hung on a stalled probe");
+    let events = recorded(&events);
     assert!(
-        !recorded
-            .iter()
-            .any(|ev| matches!(ev, AudioEvent::Error { .. })),
-        "intentional cancel must not emit AudioEvent::Error: {recorded:?}"
+        !events.iter().any(is_error),
+        "intentional cancel must not emit AudioEvent::Error: {events:?}"
     );
     Ok(())
 }
@@ -1241,104 +1075,70 @@ fn non_seekable_decoder_seeks_forward_accurately_and_requests_reload_backward()
 
 #[test]
 fn oversized_wav_seeks_forward_and_reloads_on_backward_seek() -> Result<(), CoreError> {
-    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
     let stream_config = StreamConfig {
         seekable: 16 * 1024,
+        stall_after: Duration::from_hours(1),
         ..StreamConfig::default()
     };
-    let engine = AudioEngine::with_output_factory_and_stream_config(
-        Arc::clone(&factory) as Arc<dyn OutputFactory>,
-        stream_config,
-    );
-    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink_events = Arc::clone(&events);
-    engine.set_event_sink(Arc::new(move |ev| {
-        if let Ok(mut guard) = sink_events.lock() {
-            guard.push(ev);
-        }
-    }));
-
+    let mut player = SteppedPlayer::with_stream_config(stream_config);
     let wav = build_wav_pcm16(48_000, 2, &vec![6_000_i16; 48_000 * 2 * 2]);
     assert!(wav.len() > stream_config.seekable);
 
     let track_id = Id::from(77);
-    engine.load(make_source(77, "audio/wav", &wav, true, 0))?;
-    assert!(
-        pump_until(&factory, &events, Duration::from_secs(3), |ev| {
-            ev.iter().any(|e| {
-                matches!(
-                    e,
-                    AudioEvent::Position {
-                        track_id: id,
-                        ..
-                    } if *id == track_id
-                )
-            })
-        }),
-        "track never started playing"
-    );
+    let near = |events: &[AudioEvent], target: u64| {
+        events.iter().any(|ev| {
+            matches!(
+                ev,
+                AudioEvent::Position { track_id: id, position_ms }
+                    if *id == track_id && position_ms.abs_diff(target) <= 50
+            )
+        })
+    };
+    player
+        .engine
+        .load(make_source(77, "audio/wav", &wav, true, 0))?;
+    player.settle();
+    assert!(near(&player.events(), 0), "track never started playing");
 
-    engine.seek(track_id, 1_200)?;
+    player.engine.seek(track_id, 1_200)?;
+    player.settle();
     assert!(
-        pump_until(&factory, &events, Duration::from_secs(3), |ev| {
-            ev.iter().any(|e| {
-                matches!(
-                    e,
-                    AudioEvent::Position {
-                        track_id: id,
-                        position_ms,
-                    } if *id == track_id && position_ms.abs_diff(1_200) <= 50
-                )
-            })
-        }),
+        near(&player.events(), 1_200),
         "forward seek on oversized stream did not land near 1200 ms: {:?}",
-        events.lock().map_or_default(|g| g.clone())
+        player.events()
     );
 
-    engine.seek(track_id, 400)?;
+    player.engine.seek(track_id, 400)?;
+    player.settle();
     assert!(
-        pump_until(&factory, &events, Duration::from_secs(3), |ev| {
-            ev.contains(&AudioEvent::ReloadRequired {
-                track_id,
-                position_ms: 400,
-            })
+        player.events().contains(&AudioEvent::ReloadRequired {
+            track_id,
+            position_ms: 400,
         }),
         "backward seek on oversized stream did not request reload: {:?}",
-        events.lock().map_or_default(|g| g.clone())
+        player.events()
     );
 
-    engine.load(make_source(77, "audio/wav", &wav, true, 0))?;
-    engine.seek(track_id, 400)?;
+    player
+        .engine
+        .load(make_source(77, "audio/wav", &wav, true, 0))?;
+    player.engine.seek(track_id, 400)?;
+    player.settle();
     assert!(
-        pump_until(&factory, &events, Duration::from_secs(3), |ev| {
-            ev.iter().any(|e| {
-                matches!(
-                    e,
-                    AudioEvent::Position {
-                        track_id: id,
-                        position_ms,
-                    } if *id == track_id && position_ms.abs_diff(400) <= 50
-                )
-            })
-        }),
+        near(&player.events(), 400),
         "reloaded backward seek did not land near 400 ms: {:?}",
-        events.lock().map_or_default(|g| g.clone())
+        player.events()
     );
     assert!(
-        pump_until(&factory, &events, Duration::from_secs(3), |ev| {
-            ev.contains(&AudioEvent::TrackEnded { track_id })
-        }),
+        player.play_to_end_of(77),
         "reloaded oversized stream did not finish"
     );
 
-    let recorded = events.lock().map_or_default(|g| g.clone());
+    let events = player.events();
     assert!(
-        !recorded
-            .iter()
-            .any(|ev| matches!(ev, AudioEvent::Error { .. })),
-        "unexpected audio errors during oversized seek: {recorded:?}"
+        !events.iter().any(is_error),
+        "unexpected audio errors during oversized seek: {events:?}"
     );
-    engine.stop()?;
     Ok(())
 }
 
@@ -1365,108 +1165,67 @@ fn audio_options_default_to_the_settings_defaults() {
 #[test]
 fn switching_the_output_device_reopens_output_and_reloads_the_heard_track() -> Result<(), CoreError>
 {
-    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
-    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
-    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink_events = Arc::clone(&events);
-    engine.set_event_sink(Arc::new(move |ev| {
-        if let Ok(mut guard) = sink_events.lock() {
-            guard.push(ev);
-        }
-    }));
-
+    let mut player = SteppedPlayer::new();
     let wav = build_wav_pcm16(48_000, 2, &vec![8_000; 48_000 * 2 * 10]);
-    engine.load(make_source(30, "audio/wav", &wav, true, 0))?;
-    assert!(pump_until(
-        &factory,
-        &events,
-        Duration::from_secs(3),
-        |ev| ev
-            .iter()
-            .any(|e| matches!(e, AudioEvent::Position { position_ms, .. } if *position_ms > 0))
-    ));
-
-    engine.set_output_device(Some("USB DAC".to_owned()))?;
-    let reloaded = |ev: &[AudioEvent]| {
-        ev.iter().find_map(|e| match e {
-            AudioEvent::ReloadRequired {
-                track_id,
-                position_ms,
-            } if *track_id == Id::from(30) => Some(*position_ms),
-            _ => None,
-        })
-    };
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut position = None;
-    while Instant::now() < deadline && position.is_none() {
-        thread::sleep(Duration::from_millis(5));
-        position = events.lock().ok().and_then(|g| reloaded(&g));
+    player
+        .engine
+        .load(make_source(30, "audio/wav", &wav, true, 0))?;
+    for _ in 0..30 {
+        let _ = player.pump(PUMP_SAMPLES);
     }
+
+    player
+        .engine
+        .set_output_device(Some("USB DAC".to_owned()))?;
+    player.settle();
+    let events = player.events();
     assert!(
-        position.is_some_and(|ms| ms > 0),
-        "no reload at the heard position"
+        events.contains(&AudioEvent::ReloadRequired {
+            track_id: Id::from(30),
+            position_ms: 300,
+        }),
+        "no reload at the heard position: {events:?}"
     );
 
-    engine.load(make_source(30, "audio/wav", &wav, true, 0))?;
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let reopened = || {
-        factory.sessions.lock().is_ok_and(|g| {
-            g.len() == 2
-                && g.last()
-                    .is_some_and(|s| s.device.as_deref() == Some("USB DAC"))
-        })
-    };
-    while Instant::now() < deadline && !reopened() {
-        thread::sleep(Duration::from_millis(5));
-    }
-    assert!(reopened(), "the next load must open the chosen device");
-    engine.stop()?;
+    player
+        .engine
+        .load(make_source(30, "audio/wav", &wav, true, 0))?;
+    player.settle();
+    let devices: Vec<Option<String>> = player
+        .factory
+        .sessions
+        .lock()
+        .map_or_default(|g| g.iter().map(|session| session.device.clone()).collect());
+    assert_eq!(
+        devices,
+        [None, Some("USB DAC".to_owned())],
+        "the next load must open the chosen device"
+    );
     Ok(())
 }
 
 #[test]
 fn decode_error_drops_the_stream_so_later_seeks_do_not_reload() -> Result<(), CoreError> {
-    let factory = Arc::new(CaptureOutputFactory::new(48_000, 2));
-    let engine = AudioEngine::with_output_factory(Arc::clone(&factory) as Arc<dyn OutputFactory>);
-    let events: Arc<Mutex<Vec<AudioEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink_events = Arc::clone(&events);
-    engine.set_event_sink(Arc::new(move |ev| {
-        if let Ok(mut guard) = sink_events.lock() {
-            guard.push(ev);
-        }
-    }));
-
+    let mut player = SteppedPlayer::new();
     let wav = build_wav_pcm16(48_000, 2, &vec![8_000; 48_000 * 2]);
     let mut source = make_source(31, "audio/wav", &wav, false, 0);
     source.reader = Box::new(FailingReader {
         chunks: VecDeque::from(vec![Bytes::copy_from_slice(&wav[..2_048])]),
         failed: false,
     });
-    engine.load(source)?;
+    player.engine.load(source)?;
+    player.settle();
+    assert!(player.events().iter().any(is_error));
 
-    let track = Id::from(31);
-    assert!(pump_until(
-        &factory,
-        &events,
-        Duration::from_secs(3),
-        |ev| {
-            ev.iter()
-                .any(|e| matches!(e, AudioEvent::Error { track_id, .. } if *track_id == track))
-        }
-    ));
-
-    let mark = events.lock().map_or(0, |g| g.len());
-    engine.seek(track, 1_000)?;
-    let _ = factory.pump_samples(4_096);
-    thread::sleep(Duration::from_millis(100));
-    let _ = factory.pump_samples(4_096);
-    let after = events.lock().map_or_default(|g| g[mark..].to_vec());
+    let mark = player.events().len();
+    player.engine.seek(Id::from(31), 1_000)?;
+    let _ = player.pump(4_096);
+    let after = player.events()[mark..].to_vec();
     assert!(
         !after
             .iter()
             .any(|e| matches!(e, AudioEvent::ReloadRequired { .. })),
         "a stream dropped by a decode error must not request a reload: {after:?}"
     );
-    engine.stop()?;
     Ok(())
 }

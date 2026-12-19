@@ -4,7 +4,6 @@ use claveso_sdk::ConnectState;
 use claveso_sdk::protocol::{HistoryKind, Id, Playback, SessionCommand, SessionState};
 
 use super::CoreActor;
-use crate::clock::now_unix_ms;
 use crate::config::{MAX_PREAMP_DB, MIN_PREAMP_DB};
 use crate::history::counts_as_listen;
 use crate::playback::{
@@ -87,7 +86,7 @@ impl CoreActor {
                 if let Some(active) = &mut self.active_playback {
                     active.paused = true;
                 }
-                self.listen_tracker.mark_paused(now_unix_ms());
+                self.listen_tracker.mark_paused(self.clock.now_ms());
                 self.anchor_local_position();
             }
             PlaybackAction::Resume => {
@@ -98,7 +97,7 @@ impl CoreActor {
                 if let Some(active) = &mut self.active_playback {
                     active.paused = false;
                 }
-                self.listen_tracker.mark_playing(now_unix_ms());
+                self.listen_tracker.mark_playing(self.clock.now_ms());
                 self.anchor_local_position();
             }
             PlaybackAction::Seek { position_ms } => {
@@ -128,7 +127,7 @@ impl CoreActor {
                         self.shared.update_snapshot(|snapshot| {
                             snapshot.playback.local_position = Some(LocalPosition {
                                 position_ms,
-                                anchored_at_ms: now_unix_ms(),
+                                anchored_at_ms: self.clock.now_ms(),
                             });
                         });
                     }
@@ -191,7 +190,7 @@ impl CoreActor {
             let _ = self.audio.pause();
         }
 
-        let now = now_unix_ms();
+        let now = self.clock.now_ms();
         if !is_seek_reload
             && let Some(prior) = self.listen_tracker.start_track(track_id, now, !paused)
         {
@@ -311,9 +310,9 @@ impl CoreActor {
                 let queue_index = active.queue_index;
                 let position_ms = active.position_ms;
                 if buffering {
-                    self.listen_tracker.mark_paused(now_unix_ms());
+                    self.listen_tracker.mark_paused(self.clock.now_ms());
                 } else if !active.paused {
-                    self.listen_tracker.mark_playing(now_unix_ms());
+                    self.listen_tracker.mark_playing(self.clock.now_ms());
                 }
                 self.shared.update_snapshot(|snapshot| {
                     snapshot.playback.buffering = buffering;
@@ -376,7 +375,10 @@ impl CoreActor {
             self.active_playback = Some(active);
             return;
         }
-        if let Some(mut entry) = self.listen_tracker.finish(HistoryKind::Play, now_unix_ms()) {
+        if let Some(mut entry) = self
+            .listen_tracker
+            .finish(HistoryKind::Play, self.clock.now_ms())
+        {
             let duration = track_duration(&self.shared.snapshot_arc(), active.track_id);
             entry.kind = self.listen_kind(entry.kind, entry.listened_ms, duration);
             self.record_completed_history(&entry);
@@ -395,7 +397,7 @@ impl CoreActor {
         let _ = self.audio.stop();
         let track_id = self.active_playback.take().map(|active| active.track_id);
         self.prefetched_track = None;
-        if let Some(mut entry) = self.listen_tracker.finish(kind, now_unix_ms())
+        if let Some(mut entry) = self.listen_tracker.finish(kind, self.clock.now_ms())
             && let Some(profile) = &self.active_profile
         {
             let duration = track_id.and_then(|id| track_duration(&self.shared.snapshot_arc(), id));
@@ -406,12 +408,12 @@ impl CoreActor {
     }
 
     fn anchor_local_position(&self) {
-        let now = now_unix_ms();
+        let now = self.clock.now_ms();
         let position_ms = self
             .active_playback
             .as_ref()
             .map(|active| active.position_ms)
-            .or_else(|| self.shared.snapshot_arc().current_position_ms());
+            .or_else(|| self.shared.snapshot_arc().playback_position_ms(now));
         let Some(position_ms) = position_ms else {
             return;
         };
@@ -479,7 +481,7 @@ impl CoreActor {
                                 &profile.id,
                                 album.id,
                                 Some(256),
-                                now_unix_ms(),
+                                self.clock.now_ms(),
                             );
                             cached.path
                         })
@@ -495,7 +497,9 @@ impl CoreActor {
         });
         let _ = self.media_controls.set_metadata(metadata.as_ref());
 
-        let position_ms = snapshot.current_position_ms().unwrap_or(0);
+        let position_ms = snapshot
+            .playback_position_ms(self.clock.now_ms())
+            .unwrap_or(0);
         let playback_state = match snapshot.connect.session.playback {
             Playback::Stopped => MediaPlaybackState::Stopped,
             Playback::Playing { .. } => MediaPlaybackState::Playing { position_ms },

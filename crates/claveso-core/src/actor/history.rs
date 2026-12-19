@@ -5,7 +5,6 @@ use tracing::warn;
 
 use super::{CoreActor, Reply};
 use crate::CoreError;
-use crate::clock::now_unix_ms;
 use crate::config::ProfileId;
 use crate::storage::PendingHistoryRow;
 
@@ -67,7 +66,7 @@ impl CoreActor {
         };
         let profile_id = profile.id.clone();
         let gateway = Arc::clone(gateway);
-        let now = now_unix_ms();
+        let now = self.clock.now_ms();
         let batch =
             match self
                 .store

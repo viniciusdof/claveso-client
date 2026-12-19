@@ -97,6 +97,7 @@ impl Core {
             snapshot: RwLock::new(Arc::new(initial)),
             subscribers: Mutex::new(Vec::new()),
             on_wake: adapters.on_wake.clone(),
+            replies: InFlight::default(),
         });
 
         let (cmd_tx, cmd_rx) = tokio_mpsc::channel(COMMAND_CHANNEL_CAPACITY);
@@ -179,6 +180,13 @@ impl CoreHandle {
         EventSubscription { rx }
     }
 
+    /// Number of background replies the actor has not applied yet, excluding playlist replies.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn replies_in_flight(&self) -> usize {
+        Arc::strong_count(&self.inner.shared.replies) - 1
+    }
+
     /// Shuts down the actor and stops the encapsulated Tokio runtime.
     pub fn shutdown(&self) {
         self.inner.shutdown();
@@ -235,14 +243,21 @@ impl Drop for CoreInner {
     }
 }
 
+pub(crate) type InFlight = Arc<()>;
+
 pub(crate) struct SharedState {
     snapshot: RwLock<Arc<AppSnapshot>>,
     // Unbounded is safe: snapshot changes only wake, so events scale with dispatched commands.
     subscribers: Mutex<Vec<mpsc::Sender<Event>>>,
     on_wake: Option<WakeupCallback>,
+    replies: InFlight,
 }
 
 impl SharedState {
+    pub(crate) fn track_reply(&self) -> InFlight {
+        Arc::clone(&self.replies)
+    }
+
     pub(crate) fn snapshot_arc(&self) -> Arc<AppSnapshot> {
         self.snapshot.read().map_or_else(
             |poisoned| Arc::clone(&poisoned.into_inner()),

@@ -99,12 +99,4 @@ impl AudioEngine {
     pub(crate) fn with_output_factory(output_factory: Arc<dyn OutputFactory>) -> Self {
         Self::spawn(output_factory, StreamConfig::default())
     }
-
-    #[cfg(test)]
-    pub(crate) fn with_output_factory_and_stream_config(
-        output_factory: Arc<dyn OutputFactory>,
-        stream_config: StreamConfig,
-    ) -> Self {
-        Self::spawn(output_factory, stream_config)
-    }
 }

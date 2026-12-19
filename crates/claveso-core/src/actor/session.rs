@@ -4,7 +4,6 @@ use claveso_sdk::protocol::{HistoryKind, Playback, Repeat, SessionCommand, Sessi
 use claveso_sdk::{ConnectState, ConnectStatus as SdkConnectStatus};
 
 use super::CoreActor;
-use crate::clock::now_unix_ms;
 use crate::format::track_duration_ms;
 use crate::playback::{reconcile_connect, toggle_command};
 use crate::ports::GatewayConnect;
@@ -84,7 +83,7 @@ impl CoreActor {
     pub(super) async fn on_connect_state(&mut self, state: ConnectState) {
         let is_active =
             self.config.player_mode && state.session.active_device == Some(state.device_id);
-        let server_now_ms = state.server_now_ms();
+        let server_now_ms = self.server_now_ms(state.clock_offset_ms);
         let current_track_id = state
             .session
             .playback
@@ -148,12 +147,15 @@ impl CoreActor {
     pub(super) fn live_session(&self) -> (SessionState, i64) {
         if let Some(connect) = &self.active_connect {
             let state = connect.state();
-            let now = state.server_now_ms();
-            return (state.session, now);
+            return (state.session, self.server_now_ms(state.clock_offset_ms));
         }
         let snapshot = self.shared.snapshot_arc();
-        let now = now_unix_ms().saturating_add(snapshot.connect.clock_offset_ms);
+        let now = self.server_now_ms(snapshot.connect.clock_offset_ms);
         (snapshot.connect.session.clone(), now)
+    }
+
+    fn server_now_ms(&self, clock_offset_ms: i64) -> i64 {
+        self.clock.now_ms().saturating_add(clock_offset_ms)
     }
 
     pub(super) fn to_session_command(&self, command: &Command) -> Option<SessionCommand> {
