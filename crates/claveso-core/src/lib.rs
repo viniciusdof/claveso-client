@@ -11,6 +11,7 @@ pub mod format;
 mod gateway;
 mod handle;
 mod history;
+pub mod i18n;
 mod paging;
 mod playback;
 mod ports;
@@ -21,6 +22,8 @@ mod storage;
 #[cfg(feature = "test-support")]
 pub mod testing;
 pub mod theme;
+
+rust_i18n::i18n!("locales", fallback = "en");
 
 pub use claveso_sdk::protocol;
 pub use command::{Command, RequestId, SecretString};
@@ -130,7 +133,7 @@ mod tests {
         ));
         assert!(matches!(
             Command::sign_in_form("http://x", "alice", SecretString::new(""), "Home"),
-            Err(CoreError::Validation(_))
+            Err(CoreError::SignInIncomplete)
         ));
         Ok(())
     }

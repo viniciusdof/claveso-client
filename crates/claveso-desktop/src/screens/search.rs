@@ -1,5 +1,4 @@
 use claveso_core::Command;
-use claveso_core::format as fmt;
 use rune::{El, col, row, text};
 
 use crate::state::AppState;
@@ -14,19 +13,17 @@ const ARTIST_LIMIT: usize = 6;
 
 pub(crate) fn view(state: &AppState) -> El {
     let p = state.palette();
+    let l = state.locale();
     let out = col().key("search-view").w_full().gap(space::XL);
     let Some(res) = &state.library.search_results else {
-        return out.child(placeholder_text(
-            "Type a query in the search bar above and press Enter.",
-            p,
-        ));
+        return out.child(placeholder_text(l.t("common.search_prompt"), p));
     };
     let mut out = out.child(
         text(format!(
             "{} · {} · {}",
-            fmt::plural(res.tracks.len(), "track"),
-            fmt::plural(res.albums.len(), "album"),
-            fmt::plural(res.artists.len(), "artist")
+            l.count("format.tracks", res.tracks.len()),
+            l.count("format.albums", res.albums.len()),
+            l.count("format.artists", res.artists.len())
         ))
         .font(MONO_SM)
         .color(p.faint),
@@ -55,7 +52,9 @@ pub(crate) fn view(state: &AppState) -> El {
                 ))
             },
         );
-        out = out.child(section_title("Tracks", p)).child(list);
+        out = out
+            .child(section_title(l.t("common.tracks"), p))
+            .child(list);
     }
     if !res.albums.is_empty() {
         let cards = res.albums.iter().take(CARD_LIMIT).fold(
@@ -66,7 +65,9 @@ pub(crate) fn view(state: &AppState) -> El {
                 .gap(space::LG),
             |acc, album| acc.child(album_card(state, "search-album", album)),
         );
-        out = out.child(section_title("Albums", p)).child(cards);
+        out = out
+            .child(section_title(l.t("common.albums"), p))
+            .child(cards);
     }
     if !res.artists.is_empty() {
         let cards = res.artists.iter().take(ARTIST_LIMIT).fold(
@@ -77,14 +78,16 @@ pub(crate) fn view(state: &AppState) -> El {
                 .gap(space::XL),
             |acc, artist| acc.child(artist_card("search-artist", artist, p)),
         );
-        out = out.child(section_title("Artists", p)).child(cards);
+        out = out
+            .child(section_title(l.t("common.artists"), p))
+            .child(cards);
     }
     if state.library.search_next.is_some() {
         out = out.child(
             media_row(
                 MediaRow {
                     key: "search-load-more".to_owned(),
-                    title: "Load more".to_owned(),
+                    title: l.t("common.load_more").to_string(),
                     subtitle: None,
                     trailing: None,
                     thumb: None,

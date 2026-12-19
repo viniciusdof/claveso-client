@@ -24,9 +24,18 @@ fn number_keys_and_genre_key_are_bound_and_labelled() {
             .iter()
             .any(|b| b.keys.contains(&"g") && b.action == KeyAction::Genres)
     );
-    assert_eq!(KeyAction::Go(Route::Tracks).label(), "Go to Tracks");
-    assert_eq!(KeyAction::Go(Route::Favorites).label(), "Go to Favorites");
-    assert_eq!(KeyAction::Genres.label(), "Pick a genre");
+    assert_eq!(
+        KeyAction::Go(Route::Tracks).label(claveso_core::i18n::Locale::En),
+        "Go to Tracks"
+    );
+    assert_eq!(
+        KeyAction::Go(Route::Favorites).label(claveso_core::i18n::Locale::En),
+        "Go to Favorites"
+    );
+    assert_eq!(
+        KeyAction::Genres.label(claveso_core::i18n::Locale::En),
+        "Pick a genre"
+    );
 }
 
 #[test]

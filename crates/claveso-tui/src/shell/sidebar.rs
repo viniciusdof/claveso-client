@@ -69,12 +69,13 @@ impl Sidebar {
             self.list.selected_colors(p.soft, p.panel);
         }
         let playback = &state.snapshot.playback;
+        let l = state.snapshot.ui.locale();
         self.footer.set_text(vec![
             "● ".fg(p.accent),
-            format!("{}\n", fmt::audio_quality(&playback.audio_quality)).fg(p.soft),
+            format!("{}\n", fmt::audio_quality(l, &playback.audio_quality)).fg(p.soft),
             format!(
                 "ReplayGain {}",
-                fmt::replay_gain_mode(playback.replay_gain_mode)
+                fmt::replay_gain_mode(l, playback.replay_gain_mode)
             )
             .fg(p.faint),
         ]);
@@ -83,15 +84,24 @@ impl Sidebar {
 
 pub(crate) fn rows(state: &AppState) -> Vec<Row> {
     let lib = &state.library;
+    let l = state.snapshot.ui.locale();
     let caret = if state.playlists_expanded {
         "▾"
     } else {
         "▸"
     };
     let mut rows = vec![
-        Row::new("+ New playlist", "", Action::NewPlaylist),
         Row::new(
-            format!("{caret} Playlists  {}", lib.playlists_total),
+            format!("+ {}", l.t("common.new_playlist")),
+            "",
+            Action::NewPlaylist,
+        ),
+        Row::new(
+            format!(
+                "{caret} {}  {}",
+                l.t("common.playlists"),
+                lib.playlists_total
+            ),
             "",
             Action::Go(Route::Playlists),
         ),
@@ -112,25 +122,29 @@ pub(crate) fn rows(state: &AppState) -> Vec<Row> {
         );
     }
     rows.push(Row::new(
-        format!("Albums  {}", lib.albums_total),
+        format!("{}  {}", l.t("common.albums"), lib.albums_total),
         "",
         Action::Go(Route::Albums),
     ));
     rows.push(Row::new(
-        format!("Artists  {}", lib.artists_total),
+        format!("{}  {}", l.t("common.artists"), lib.artists_total),
         "",
         Action::Go(Route::Artists),
     ));
     rows.push(Row::new(
-        format!("Tracks  {}", lib.tracks_total),
+        format!("{}  {}", l.t("common.tracks"), lib.tracks_total),
         "",
         Action::Go(Route::Tracks),
     ));
     rows.push(Row::new(
-        format!("Favorites  {}", lib.favorites_total),
+        format!("{}  {}", l.t("common.favorites"), lib.favorites_total),
         "",
         Action::Go(Route::Favorites),
     ));
-    rows.push(Row::new("History", "", Action::Go(Route::History)));
+    rows.push(Row::new(
+        l.t("common.history"),
+        "",
+        Action::Go(Route::History),
+    ));
     rows
 }

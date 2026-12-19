@@ -1,5 +1,5 @@
 use claveso_core::Command;
-use claveso_core::protocol::Id;
+use claveso_core::protocol::{Id, PlaylistDetail};
 use rune::{El, col, row, text};
 
 use crate::icons;
@@ -13,63 +13,18 @@ use claveso_core::format as fmt;
 
 pub(crate) fn view(state: &AppState, id: Id) -> El {
     let p = state.palette();
-    let Detail::Playlist(detail) = &state.library.detail else {
-        return placeholder_text("Loading playlist...", p);
-    };
-    if detail.playlist.id != id {
-        return placeholder_text("Loading playlist...", p);
-    }
-    let pl_id = detail.playlist.id;
-    let play = move |start_index: usize| {
-        move |s: &mut AppState| {
-            s.dispatch(Command::PlayPlaylist {
-                playlist_id: pl_id,
-                start_index,
-            });
+    let l = state.locale();
+    let detail = match &state.library.detail {
+        Detail::Playlist(detail) if detail.playlist.id == id => detail,
+        _ => {
+            return placeholder_text(
+                l.t("common.loading")
+                    .arg("what", l.t("common.playlist").to_string().to_lowercase()),
+                p,
+            );
         }
     };
-    let meta = format!(
-        "{} · {}",
-        fmt::plural(detail.entries.len(), "track"),
-        fmt::duration_ms(
-            detail
-                .playlist
-                .duration_ms
-                .unwrap_or(0)
-                .max(0)
-                .cast_unsigned()
-        )
-    );
-    let header = col()
-        .gap(space::MD)
-        .child(page_title(detail.playlist.name.clone(), p))
-        .child(text(meta).font(TYPE_CAPTION).color(p.soft))
-        .child(
-            row()
-                .gap(space::MD)
-                .center_y()
-                .child(primary_button(
-                    "playlist-play-btn",
-                    "Play",
-                    Some(&icons::PLAY),
-                    p,
-                    play(0),
-                ))
-                .child(secondary_button(
-                    "playlist-rename-btn",
-                    "Rename",
-                    Some(&icons::PENCIL),
-                    p,
-                    move |s: &mut AppState| s.start_rename_playlist(pl_id),
-                ))
-                .child(secondary_button(
-                    "playlist-delete-btn",
-                    "Delete",
-                    Some(&icons::TRASH),
-                    p,
-                    move |s: &mut AppState| s.open_modal(Modal::ConfirmDeletePlaylist(pl_id)),
-                )),
-        );
+    let pl_id = detail.playlist.id;
     let len = detail.entries.len();
 
     detail.entries.iter().enumerate().fold(
@@ -77,7 +32,7 @@ pub(crate) fn view(state: &AppState, id: Id) -> El {
             .key("playlist-detail-view")
             .w_full()
             .gap(space::XS)
-            .child(header),
+            .child(header(state, detail)),
         |acc, (idx, entry)| {
             let key = format!("pl-entry-{idx}");
             let row_el = match &entry.track {
@@ -95,12 +50,15 @@ pub(crate) fn view(state: &AppState, id: Id) -> El {
                             len,
                         }),
                     },
-                    play(idx),
+                    play(pl_id, idx),
                 ),
                 None => media_row(
                     MediaRow {
                         key,
-                        title: format!("Track #{}", entry.track_id),
+                        title: l
+                            .t("common.track_number")
+                            .arg("id", entry.track_id)
+                            .to_string(),
                         subtitle: None,
                         trailing: None,
                         thumb: None,
@@ -108,9 +66,66 @@ pub(crate) fn view(state: &AppState, id: Id) -> El {
                     p,
                 )
                 .role("button")
-                .on_press(play(idx)),
+                .on_press(play(pl_id, idx)),
             };
             acc.child(row_el)
         },
     )
+}
+
+fn play(playlist_id: Id, start_index: usize) -> impl Fn(&mut AppState) + 'static {
+    move |s: &mut AppState| {
+        s.dispatch(Command::PlayPlaylist {
+            playlist_id,
+            start_index,
+        });
+    }
+}
+
+fn header(state: &AppState, detail: &PlaylistDetail) -> El {
+    let p = state.palette();
+    let l = state.locale();
+    let pl_id = detail.playlist.id;
+    let meta = format!(
+        "{} · {}",
+        l.count("format.tracks", detail.entries.len()),
+        fmt::duration_ms(
+            detail
+                .playlist
+                .duration_ms
+                .unwrap_or(0)
+                .max(0)
+                .cast_unsigned()
+        )
+    );
+    col()
+        .gap(space::MD)
+        .child(page_title(detail.playlist.name.clone(), p))
+        .child(text(meta).font(TYPE_CAPTION).color(p.soft))
+        .child(
+            row()
+                .gap(space::MD)
+                .center_y()
+                .child(primary_button(
+                    "playlist-play-btn",
+                    l.t("common.play"),
+                    Some(&icons::PLAY),
+                    p,
+                    play(pl_id, 0),
+                ))
+                .child(secondary_button(
+                    "playlist-rename-btn",
+                    l.t("common.rename"),
+                    Some(&icons::PENCIL),
+                    p,
+                    move |s: &mut AppState| s.start_rename_playlist(pl_id),
+                ))
+                .child(secondary_button(
+                    "playlist-delete-btn",
+                    l.t("common.delete"),
+                    Some(&icons::TRASH),
+                    p,
+                    move |s: &mut AppState| s.open_modal(Modal::ConfirmDeletePlaylist(pl_id)),
+                )),
+        )
 }

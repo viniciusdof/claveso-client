@@ -9,14 +9,18 @@ const ARTIST_LIMIT: usize = 6;
 
 pub(crate) fn view(state: &AppState) -> ScreenView {
     let lib = &state.library;
+    let l = state.snapshot.ui.locale();
     let subtitle = match &state.snapshot.auth {
-        AuthState::SignedIn { user, .. } => format!("Welcome back, {}", user.username),
-        AuthState::SigningIn { .. } => "Signing in to server...".to_owned(),
-        AuthState::SignedOut => "Sign in to browse and stream your Claveso library".to_owned(),
+        AuthState::SignedIn { user, .. } => l
+            .t("common.welcome_back")
+            .arg("name", &user.username)
+            .to_string(),
+        AuthState::SigningIn { .. } => l.t("common.signing_in_server").to_string(),
+        AuthState::SignedOut => l.t("common.sign_in_to_browse").to_string(),
     };
-    let mut out = ScreenView::new("Home", subtitle);
+    let mut out = ScreenView::new(l.t("common.home"), subtitle);
     out.tabs = Some(Tabs {
-        labels: HomeFilter::ALL.iter().map(|f| f.label()).collect(),
+        labels: HomeFilter::ALL.iter().map(|f| f.label(l)).collect(),
         selected: HomeFilter::ALL
             .iter()
             .position(|f| *f == state.home_filter)
@@ -26,11 +30,12 @@ pub(crate) fn view(state: &AppState) -> ScreenView {
     if filter.shows_playlists() {
         out.rows
             .extend(lib.playlists.iter().take(CARD_LIMIT).map(|pl| {
-                let count = pl
-                    .track_count
-                    .map_or_else(|| "Smart".to_owned(), |c| fmt::plural(c, "track"));
+                let count = pl.track_count.map_or_else(
+                    || l.t("common.smart").to_string(),
+                    |c| l.count("format.tracks", c).to_string(),
+                );
                 Row::new(
-                    format!("Playlist  {}", pl.name),
+                    format!("{}  {}", l.t("common.playlist"), pl.name),
                     count,
                     Action::Go(Route::PlaylistDetail(pl.id)),
                 )
@@ -41,8 +46,8 @@ pub(crate) fn view(state: &AppState) -> ScreenView {
         out.rows
             .extend(lib.albums.iter().take(CARD_LIMIT).map(|album| {
                 Row::new(
-                    format!("Album  {}", album.title),
-                    fmt::artists(&album.artists),
+                    format!("{}  {}", l.t("common.album"), album.title),
+                    fmt::artists(l, &album.artists),
                     Action::Go(Route::AlbumDetail(album.id)),
                 )
             }));
@@ -51,7 +56,7 @@ pub(crate) fn view(state: &AppState) -> ScreenView {
         out.rows
             .extend(lib.artists.iter().take(ARTIST_LIMIT).map(|artist| {
                 Row::new(
-                    format!("Artist  {}", artist.name),
+                    format!("{}  {}", l.t("common.artist"), artist.name),
                     "",
                     Action::Go(Route::ArtistDetail(artist.id)),
                 )

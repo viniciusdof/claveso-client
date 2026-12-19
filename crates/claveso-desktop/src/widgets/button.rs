@@ -33,17 +33,22 @@ pub(crate) fn favorite_button(
     kind: FavoriteKind,
     id: Id,
     favorite: bool,
-    p: Palette,
+    state: &AppState,
 ) -> El {
+    let l = state.locale();
     icon_button(
         key,
-        if favorite { "Unfavorite" } else { "Favorite" },
+        if favorite {
+            l.t("common.unfavorite")
+        } else {
+            l.t("common.favorite")
+        },
         if favorite {
             &icons::STAR_FILLED
         } else {
             &icons::STAR
         },
-        p,
+        state.palette(),
         move |s: &mut AppState| {
             s.dispatch(Command::SetFavorite {
                 kind,
@@ -56,7 +61,7 @@ pub(crate) fn favorite_button(
 
 pub(crate) fn primary_button(
     key: &'static str,
-    label: &'static str,
+    label: impl Into<String>,
     glyph: Option<&'static Icon>,
     p: Palette,
     on_press: impl Fn(&mut AppState) + 'static,
@@ -65,9 +70,10 @@ pub(crate) fn primary_button(
     if let Some(glyph) = glyph {
         content = content.child(icon(glyph, size::ICON_SM).color(p.bg));
     }
+    let label = label.into();
     el().key(key)
         .role("button")
-        .label(label)
+        .label(label.clone())
         .h(size::CONTROL)
         .px(space::XL)
         .radius(RADIUS)
@@ -80,7 +86,7 @@ pub(crate) fn primary_button(
 
 pub(crate) fn secondary_button(
     key: &'static str,
-    label: &'static str,
+    label: impl Into<String>,
     glyph: Option<&'static Icon>,
     p: Palette,
     on_press: impl Fn(&mut AppState) + 'static,
@@ -89,9 +95,10 @@ pub(crate) fn secondary_button(
     if let Some(glyph) = glyph {
         content = content.child(icon(glyph, size::ICON_SM).color(p.fg));
     }
+    let label = label.into();
     el().key(key)
         .role("button")
-        .label(label)
+        .label(label.clone())
         .h(size::CONTROL)
         .px(space::XL)
         .radius(RADIUS)
@@ -103,13 +110,14 @@ pub(crate) fn secondary_button(
 
 pub(crate) fn danger_button(
     key: &'static str,
-    label: &'static str,
+    label: impl Into<String>,
     p: Palette,
     on_press: impl Fn(&mut AppState) + 'static,
 ) -> El {
+    let label = label.into();
     el().key(key)
         .role("button")
-        .label(label)
+        .label(label.clone())
         .h(size::CONTROL)
         .px(space::XL)
         .radius(RADIUS)
@@ -144,14 +152,15 @@ pub(crate) fn chip(
 
 pub(crate) fn tab(
     key: impl rune::IntoMemoKey,
-    label: &'static str,
+    label: impl Into<String>,
     active: bool,
     p: Palette,
     on_press: impl Fn(&mut AppState) + 'static,
 ) -> El {
+    let label = label.into();
     el().key(key)
         .role("button")
-        .label(label)
+        .label(label.clone())
         .px(space::LG)
         .py(space::MD)
         .radius(RADIUS)
@@ -177,7 +186,7 @@ pub(crate) fn tab_strip(key: &'static str, tabs: impl IntoIterator<Item = El>, p
 
 pub(crate) struct MenuItem {
     pub(crate) key: &'static str,
-    pub(crate) label: &'static str,
+    pub(crate) label: String,
     pub(crate) glyph: &'static Icon,
     pub(crate) trailing: Option<String>,
     pub(crate) danger: bool,
@@ -193,7 +202,7 @@ pub(crate) fn menu_row(
     let mut out = row()
         .key(item.key)
         .role("button")
-        .label(item.label)
+        .label(item.label.clone())
         .w_full()
         .px(space::MD)
         .py(space::MD)

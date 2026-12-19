@@ -10,24 +10,33 @@ use claveso_core::format as fmt;
 
 pub(crate) fn view(state: &AppState, id: Id) -> El {
     let p = state.palette();
+    let l = state.locale();
     let Detail::Artist(detail) = &state.library.detail else {
-        return placeholder_text("Loading artist...", p);
+        return placeholder_text(
+            l.t("common.loading")
+                .arg("what", l.t("common.artist").to_string().to_lowercase()),
+            p,
+        );
     };
     if detail.artist.id != id {
-        return placeholder_text("Loading artist...", p);
+        return placeholder_text(
+            l.t("common.loading")
+                .arg("what", l.t("common.artist").to_string().to_lowercase()),
+            p,
+        );
     }
 
     let current = state.artist_tab;
     let tabs = tab_strip(
         "artist-tabs",
         [
-            ("Overview", ArtistTab::Overview),
-            ("Albums", ArtistTab::Albums),
-            ("About", ArtistTab::About),
+            ("Overview", l.t("common.overview"), ArtistTab::Overview),
+            ("Albums", l.t("common.albums"), ArtistTab::Albums),
+            ("About", l.t("common.about"), ArtistTab::About),
         ]
-        .map(|(label, t)| {
+        .map(|(id, label, t)| {
             tab(
-                format!("artist-tab-{label}"),
+                format!("artist-tab-{id}"),
                 label,
                 t == current,
                 p,
@@ -41,7 +50,7 @@ pub(crate) fn view(state: &AppState, id: Id) -> El {
         ArtistTab::Overview => col()
             .gap(space::XL)
             .child(
-                text(fmt::bio_preview(detail.bio.as_deref()))
+                text(fmt::bio_preview(l, detail.bio.as_deref()))
                     .font(TYPE_BODY)
                     .color(p.soft)
                     .wrap(),
@@ -50,7 +59,7 @@ pub(crate) fn view(state: &AppState, id: Id) -> El {
         ArtistTab::Albums => albums(state, &detail.albums),
         ArtistTab::About => {
             let mut about = col().gap(space::MD).child(
-                text(fmt::bio(detail.bio.as_deref()))
+                text(fmt::bio(l, detail.bio.as_deref()))
                     .font(TYPE_BODY)
                     .color(p.soft)
                     .wrap(),
@@ -73,6 +82,7 @@ pub(crate) fn view(state: &AppState, id: Id) -> El {
 
 fn banner(state: &AppState, detail: &ArtistDetail) -> El {
     let p = state.palette();
+    let l = state.locale();
     row()
         .key("artist-hero-banner")
         .w_full()
@@ -88,10 +98,11 @@ fn banner(state: &AppState, detail: &ArtistDetail) -> El {
                 .gap(space::SM)
                 .child(text(detail.artist.name.clone()).font(TYPE_HERO).color(p.fg))
                 .child(
-                    text(format!(
-                        "{} in your library",
-                        fmt::plural(detail.albums.len(), "album")
-                    ))
+                    text(
+                        l.t("common.in_your_library")
+                            .arg("count", l.count("format.albums", detail.albums.len()))
+                            .to_string(),
+                    )
                     .font(MONO_SM)
                     .color(p.soft),
                 ),
@@ -101,12 +112,13 @@ fn banner(state: &AppState, detail: &ArtistDetail) -> El {
             FavoriteKind::Artist,
             detail.artist.id,
             detail.artist.favorite,
-            p,
+            state,
         ))
 }
 
 fn albums(state: &AppState, albums: &[Album]) -> El {
     let p = state.palette();
+    let l = state.locale();
     albums.iter().fold(
         col().key("artist-albums-list").gap(space::MD),
         |acc, album| {
@@ -120,7 +132,7 @@ fn albums(state: &AppState, albums: &[Album]) -> El {
                         trailing: Some(format!(
                             "{} · {}",
                             album.release_date.as_deref().unwrap_or("—"),
-                            fmt::plural(album.track_count, "track")
+                            l.count("format.tracks", album.track_count)
                         )),
                         thumb: Some(cover(state, Some(album_id), CoverSize::Thumb, &album.title)),
                     },

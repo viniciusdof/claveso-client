@@ -1,5 +1,5 @@
 use claveso_core::{AudioQuality, AuthState, CACHE_LIMIT_CHOICES_MB, Command, ReplayGainMode};
-use rune::{El, col, el, icon, row, text};
+use rune::{El, IntoTextStr, col, el, icon, row, text};
 
 use crate::icons;
 use crate::state::AppState;
@@ -9,20 +9,25 @@ use crate::theme::{
 };
 use crate::widgets::{chip, divider, page_title};
 use claveso_core::format as fmt;
+use claveso_core::i18n::Locale;
 
 pub(crate) fn view(state: &AppState) -> El {
     let p = state.palette();
+    let l = state.snapshot.ui.locale();
     col()
         .key("settings-view")
         .w_full()
         .max_w(size::CONTENT_MAX_W)
         .gap(space::XXL)
         .child(
-            col().gap(space::XS).child(page_title("Settings", p)).child(
-                text("Audio playback, appearance, and Connect sync preferences.")
-                    .font(TYPE_CAPTION)
-                    .color(p.soft),
-            ),
+            col()
+                .gap(space::XS)
+                .child(page_title(l.t("settings.title").to_string(), p))
+                .child(
+                    text(l.t("settings.subtitle").to_string())
+                        .font(TYPE_CAPTION)
+                        .color(p.soft),
+                ),
         )
         .child(audio_card(state))
         .child(appearance_card(state))
@@ -30,7 +35,7 @@ pub(crate) fn view(state: &AppState) -> El {
         .child(connect_card(state))
 }
 
-fn card(key: &'static str, title: &'static str, p: Palette) -> El {
+fn card(key: &'static str, title: impl IntoTextStr, p: Palette) -> El {
     col()
         .key(key)
         .w_full()
@@ -42,7 +47,7 @@ fn card(key: &'static str, title: &'static str, p: Palette) -> El {
         .child(text(title).font(TYPE_SECTION).color(p.fg))
 }
 
-fn setting_group(title: &'static str, hint: &'static str, control: El, p: Palette) -> El {
+fn setting_group(title: impl IntoTextStr, hint: impl IntoTextStr, control: El, p: Palette) -> El {
     col()
         .gap(space::SM)
         .child(text(title).font(TYPE_BODY_BOLD).color(p.fg))
@@ -52,8 +57,9 @@ fn setting_group(title: &'static str, hint: &'static str, control: El, p: Palett
 
 fn audio_card(state: &AppState) -> El {
     let p = state.palette();
+    let l = state.snapshot.ui.locale();
     let playback = &state.snapshot.playback;
-    let mut qualities = vec![("Original".to_owned(), AudioQuality::Original)];
+    let mut qualities = vec![(l.t("settings.original").to_string(), AudioQuality::Original)];
     if let AuthState::SignedIn { server_info, .. } = &state.snapshot.auth {
         qualities.extend(server_info.transcode_profiles.iter().map(|profile| {
             (
@@ -84,17 +90,17 @@ fn audio_card(state: &AppState) -> El {
 
     let preamp_db = playback.preamp_db;
     let rg_row = [
-        ("Off", ReplayGainMode::Off),
-        ("Track", ReplayGainMode::Track),
-        ("Album", ReplayGainMode::Album),
+        ("off", ReplayGainMode::Off),
+        ("track", ReplayGainMode::Track),
+        ("album", ReplayGainMode::Album),
     ]
     .into_iter()
     .fold(
         row().key("settings-rg").gap(space::MD),
-        |acc, (label, mode)| {
+        |acc, (id, mode)| {
             acc.child(chip(
-                format!("rg-{label}"),
-                label,
+                format!("rg-{id}"),
+                fmt::replay_gain_mode(l, mode),
                 playback.replay_gain_mode == mode,
                 p,
                 move |s: &mut AppState| s.dispatch(Command::SetReplayGain { mode, preamp_db }),
@@ -102,24 +108,24 @@ fn audio_card(state: &AppState) -> El {
         },
     );
 
-    card("settings-audio-card", "Audio & Playback", p)
+    card("settings-audio-card", l.t("settings.audio").to_string(), p)
         .child(setting_group(
-            "Stream Quality",
-            "Lossless direct stream or server-side transcoding profile.",
+            l.t("settings.stream_quality").to_string(),
+            l.t("settings.stream_quality_hint").to_string(),
             quality_row,
             p,
         ))
         .child(divider(p))
         .child(setting_group(
             "ReplayGain 2.0",
-            "Loudness normalization with peak protection to prevent clipping.",
+            l.t("settings.replay_gain_hint").to_string(),
             rg_row,
             p,
         ))
         .child(divider(p))
         .child(setting_group(
-            "Preamp",
-            "Global offset added on top of the selected ReplayGain mode.",
+            l.t("settings.preamp").to_string(),
+            l.t("settings.preamp_hint").to_string(),
             preamp_row(playback.preamp_db, p),
             p,
         ))
@@ -127,6 +133,7 @@ fn audio_card(state: &AppState) -> El {
 
 fn storage_card(state: &AppState) -> El {
     let p = state.palette();
+    let l = state.snapshot.ui.locale();
     let cache = state.snapshot.cache;
     let usage = row()
         .key("settings-cache-usage")
@@ -135,17 +142,18 @@ fn storage_card(state: &AppState) -> El {
         .justify_between()
         .center_y()
         .child(
-            text(format!(
-                "{} of {}",
-                fmt::megabytes(cache.used_bytes),
-                fmt::megabytes(cache.max_bytes)
-            ))
+            text(
+                l.t("settings.cache_usage")
+                    .arg("used", fmt::megabytes(cache.used_bytes))
+                    .arg("max", fmt::megabytes(cache.max_bytes))
+                    .to_string(),
+            )
             .font(MONO_MD)
             .color(p.fg),
         )
         .child(chip(
             "settings-clear-cache",
-            "Clear cache",
+            l.t("settings.cache_clear"),
             false,
             p,
             |s: &mut AppState| s.dispatch(Command::ClearCache),
@@ -162,20 +170,24 @@ fn storage_card(state: &AppState) -> El {
             ))
         },
     );
-    card("settings-storage-card", "Storage", p)
-        .child(setting_group(
-            "Cache",
-            "Album covers and track metadata; clearing keeps profiles, sign-ins, and unsent listens.",
-            usage,
-            p,
-        ))
-        .child(divider(p))
-        .child(setting_group(
-            "Cache Limit",
-            "Oldest covers are removed once the cache grows past this size.",
-            limits,
-            p,
-        ))
+    card(
+        "settings-storage-card",
+        l.t("settings.storage").to_string(),
+        p,
+    )
+    .child(setting_group(
+        l.t("settings.cache").to_string(),
+        l.t("settings.cache_hint").to_string(),
+        usage,
+        p,
+    ))
+    .child(divider(p))
+    .child(setting_group(
+        l.t("settings.cache_limit").to_string(),
+        l.t("settings.cache_limit_hint").to_string(),
+        limits,
+        p,
+    ))
 }
 
 fn preamp_row(preamp_db: f64, p: Palette) -> El {
@@ -209,12 +221,52 @@ fn preamp_row(preamp_db: f64, p: Palette) -> El {
 
 fn appearance_card(state: &AppState) -> El {
     let p = state.palette();
-    card("settings-appearance-card", "Appearance", p).child(
+    let l = state.snapshot.ui.locale();
+    card(
+        "settings-appearance-card",
+        l.t("settings.appearance").to_string(),
+        p,
+    )
+    .child(
         [ThemeVariant::Dark, ThemeVariant::Light]
             .into_iter()
             .fold(row().w_full().gap(space::LG), |acc, variant| {
                 acc.child(theme_card(variant, state.theme.variant == variant, p))
             }),
+    )
+    .child(divider(p))
+    .child(language_group(state))
+}
+
+fn language_group(state: &AppState) -> El {
+    let p = state.palette();
+    let ui = state.snapshot.ui;
+    let locale = ui.locale();
+    let system = locale
+        .t("settings.language_system")
+        .arg("language", ui.system_locale.native_name());
+    let choices = std::iter::once((system.to_string(), None)).chain(
+        Locale::ALL
+            .into_iter()
+            .map(|locale| (locale.native_name().to_owned(), Some(locale))),
+    );
+    let chips = choices.fold(
+        row().key("settings-language").gap(space::MD),
+        |acc, (label, locale)| {
+            acc.child(chip(
+                format!("language-{}", locale.map_or("system", Locale::id)),
+                label,
+                ui.locale_choice == locale,
+                p,
+                move |s: &mut AppState| s.dispatch(Command::SetLocale { locale }),
+            ))
+        },
+    );
+    setting_group(
+        locale.t("settings.language").to_string(),
+        locale.t("settings.language_hint").to_string(),
+        chips,
+        p,
     )
 }
 
@@ -266,13 +318,15 @@ fn theme_card(variant: ThemeVariant, active: bool, p: Palette) -> El {
 
 fn connect_card(state: &AppState) -> El {
     let p = state.palette();
+    let l = state.snapshot.ui.locale();
     let connect = &state.snapshot.connect;
+    let no_device = l.t("settings.no_device").to_string();
     let device_name = connect
         .devices
         .iter()
         .find(|d| Some(d.id) == connect.session.active_device)
-        .map_or("None", |d| d.name.as_str());
-    let kv = |key: &'static str, value: String| {
+        .map_or(no_device.as_str(), |d| d.name.as_str());
+    let kv = |key: &str, value: String| {
         row()
             .w_full()
             .gap(space::LG)
@@ -285,22 +339,29 @@ fn connect_card(state: &AppState) -> El {
         AuthState::SignedIn { server_info, .. } => {
             format!("claveso-server {}", server_info.version)
         }
-        _ => "not signed in".to_owned(),
+        _ => l.t("settings.signed_out").to_string(),
     };
-    card("settings-connect-card", "Connect & Offline Sync", p)
+    card("settings-connect-card", l.t("settings.sync").to_string(), p)
         .child(kv(
-            "Connect Status",
-            fmt::connect_status(connect.status).to_owned(),
+            &l.t("settings.connect_status").to_string(),
+            fmt::connect_status(l, connect.status),
         ))
-        .child(kv("Active Device", device_name.to_owned()))
+        .child(kv(
+            &l.t("settings.active_device").to_string(),
+            device_name.to_owned(),
+        ))
         .child(
             kv(
-                "Offline History Queue",
-                format!("{} pending listens", state.snapshot.pending_history_count),
+                &l.t("settings.history_queue").to_string(),
+                l.count(
+                    "settings.pending_listens",
+                    state.snapshot.pending_history_count,
+                )
+                .to_string(),
             )
             .child(chip(
                 "settings-flush-history",
-                "Flush now",
+                l.t("settings.flush_now"),
                 false,
                 p,
                 |s: &mut AppState| s.dispatch(Command::FlushHistory),
@@ -308,10 +369,10 @@ fn connect_card(state: &AppState) -> El {
         )
         .child(
             kv(
-                "Client",
+                &l.t("settings.client").to_string(),
                 format!("claveso-desktop {}", env!("CARGO_PKG_VERSION")),
             )
             .key("settings-client-version"),
         )
-        .child(kv("Server", server).key("settings-server-version"))
+        .child(kv(&l.t("settings.server").to_string(), server).key("settings-server-version"))
 }

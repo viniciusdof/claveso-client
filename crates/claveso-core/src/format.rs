@@ -1,10 +1,11 @@
 //! Display text helpers shared by every frontend so labels never drift between clients.
 
 use claveso_sdk::protocol::{
-    ArtistRef, Credit, HistoryEntry, HistoryKind, SyncedLine, Track, TranscodeProfile,
+    ArtistRef, Credit, HistoryEntry, HistoryKind, Role, SyncedLine, Track, TranscodeProfile,
 };
 
 use crate::config::{AudioQuality, ReplayGainMode};
+use crate::i18n::Locale;
 use crate::ports::{OutputDevice, OutputKind};
 
 use crate::snapshot::ConnectStatus;
@@ -41,63 +42,55 @@ pub fn megabytes(bytes: u64) -> String {
 
 /// Labels an output device kind.
 #[must_use]
-pub const fn output_kind(kind: OutputKind) -> &'static str {
-    match kind {
-        OutputKind::Speakers => "Speakers",
-        OutputKind::Headphones => "Headphones",
-        OutputKind::Bluetooth => "Bluetooth",
-        OutputKind::Display => "Display",
-        OutputKind::Usb => "USB",
-        OutputKind::Network => "Network",
-        OutputKind::Virtual => "Virtual",
-        OutputKind::Other => "Output",
-    }
+pub fn output_kind(locale: Locale, kind: OutputKind) -> String {
+    let label = match kind {
+        OutputKind::Speakers => locale.t("format.output.speakers"),
+        OutputKind::Headphones => locale.t("format.output.headphones"),
+        OutputKind::Bluetooth => locale.t("format.output.bluetooth"),
+        OutputKind::Display => locale.t("format.output.display"),
+        OutputKind::Usb => locale.t("format.output.usb"),
+        OutputKind::Network => locale.t("format.output.network"),
+        OutputKind::Virtual => locale.t("format.output.virtual"),
+        OutputKind::Other => locale.t("format.output.other"),
+    };
+    label.into()
 }
 
 /// Names the device this client plays to: the chosen id's device, else the OS default.
 #[must_use]
-pub fn current_output<'a>(chosen: Option<&'a str>, devices: &'a [OutputDevice]) -> &'a str {
+pub fn current_output(locale: Locale, chosen: Option<&str>, devices: &[OutputDevice]) -> String {
     match chosen {
         Some(id) => devices
             .iter()
             .find(|device| device.id == id)
-            .map_or(id, |device| device.name.as_str()),
-        None => devices
-            .iter()
-            .find(|device| device.is_default)
-            .map_or("System default", |device| device.name.as_str()),
+            .map_or(id, |device| device.name.as_str())
+            .to_owned(),
+        None => devices.iter().find(|device| device.is_default).map_or_else(
+            || locale.t("format.output.system_default").into(),
+            |device| device.name.clone(),
+        ),
     }
 }
 
 /// Describes an output device row: its kind, plus its id when another device shares its name.
 #[must_use]
-pub fn output_detail(device: &OutputDevice, devices: &[OutputDevice]) -> String {
-    let kind = output_kind(device.kind);
+pub fn output_detail(locale: Locale, device: &OutputDevice, devices: &[OutputDevice]) -> String {
+    let kind = output_kind(locale, device.kind);
     let shared = devices
         .iter()
         .any(|other| other.id != device.id && other.name == device.name);
     if shared {
         format!("{kind} · {}", device.id)
     } else {
-        kind.to_owned()
+        kind
     }
 }
 
-/// Formats `count noun` with a naive English plural.
+/// Joins artist names, or a translated `Unknown Artist` when empty.
 #[must_use]
-pub fn plural<T: Copy + std::fmt::Display + PartialEq + From<u8>>(count: T, noun: &str) -> String {
-    if count == T::from(1) {
-        format!("1 {noun}")
-    } else {
-        format!("{count} {noun}s")
-    }
-}
-
-/// Joins artist names, or `Unknown Artist` when empty.
-#[must_use]
-pub fn artists(artists: &[ArtistRef]) -> String {
+pub fn artists(locale: Locale, artists: &[ArtistRef]) -> String {
     if artists.is_empty() {
-        return "Unknown Artist".to_owned();
+        return locale.t("format.unknown_artist").into();
     }
     artists
         .iter()
@@ -106,12 +99,34 @@ pub fn artists(artists: &[ArtistRef]) -> String {
         .join(", ")
 }
 
-/// Formats a credit role with its instrument, e.g. `producer (Lead Guitar)`.
+/// Names a credit role.
 #[must_use]
-pub fn credit_role(credit: &Credit) -> String {
+pub fn role(locale: Locale, role: Role) -> String {
+    let label = match role {
+        Role::Artist => locale.t("format.role.artist"),
+        Role::AlbumArtist => locale.t("format.role.album_artist"),
+        Role::Composer => locale.t("format.role.composer"),
+        Role::Lyricist => locale.t("format.role.lyricist"),
+        Role::Conductor => locale.t("format.role.conductor"),
+        Role::Arranger => locale.t("format.role.arranger"),
+        Role::Producer => locale.t("format.role.producer"),
+        Role::Engineer => locale.t("format.role.engineer"),
+        Role::Mixer => locale.t("format.role.mixer"),
+        Role::DjMixer => locale.t("format.role.dj_mixer"),
+        Role::Remixer => locale.t("format.role.remixer"),
+        Role::Director => locale.t("format.role.director"),
+        Role::Performer => locale.t("format.role.performer"),
+    };
+    label.into()
+}
+
+/// Formats a credit role with its instrument, e.g. `Producer (Lead Guitar)`.
+#[must_use]
+pub fn credit_role(locale: Locale, credit: &Credit) -> String {
+    let role = role(locale, credit.role);
     match credit.instrument.as_deref() {
-        Some(inst) => format!("{} ({inst})", credit.role.as_str()),
-        None => credit.role.as_str().to_owned(),
+        Some(inst) => format!("{role} ({inst})"),
+        None => role,
     }
 }
 
@@ -132,12 +147,16 @@ pub fn audio_spec(track: &Track) -> String {
 
 /// Formats the disc and track numbers with their totals, e.g. `Disc 2/2 · Track 3/12`.
 #[must_use]
-pub fn track_position(track: &Track) -> Option<String> {
+pub fn track_position(locale: Locale, track: &Track) -> Option<String> {
     let mut parts = Vec::new();
     if let (Some(number), Some(total)) = (track.disc_number, track.disc_total)
         && total > 1
     {
-        let mut disc = format!("Disc {number}/{total}");
+        let mut disc = locale
+            .t("format.disc_of")
+            .arg("number", number)
+            .arg("total", total)
+            .to_string();
         if let Some(subtitle) = &track.disc_subtitle {
             disc.push_str(" · ");
             disc.push_str(subtitle);
@@ -145,7 +164,13 @@ pub fn track_position(track: &Track) -> Option<String> {
         parts.push(disc);
     }
     if let (Some(number), Some(total)) = (track.track_number, track.track_total) {
-        parts.push(format!("Track {number}/{total}"));
+        parts.push(
+            locale
+                .t("format.track_of")
+                .arg("number", number)
+                .arg("total", total)
+                .to_string(),
+        );
     }
     if parts.is_empty() {
         None
@@ -154,14 +179,24 @@ pub fn track_position(track: &Track) -> Option<String> {
     }
 }
 
-/// Formats the track `ReplayGain` tags, or `None` when untagged.
+/// Formats the track `ReplayGain` tags, or a translated `None` when untagged.
 #[must_use]
-pub fn replay_gain(track: &Track) -> String {
+pub fn replay_gain(locale: Locale, track: &Track) -> String {
     track.replay_gain.as_ref().map_or_else(
-        || "None".to_owned(),
-        |rg| match rg.track_peak {
-            Some(peak) => format!("{:+.2} dB (peak {peak:.3})", rg.track_gain_db),
-            None => format!("{:+.2} dB (peak unknown)", rg.track_gain_db),
+        || locale.t("format.replay_gain.none").into(),
+        |rg| {
+            let gain = format!("{:+.2} dB", rg.track_gain_db);
+            match rg.track_peak {
+                Some(peak) => locale
+                    .t("format.replay_gain.peak")
+                    .arg("gain", gain)
+                    .arg("peak", format!("{peak:.3}"))
+                    .into(),
+                None => locale
+                    .t("format.replay_gain.unknown_peak")
+                    .arg("gain", gain)
+                    .into(),
+            }
         },
     )
 }
@@ -178,47 +213,47 @@ pub fn transcode_profile(profile: &TranscodeProfile) -> String {
 
 /// Formats the selected stream quality, e.g. `Original` or `OPUS-128`.
 #[must_use]
-pub fn audio_quality(quality: &AudioQuality) -> String {
+pub fn audio_quality(locale: Locale, quality: &AudioQuality) -> String {
     match quality {
-        AudioQuality::Original => "Original".to_owned(),
+        AudioQuality::Original => locale.t("format.original").into(),
         AudioQuality::Transcode { profile } => profile.to_ascii_uppercase(),
     }
 }
 
 /// Returns the `ReplayGain` mode label.
 #[must_use]
-pub const fn replay_gain_mode(mode: ReplayGainMode) -> &'static str {
-    match mode {
-        ReplayGainMode::Off => "Off",
-        ReplayGainMode::Track => "Track",
-        ReplayGainMode::Album => "Album",
-    }
+pub fn replay_gain_mode(locale: Locale, mode: ReplayGainMode) -> String {
+    let label = match mode {
+        ReplayGainMode::Off => locale.t("format.replay_gain.off"),
+        ReplayGainMode::Track => locale.t("format.replay_gain.track"),
+        ReplayGainMode::Album => locale.t("format.replay_gain.album"),
+    };
+    label.into()
 }
 
 /// Formats a history entry outcome, e.g. `Played · 03:20`.
 #[must_use]
-pub fn history_outcome(entry: &HistoryEntry) -> String {
+pub fn history_outcome(locale: Locale, entry: &HistoryEntry) -> String {
     let kind = match entry.kind {
-        HistoryKind::Play => "Played",
-        HistoryKind::Skip => "Skipped",
+        HistoryKind::Play => locale.t("format.played"),
+        HistoryKind::Skip => locale.t("format.skipped"),
     };
     format!("{kind} · {}", duration_ms(entry.listened_ms))
 }
 
-const NO_BIO: &str = "No biography available from server connectors.";
 const BIO_PREVIEW_CHARS: usize = 280;
 
 /// Returns the full artist biography or a placeholder.
 #[must_use]
-pub fn bio(bio: Option<&str>) -> String {
-    bio.map_or_else(|| NO_BIO.to_owned(), str::to_owned)
+pub fn bio(locale: Locale, bio: Option<&str>) -> String {
+    bio.map_or_else(|| locale.t("format.no_bio").into(), str::to_owned)
 }
 
 /// Returns the first paragraph of the biography, cut at a word boundary.
 #[must_use]
-pub fn bio_preview(bio: Option<&str>) -> String {
+pub fn bio_preview(locale: Locale, bio: Option<&str>) -> String {
     let Some(first) = bio.and_then(|b| b.split("\n\n").next()) else {
-        return NO_BIO.to_owned();
+        return locale.t("format.no_bio").into();
     };
     if first.chars().count() <= BIO_PREVIEW_CHARS {
         return first.to_owned();
@@ -230,14 +265,15 @@ pub fn bio_preview(bio: Option<&str>) -> String {
 
 /// Returns the user-facing Connect status label.
 #[must_use]
-pub const fn connect_status(status: ConnectStatus) -> &'static str {
-    match status {
-        ConnectStatus::Connected => "Connected",
-        ConnectStatus::Connecting => "Connecting",
-        ConnectStatus::Reconnecting => "Reconnecting",
-        ConnectStatus::Disconnected => "Disconnected",
-        ConnectStatus::Closed => "Closed",
-    }
+pub fn connect_status(locale: Locale, status: ConnectStatus) -> String {
+    let label = match status {
+        ConnectStatus::Connected => locale.t("format.connect.connected"),
+        ConnectStatus::Connecting => locale.t("format.connect.connecting"),
+        ConnectStatus::Reconnecting => locale.t("format.connect.reconnecting"),
+        ConnectStatus::Disconnected => locale.t("format.connect.disconnected"),
+        ConnectStatus::Closed => locale.t("format.connect.closed"),
+    };
+    label.into()
 }
 
 /// Returns up to two uppercase initials, or `CL` when `name` has none.
@@ -286,19 +322,29 @@ mod tests {
         let by = artist_ref(2, "Daft Punk");
         let album = album(3, "Random Access Memories", &by);
         let mut track = track(4, "Get Lucky", &album);
-        assert_eq!(track_position(&track), None);
+        assert_eq!(track_position(Locale::En, &track), None);
 
         track.track_total = Some(12);
-        assert_eq!(track_position(&track).as_deref(), Some("Track 1/12"));
+        assert_eq!(
+            track_position(Locale::En, &track).as_deref(),
+            Some("Track 1/12")
+        );
 
         track.disc_total = Some(1);
-        assert_eq!(track_position(&track).as_deref(), Some("Track 1/12"));
+        assert_eq!(
+            track_position(Locale::En, &track).as_deref(),
+            Some("Track 1/12")
+        );
 
         track.disc_total = Some(2);
         track.disc_subtitle = Some("Live".to_owned());
         assert_eq!(
-            track_position(&track).as_deref(),
+            track_position(Locale::En, &track).as_deref(),
             Some("Disc 1/2 · Live · Track 1/12")
+        );
+        assert_eq!(
+            track_position(Locale::PtBr, &track).as_deref(),
+            Some("Disco 1/2 · Live · Faixa 1/12")
         );
     }
 
@@ -308,10 +354,14 @@ mod tests {
             output("usb-1", "USB DAC", false),
             output("builtin", "Speakers", true),
         ];
-        assert_eq!(current_output(Some("usb-1"), &devices), "USB DAC");
-        assert_eq!(current_output(Some("gone"), &devices), "gone");
-        assert_eq!(current_output(None, &devices), "Speakers");
-        assert_eq!(current_output(None, &[]), "System default");
+        assert_eq!(
+            current_output(Locale::En, Some("usb-1"), &devices),
+            "USB DAC"
+        );
+        assert_eq!(current_output(Locale::En, Some("gone"), &devices), "gone");
+        assert_eq!(current_output(Locale::En, None, &devices), "Speakers");
+        assert_eq!(current_output(Locale::En, None, &[]), "System default");
+        assert_eq!(current_output(Locale::PtBr, None, &[]), "Padrão do sistema");
     }
 
     #[test]
@@ -322,10 +372,10 @@ mod tests {
             output("usb-1", "USB DAC", false),
         ];
         assert_eq!(
-            output_detail(&devices[0], &devices),
+            output_detail(Locale::En, &devices[0], &devices),
             "Speakers · alsa:front:CARD=PCH"
         );
-        assert_eq!(output_detail(&devices[2], &devices), "Speakers");
+        assert_eq!(output_detail(Locale::En, &devices[2], &devices), "Speakers");
     }
 
     #[test]
@@ -353,20 +403,19 @@ mod tests {
     }
 
     #[test]
-    fn formats_durations_plurals_and_initials() {
+    fn formats_durations_initials_and_fallbacks() {
         assert_eq!(duration_ms(0), "00:00");
         assert_eq!(duration_ms(337_000), "05:37");
         assert_eq!(duration_i64(-5), "00:00");
-        assert_eq!(plural(1, "track"), "1 track");
-        assert_eq!(plural(0_usize, "track"), "0 tracks");
         assert_eq!(initials("daft punk forever"), "DP");
         assert_eq!(initials("   "), "CL");
         assert_eq!(initials("...o amor"), "OA");
         assert_eq!(initials("élan vital"), "ÉV");
-        assert_eq!(artists(&[]), "Unknown Artist");
-        assert_eq!(bio_preview(Some("First.\n\nSecond.")), "First.");
+        assert_eq!(artists(Locale::En, &[]), "Unknown Artist");
+        assert_eq!(artists(Locale::PtBr, &[]), "Artista desconhecido");
+        assert_eq!(bio_preview(Locale::En, Some("First.\n\nSecond.")), "First.");
         let long = "word ".repeat(100);
-        let preview = bio_preview(Some(&long));
+        let preview = bio_preview(Locale::En, Some(&long));
         assert!(preview.ends_with('…') && preview.chars().count() <= 281);
     }
 }

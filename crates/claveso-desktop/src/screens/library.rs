@@ -9,6 +9,7 @@ use crate::widgets::{
     CoverSize, MediaRow, chip, cover, favorite_button, media_row, page_title, placeholder_text,
 };
 use claveso_core::format as fmt;
+use claveso_core::i18n::Locale;
 
 fn list(key: &'static str, title: String, p: Palette) -> El {
     col()
@@ -19,6 +20,7 @@ fn list(key: &'static str, title: String, p: Palette) -> El {
 }
 
 pub(crate) fn load_more(
+    l: Locale,
     total: i64,
     cursor: i64,
     key: &'static str,
@@ -32,9 +34,13 @@ pub(crate) fn load_more(
         media_row(
             MediaRow {
                 key: key.to_owned(),
-                title: "Load more".to_owned(),
+                title: l.t("common.load_more").to_string(),
                 subtitle: None,
-                trailing: Some(format!("{} remaining", total - cursor)),
+                trailing: Some(
+                    l.t("common.remaining")
+                        .arg("count", total - cursor)
+                        .to_string(),
+                ),
                 thumb: None,
             },
             p,
@@ -46,12 +52,14 @@ pub(crate) fn load_more(
 
 pub(crate) fn albums(state: &AppState) -> El {
     let p = state.palette();
-    let mut out = list("albums-view", "Albums".to_owned(), p).child(album_controls(state));
+    let l = state.locale();
+    let mut out =
+        list("albums-view", l.t("common.albums").to_string(), p).child(album_controls(state));
     if let Some(note) = filter_note(state, true) {
         out = out.child(note);
     }
     if state.library.albums.is_empty() {
-        return out.child(placeholder_text("No albums in this library yet.", p));
+        return out.child(placeholder_text(l.t("common.no_albums"), p));
     }
     state
         .library
@@ -63,28 +71,33 @@ pub(crate) fn albums(state: &AppState) -> El {
 /// One-line summary of the filters currently narrowing a library list.
 pub(crate) fn filter_note(state: &AppState, sort: bool) -> Option<El> {
     let p = state.palette();
+    let l = state.locale();
     let filter = &state.library.filter;
     let mut parts: Vec<String> = Vec::new();
     if filter.favorites_only {
-        parts.push("Favorites".to_owned());
+        parts.push(l.t("common.favorites").to_string());
     }
     if sort {
-        parts.push(format!("Sort: {}", sort_label(filter.sort)));
+        parts.push(
+            l.t("common.sort_by")
+                .arg("sort", sort_label(l, filter.sort))
+                .to_string(),
+        );
     }
     if let Some(genre) = &filter.genre {
-        parts.push(format!("Genre: {genre}"));
+        parts.push(format!("{}: {genre}", l.t("common.genre")));
     }
     if let Some(year) = filter.year {
-        parts.push(format!("Year: {year}"));
+        parts.push(format!("{}: {year}", l.t("common.year")));
     }
     if let Some(compilation) = filter.compilation {
         parts.push(
             if compilation {
-                "Compilations only"
+                l.t("common.compilations_only")
             } else {
-                "No compilations"
+                l.t("common.no_compilations")
             }
-            .to_owned(),
+            .to_string(),
         );
     }
     (!parts.is_empty()).then(|| text(parts.join(" · ")).font(TYPE_CAPTION).color(p.soft))
@@ -92,6 +105,7 @@ pub(crate) fn filter_note(state: &AppState, sort: bool) -> Option<El> {
 
 fn album_controls(state: &AppState) -> El {
     let p = state.palette();
+    let l = state.locale();
     let filter = &state.library.filter;
     row()
         .key("albums-controls")
@@ -100,46 +114,49 @@ fn album_controls(state: &AppState) -> El {
         .gap(space::SM)
         .child(chip(
             "albums-favorites-toggle",
-            "Favorites",
+            l.t("common.favorites"),
             filter.favorites_only,
             p,
             |s: &mut AppState| s.toggle_favorites(),
         ))
         .child(chip(
             "albums-sort",
-            format!("Sort: {}", sort_label(filter.sort)),
+            l.t("common.sort_by")
+                .arg("sort", sort_label(l, filter.sort)),
             false,
             p,
             |s: &mut AppState| s.cycle_album_sort(),
         ))
         .child(chip(
             "albums-genre",
-            "Genre",
+            l.t("common.genre"),
             filter.genre.is_some(),
             p,
             |s: &mut AppState| s.open_genres(),
         ))
         .child(chip(
             "albums-filters",
-            "Filters",
+            l.t("common.filters"),
             filter.genre.is_some() || filter.year.is_some() || filter.compilation.is_some(),
             p,
             |s: &mut AppState| s.start_filters(),
         ))
 }
 
-fn sort_label(sort: AlbumSort) -> &'static str {
-    match sort {
-        AlbumSort::Title => "Title",
-        AlbumSort::Artist => "Artist",
-        AlbumSort::ReleaseDate => "Release Date",
-        AlbumSort::Added => "Added",
-        AlbumSort::Random => "Random",
-    }
+fn sort_label(l: Locale, sort: AlbumSort) -> String {
+    let label = match sort {
+        AlbumSort::Title => l.t("common.sort.title"),
+        AlbumSort::Artist => l.t("common.sort.artist"),
+        AlbumSort::ReleaseDate => l.t("common.sort.release_date"),
+        AlbumSort::Added => l.t("common.sort.added"),
+        AlbumSort::Random => l.t("common.sort.random"),
+    };
+    label.into()
 }
 
 fn album_row(state: &AppState, album: &Album) -> El {
     let p = state.palette();
+    let l = state.locale();
     let album_id = album.id;
     row()
         .w_full()
@@ -150,8 +167,8 @@ fn album_row(state: &AppState, album: &Album) -> El {
                 MediaRow {
                     key: format!("albums-item-{album_id}"),
                     title: album.title.clone(),
-                    subtitle: Some(fmt::artists(&album.artists)),
-                    trailing: Some(fmt::plural(album.track_count, "track")),
+                    subtitle: Some(fmt::artists(l, &album.artists)),
+                    trailing: Some(l.count("format.tracks", album.track_count).to_string()),
                     thumb: Some(cover(state, Some(album_id), CoverSize::Thumb, &album.title)),
                 },
                 p,
@@ -165,12 +182,13 @@ fn album_row(state: &AppState, album: &Album) -> El {
             FavoriteKind::Album,
             album_id,
             album.favorite,
-            p,
+            state,
         ))
 }
 
 pub(crate) fn artists(state: &AppState) -> El {
     let p = state.palette();
+    let l = state.locale();
     let controls = row()
         .key("artists-controls")
         .w_full()
@@ -178,24 +196,24 @@ pub(crate) fn artists(state: &AppState) -> El {
         .gap(space::SM)
         .child(chip(
             "artists-favorites-toggle",
-            "Favorites",
+            l.t("common.favorites"),
             state.library.filter.favorites_only,
             p,
             |s: &mut AppState| s.toggle_favorites(),
         ))
         .child(chip(
             "artists-genre",
-            "Genre",
+            l.t("common.genre"),
             state.library.filter.genre.is_some(),
             p,
             |s: &mut AppState| s.open_genres(),
         ));
-    let mut out = list("artists-view", "Artists".to_owned(), p).child(controls);
+    let mut out = list("artists-view", l.t("common.artists").to_string(), p).child(controls);
     if let Some(note) = filter_note(state, false) {
         out = out.child(note);
     }
     if state.library.artists.is_empty() {
-        return out.child(placeholder_text("No artists in this library yet.", p));
+        return out.child(placeholder_text(l.t("common.no_artists"), p));
     }
     state
         .library
@@ -231,21 +249,23 @@ fn artist_row(state: &AppState, artist: &Artist) -> El {
             FavoriteKind::Artist,
             artist_id,
             artist.favorite,
-            p,
+            state,
         ))
 }
 
 pub(crate) fn playlists(state: &AppState) -> El {
     let p = state.palette();
+    let l = state.locale();
+    let title = l.t("common.playlists").to_string();
     if state.library.playlists.is_empty() {
-        return list("playlists-view", "Playlists".to_owned(), p).child(placeholder_text(
-            "No playlists yet. Create one from the sidebar.",
-            p,
-        ));
+        return list("playlists-view", title, p)
+            .child(placeholder_text(l.t("desktop.empty.playlists"), p));
     }
-    state.library.playlists.iter().fold(
-        list("playlists-view", "Playlists".to_owned(), p),
-        |acc, pl| {
+    state
+        .library
+        .playlists
+        .iter()
+        .fold(list("playlists-view", title, p), |acc, pl| {
             let pl_id = pl.id;
             acc.child(
                 media_row(
@@ -253,10 +273,10 @@ pub(crate) fn playlists(state: &AppState) -> El {
                         key: format!("playlists-item-{pl_id}"),
                         title: pl.name.clone(),
                         subtitle: None,
-                        trailing: Some(
-                            pl.track_count
-                                .map_or_else(|| "Smart".to_owned(), |c| fmt::plural(c, "track")),
-                        ),
+                        trailing: Some(pl.track_count.map_or_else(
+                            || l.t("common.smart").to_string(),
+                            |c| l.count("format.tracks", c).to_string(),
+                        )),
                         thumb: None,
                     },
                     p,
@@ -264,18 +284,19 @@ pub(crate) fn playlists(state: &AppState) -> El {
                 .role("button")
                 .on_press(move |s: &mut AppState| s.navigate(Route::PlaylistDetail(pl_id))),
             )
-        },
-    )
+        })
 }
 
 pub(crate) fn history(state: &AppState) -> El {
     let p = state.palette();
-    let title = format!(
-        "Listening History ({} queued offline)",
-        state.snapshot.pending_history_count
-    );
+    let l = state.locale();
+    let title = l
+        .t("common.listening_history")
+        .arg("count", state.snapshot.pending_history_count)
+        .to_string();
     if state.library.history.is_empty() {
-        return list("history-view", title, p).child(placeholder_text("Nothing played yet.", p));
+        return list("history-view", title, p)
+            .child(placeholder_text(l.t("common.nothing_played"), p));
     }
     let mut out = state.library.history.iter().enumerate().fold(
         list("history-view", title, p),
@@ -286,15 +307,15 @@ pub(crate) fn history(state: &AppState) -> El {
                 .or_else(|| entry.track_id.and_then(|id| state.resolve_track(id)));
             let title = match (entry.track_id, track) {
                 (_, Some(t)) => t.title.clone(),
-                (Some(id), None) => format!("Track #{id}"),
-                (None, None) => "Deleted track".to_owned(),
+                (Some(id), None) => l.t("common.track_number").arg("id", id).to_string(),
+                (None, None) => l.t("common.deleted_track").to_string(),
             };
             let row = media_row(
                 MediaRow {
                     key: format!("history-row-{idx}"),
                     title,
-                    subtitle: track.map(|t| fmt::artists(&t.artists)),
-                    trailing: Some(fmt::history_outcome(entry)),
+                    subtitle: track.map(|t| fmt::artists(l, &t.artists)),
+                    trailing: Some(fmt::history_outcome(l, entry)),
                     thumb: None,
                 },
                 p,
@@ -311,6 +332,7 @@ pub(crate) fn history(state: &AppState) -> El {
         },
     );
     if let Some(more) = load_more(
+        l,
         state.library.history_total,
         state.library.history_cursor,
         "history-more",
@@ -329,6 +351,7 @@ mod tests {
     use super::load_more;
     use crate::theme::{Theme, ThemeVariant};
     use claveso_core::Command;
+    use claveso_core::i18n::Locale;
     use claveso_core::page_query;
 
     fn query(offset: i64) -> Command {
@@ -340,7 +363,7 @@ mod tests {
     #[test]
     fn load_more_stops_once_the_total_is_loaded() {
         let palette = Theme::new(ThemeVariant::Dark).palette;
-        assert!(load_more(5, 2, "history-more", palette, query).is_some());
-        assert!(load_more(2, 2, "history-more", palette, query).is_none());
+        assert!(load_more(Locale::En, 5, 2, "history-more", palette, query).is_some());
+        assert!(load_more(Locale::En, 2, 2, "history-more", palette, query).is_none());
     }
 }

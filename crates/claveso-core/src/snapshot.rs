@@ -10,6 +10,7 @@ use claveso_sdk::protocol::{
 use crate::Command;
 use crate::clock::now_unix_ms;
 use crate::config::{AudioQuality, ProfileId, ReplayGainMode, ServerProfile};
+use crate::i18n::Locale;
 use crate::ports::OutputDevice;
 use crate::theme::ThemeVariant;
 
@@ -139,16 +140,30 @@ pub struct CacheUsage {
 pub struct UiPreferences {
     /// Persisted theme variant.
     pub theme: ThemeVariant,
+    /// Language the user picked; `None` follows the OS.
+    pub locale_choice: Option<Locale>,
+    /// OS language detected at startup.
+    pub system_locale: Locale,
     /// Offset for one seek key press, in milliseconds.
     pub seek_step_ms: i64,
     /// Percentage points for one volume key press.
     pub volume_step: i8,
 }
 
+impl UiPreferences {
+    /// Returns the language to render: the chosen one, else the OS language.
+    #[must_use]
+    pub fn locale(&self) -> Locale {
+        self.locale_choice.unwrap_or(self.system_locale)
+    }
+}
+
 impl Default for UiPreferences {
     fn default() -> Self {
         Self {
             theme: ThemeVariant::default(),
+            locale_choice: None,
+            system_locale: Locale::default(),
             seek_step_ms: 10_000,
             volume_step: 5,
         }

@@ -1,0 +1,73 @@
+[format]
+unknown_artist = "Artista desconhecido"
+original = "Original"
+disc_of = "Disco %{number}/%{total}"
+track_of = "Faixa %{number}/%{total}"
+played = "Tocada"
+skipped = "Pulada"
+no_bio = "Nenhuma biografia disponível nos conectores do servidor."
+
+[format.replay_gain]
+off = "Desligado"
+track = "Faixa"
+album = "Álbum"
+none = "Nenhum"
+peak = "%{gain} (pico %{peak})"
+unknown_peak = "%{gain} (pico desconhecido)"
+
+[format.connect]
+connected = "Conectado"
+connecting = "Conectando"
+reconnecting = "Reconectando"
+disconnected = "Desconectado"
+closed = "Encerrado"
+
+[format.output]
+speakers = "Alto-falantes"
+headphones = "Fones de ouvido"
+bluetooth = "Bluetooth"
+display = "Monitor"
+usb = "USB"
+network = "Rede"
+virtual = "Virtual"
+other = "Saída"
+system_default = "Padrão do sistema"
+
+[format.role]
+artist = "Artista"
+album_artist = "Artista do álbum"
+composer = "Compositor"
+lyricist = "Letrista"
+conductor = "Regente"
+arranger = "Arranjador"
+producer = "Produtor"
+engineer = "Engenheiro de gravação"
+mixer = "Engenheiro de mixagem"
+dj_mixer = "DJ"
+remixer = "Remixador"
+director = "Diretor"
+performer = "Intérprete"
+
+[format.tracks]
+one = "%{count} faixa"
+other = "%{count} faixas"
+
+[format.albums]
+one = "%{count} álbum"
+other = "%{count} álbuns"
+
+[format.artists]
+one = "%{count} artista"
+other = "%{count} artistas"
+
+[format.playlists]
+one = "%{count} playlist"
+other = "%{count} playlists"
+
+[format.favorites]
+one = "%{count} favorito"
+other = "%{count} favoritos"
+
+[format.listens]
+one = "%{count} escuta"
+other = "%{count} escutas"

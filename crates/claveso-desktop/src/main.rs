@@ -52,7 +52,7 @@ fn setup(state: &mut AppState, waker: Waker) {
         Ok(setup) => setup,
         Err(err) => {
             error!(?err, "failed to read desktop settings");
-            state.banner = Some(Banner::Error(err.to_string()));
+            state.banner = Some(Banner::Error(err.message(state.locale())));
             return;
         }
     };
@@ -60,7 +60,7 @@ fn setup(state: &mut AppState, waker: Waker) {
         Ok(cfg) => cfg,
         Err(err) => {
             error!(?err, "failed to build CoreConfig");
-            state.banner = Some(Banner::Error(err.to_string()));
+            state.banner = Some(Banner::Error(err.message(state.locale())));
             return;
         }
     };
@@ -81,7 +81,7 @@ fn setup(state: &mut AppState, waker: Waker) {
         }
         Err(err) => {
             error!(?err, "failed to start claveso-core");
-            state.banner = Some(Banner::Error(err.to_string()));
+            state.banner = Some(Banner::Error(err.message(state.locale())));
         }
     }
 }

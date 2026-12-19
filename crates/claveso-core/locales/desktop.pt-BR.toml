@@ -1,0 +1,11 @@
+[desktop]
+delete.confirm = "Excluir \"%{name}\"? Isso não pode ser desfeito."
+delete.this_playlist = "esta playlist"
+devices.playing_on = "Tocando em"
+empty.favorites = "Ainda não há favoritos. Marque com estrela uma faixa, álbum ou artista para ver aqui."
+empty.playlists = "Ainda não há playlists. Crie uma pela barra lateral."
+filters.compilation_hint = "compilation: only (só), exclude (excluir) ou any (tanto faz)"
+player.connect_devices = "Dispositivos do Connect"
+player.position = "Posição da reprodução"
+top.search_library = "Buscar na biblioteca"
+volume.mute_help = "Silenciar / ativar som"

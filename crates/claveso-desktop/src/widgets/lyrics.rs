@@ -23,7 +23,7 @@ pub(crate) fn lyrics_lines(
     let out = col().key(key).gap(style.gap);
     let Some(lyrics) = lyrics else {
         return out.child(
-            text("No lyrics available for this track.")
+            text(state.locale().t("common.no_lyrics").to_string())
                 .font(style.line)
                 .color(p.faint),
         );

@@ -474,7 +474,7 @@ fn screens_are_pure_over_snapshots_and_reject_non_track_rows() -> Result<(), Cor
         "empty playlists show a placeholder"
     );
 
-    let song = crate::screens::song::lyrics_rows(None, Some(0));
+    let song = crate::screens::song::lyrics_rows(claveso_core::i18n::Locale::En, None, Some(0));
     assert!(song.0[0].label.contains("No lyrics"));
 
     let module = crate::screens::album::matches_filter;
@@ -541,6 +541,64 @@ fn library_lists_follow_the_server_total_across_pages() -> Result<(), CoreError>
         home.contains("Discovery") && home.contains("Homework"),
         "expected the second album page to load on its own:\n{home}"
     );
+    core.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn language_rows_switch_the_settings_labels() -> Result<(), CoreError> {
+    let app = TestApp::new(120, 36);
+    let server = FakeServer::new(fixtures());
+    let (wakeup, pending) = app::build_wakeup(app.proxy());
+    let (core, root) = start_fake_core(&server, false, wakeup)?;
+    let tui = crate::app::mount(&app, core.clone(), pending, false, ThemeVariant::Dark);
+    let labels = || -> Vec<String> {
+        crate::screens::settings::view(&tui.state.borrow())
+            .rows
+            .into_iter()
+            .map(|row| row.label)
+            .collect()
+    };
+    let has = |labels: &[String], text: &str| labels.iter().any(|label| label.contains(text));
+
+    let english = labels();
+    assert!(has(&english, "● Language: System (English)"), "{english:?}");
+    assert!(
+        has(&english, "○ Language: Português (Brasil)"),
+        "{english:?}"
+    );
+
+    let _ = core.dispatch(claveso_core::Command::SetLocale {
+        locale: Some(claveso_core::i18n::Locale::PtBr),
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !has(&labels(), "● Idioma: Português (Brasil)") && Instant::now() < deadline {
+        app.advance(Duration::from_millis(10));
+    }
+    let portuguese = labels();
+    assert!(
+        has(&portuguese, "● Idioma: Português (Brasil)"),
+        "{portuguese:?}"
+    );
+    assert!(
+        has(&portuguese, "○ Idioma: Sistema (English)"),
+        "{portuguese:?}"
+    );
+    assert!(has(&portuguese, "● Qualidade: Original"), "{portuguese:?}");
+    assert!(has(&portuguese, "ReplayGain: Desligado"), "{portuguese:?}");
+    assert!(
+        has(
+            &portuguese,
+            "Fila de histórico offline: 0 escutas pendentes"
+        ),
+        "{portuguese:?}"
+    );
+    assert_eq!(
+        crate::screens::settings::view(&tui.state.borrow()).title,
+        "Configurações"
+    );
+
     core.shutdown();
     let _ = std::fs::remove_dir_all(&root);
     Ok(())

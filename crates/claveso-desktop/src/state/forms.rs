@@ -78,7 +78,9 @@ impl AppState {
     pub(crate) fn submit_playlist_name(&mut self) {
         let name = self.playlist_name.text.trim().to_owned();
         if name.is_empty() {
-            self.banner = Some(Banner::Error("Enter a playlist name first".to_owned()));
+            self.banner = Some(Banner::Error(
+                self.locale().t("common.playlist_name_required").into(),
+            ));
             return;
         }
         if let Some(Modal::RenamePlaylist(id)) = self.modal {
@@ -135,10 +137,10 @@ impl AppState {
         match command {
             Ok(command) => {
                 self.sign_in.pass = TextEdit::default();
-                self.banner = Some(Banner::Info("Signing in...".to_owned()));
+                self.banner = Some(Banner::Info(self.locale().t("common.signing_in").into()));
                 self.pending.sign_in = self.request(command);
             }
-            Err(err) => self.banner = Some(Banner::Error(err.to_string())),
+            Err(err) => self.banner = Some(Banner::Error(err.message(self.locale()))),
         }
     }
 }

@@ -14,20 +14,25 @@ const CREDIT_PREVIEW_LIMIT: usize = 3;
 
 pub(crate) fn view(state: &AppState, id: Id) -> El {
     let p = state.palette();
+    let l = state.locale();
     let Some(track) = state.resolve_track(id) else {
-        return placeholder_text("Loading track...", p);
+        return placeholder_text(
+            l.t("common.loading")
+                .arg("what", l.t("common.track").to_string().to_lowercase()),
+            p,
+        );
     };
     let current = state.song_tab;
     let tabs = tab_strip(
         "song-tabs",
         [
-            ("Lyrics", SongTab::Lyrics),
-            ("Credits", SongTab::Credits),
-            ("Audio Spec", SongTab::AudioSpec),
+            ("Lyrics", l.t("common.lyrics"), SongTab::Lyrics),
+            ("Credits", l.t("common.credits"), SongTab::Credits),
+            ("Audio Spec", l.t("common.audio_spec"), SongTab::AudioSpec),
         ]
-        .map(|(label, t)| {
+        .map(|(id, label, t)| {
             tab(
-                format!("song-tab-{label}"),
+                format!("song-tab-{id}"),
                 label,
                 t == current,
                 p,
@@ -63,11 +68,16 @@ pub(crate) fn view(state: &AppState, id: Id) -> El {
 
 fn hero(state: &AppState, track: &Track) -> El {
     let p = state.palette();
+    let l = state.locale();
     let id = track.id;
+    let single = l.t("common.single").to_string();
     let meta = format!(
         "{} · {} · {} · {}",
-        fmt::artists(&track.artists),
-        track.album.as_ref().map_or("Single", |a| a.title.as_str()),
+        fmt::artists(l, &track.artists),
+        track
+            .album
+            .as_ref()
+            .map_or(single.as_str(), |a| a.title.as_str()),
         fmt::duration_ms(fmt::track_duration_ms(track)),
         fmt::audio_spec(track)
     );
@@ -94,7 +104,7 @@ fn hero(state: &AppState, track: &Track) -> El {
                                 .color(p.fg),
                         )
                         .child(
-                            text(fmt::credit_role(credit))
+                            text(fmt::credit_role(l, credit))
                                 .font(TYPE_CAPTION)
                                 .color(p.faint),
                         ),
@@ -121,7 +131,7 @@ fn hero(state: &AppState, track: &Track) -> El {
                 .child(text(meta).font(TYPE_CAPTION).color(p.soft).wrap())
                 .child(row().gap(space::MD).child(primary_button(
                     "song-play",
-                    "Play",
+                    l.t("common.play"),
                     Some(&icons::PLAY),
                     p,
                     move |s: &mut AppState| {
@@ -137,12 +147,10 @@ fn hero(state: &AppState, track: &Track) -> El {
 
 fn credits(state: &AppState, track: &Track) -> El {
     let p = state.palette();
+    let l = state.locale();
     let list = col().key("song-credits-full").gap(space::MD);
     if track.credits.is_empty() {
-        return list.child(placeholder_text(
-            "No detailed credits metadata for this track.",
-            p,
-        ));
+        return list.child(placeholder_text(l.t("common.no_credits"), p));
     }
     track
         .credits
@@ -169,7 +177,7 @@ fn credits(state: &AppState, track: &Track) -> El {
                             .color(p.fg),
                     )
                     .child(
-                        text(fmt::credit_role(credit))
+                        text(fmt::credit_role(l, credit))
                             .font(TYPE_CAPTION)
                             .color(p.soft),
                     ),
@@ -179,14 +187,19 @@ fn credits(state: &AppState, track: &Track) -> El {
 
 fn audio_spec(state: &AppState, track: &Track) -> El {
     let p = state.palette();
-    let rg = fmt::replay_gain(track);
+    let l = state.locale();
+    let rg = fmt::replay_gain(l, track);
     col()
         .key("song-audio-spec")
         .gap(space::MD)
         .child(
-            text(format!("Spec: {}", fmt::audio_spec(track)))
-                .font(MONO_MD)
-                .color(p.fg),
+            text(format!(
+                "{}: {}",
+                l.t("common.spec"),
+                fmt::audio_spec(track)
+            ))
+            .font(MONO_MD)
+            .color(p.fg),
         )
         .child(
             text(format!("ReplayGain: {rg}"))
@@ -194,8 +207,12 @@ fn audio_spec(state: &AppState, track: &Track) -> El {
                 .color(p.accent),
         )
         .child(
-            text(format!("Genres: {}", track.genres.join(", ")))
-                .font(TYPE_CAPTION)
-                .color(p.soft),
+            text(format!(
+                "{}: {}",
+                l.t("common.genres"),
+                track.genres.join(", ")
+            ))
+            .font(TYPE_CAPTION)
+            .color(p.soft),
         )
 }

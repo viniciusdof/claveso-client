@@ -8,6 +8,7 @@ use claveso_sdk::protocol::{
 
 use crate::config::{AudioQuality, ProfileId, ReplayGainMode};
 use crate::error::CoreError;
+use crate::i18n::Locale;
 use crate::theme::ThemeVariant;
 
 /// Monotonic identifier correlating a dispatched [`Command`] with its [`crate::Event`].
@@ -43,7 +44,7 @@ impl Command {
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError::Validation`] when the URL, username, or password is blank.
+    /// Returns [`CoreError::SignInIncomplete`] when the URL, username, or password is blank.
     pub fn sign_in_form(
         url: &str,
         username: &str,
@@ -53,9 +54,7 @@ impl Command {
         let base_url = url.trim();
         let username = username.trim();
         if base_url.is_empty() || username.is_empty() || password.expose().is_empty() {
-            return Err(CoreError::Validation(
-                "server URL, username, and password are required".to_owned(),
-            ));
+            return Err(CoreError::SignInIncomplete);
         }
         let label = match label.trim() {
             "" => base_url,
@@ -213,6 +212,11 @@ pub enum Command {
     },
     /// Toggles the persisted UI theme relative to the current setting.
     ToggleTheme,
+    /// Persists the interface language; `None` follows the OS.
+    SetLocale {
+        /// Language to use.
+        locale: Option<Locale>,
+    },
     /// Re-reads the local output devices into [`crate::PlaybackLocalState::output_devices`].
     RefreshOutputDevices,
     /// Moves local playback to a device and persists the choice.

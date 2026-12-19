@@ -16,11 +16,12 @@ pub(super) fn top_bar(state: &AppState, trailing_inset: f32, compact: bool) -> E
         .child(search_box(state, compact));
     if !state.history_stack.is_empty() {
         let p = state.palette();
+        let back = state.locale().t("common.back").to_string();
         left = left.child(
             row()
                 .key("top-back")
                 .role("button")
-                .label("Back")
+                .label(back.clone())
                 .h(size::ICON_BUTTON)
                 .px(space::MD)
                 .gap(space::XS)
@@ -28,7 +29,7 @@ pub(super) fn top_bar(state: &AppState, trailing_inset: f32, compact: bool) -> E
                 .center_y()
                 .on_press(AppState::navigate_back)
                 .child(icon(&icons::BACK, size::ICON_SM).color(p.faint))
-                .child(text("Back").font(MONO_SM).color(p.faint)),
+                .child(text(back).font(MONO_SM).color(p.faint)),
         );
     }
 
@@ -53,10 +54,11 @@ fn home_button(state: &AppState) -> El {
     let p = state.palette();
     let active = state.route == Route::Home;
     let fg = if active { p.fg } else { p.soft };
+    let home = state.locale().t("common.home").to_string();
     row()
         .key("top-home")
         .role("button")
-        .label("Home")
+        .label(home.clone())
         .h(size::CONTROL)
         .px(space::LG)
         .gap(space::MD)
@@ -65,17 +67,18 @@ fn home_button(state: &AppState) -> El {
         .fill(if active { p.well } else { p.bg })
         .on_press(|s: &mut AppState| s.navigate(Route::Home))
         .child(icon(&icons::HOME, size::ICON_MD).color(fg))
-        .child(text("Home").font(MONO_MD).color(fg))
+        .child(text(home).font(MONO_MD).color(fg))
 }
 
 fn search_box(state: &AppState, compact: bool) -> El {
     let p = state.palette();
+    let l = state.locale();
     if state.route == Route::Search {
         return text_input(&state.search_input, TYPE_BODY)
             .single_line()
             .key("search-input")
-            .label("Search library")
-            .placeholder("Search artists, albums, tracks...", p.faint)
+            .label(l.t("desktop.top.search_library"))
+            .placeholder(l.t("common.search_placeholder"), p.faint)
             .color(p.fg)
             .w(if compact {
                 size::SEARCH_W_SM
@@ -93,7 +96,7 @@ fn search_box(state: &AppState, compact: bool) -> El {
     row()
         .key("top-search")
         .role("button")
-        .label("Search")
+        .label(l.t("common.search"))
         .h(size::CONTROL)
         .px(space::LG)
         .gap(space::MD)
@@ -101,11 +104,16 @@ fn search_box(state: &AppState, compact: bool) -> El {
         .center_y()
         .on_press(|s: &mut AppState| s.navigate(Route::Search))
         .child(icon(&icons::SEARCH, size::ICON_MD).color(p.soft))
-        .child(text("Search").font(MONO_MD).color(p.soft))
+        .child(
+            text(l.t("common.search").to_string())
+                .font(MONO_MD)
+                .color(p.soft),
+        )
 }
 
 fn top_right(state: &AppState) -> El {
     let p = state.palette();
+    let l = state.locale();
     let status_color = match state.snapshot.connect.status {
         ConnectStatus::Connected => p.ok,
         ConnectStatus::Connecting | ConnectStatus::Reconnecting => p.accent,
@@ -113,8 +121,8 @@ fn top_right(state: &AppState) -> El {
     };
     let user_name = match &state.snapshot.auth {
         AuthState::SignedIn { user, .. } => user.username.clone(),
-        AuthState::SigningIn { .. } => "signing in…".to_owned(),
-        AuthState::SignedOut => "sign in".to_owned(),
+        AuthState::SigningIn { .. } => l.t("common.signing_in_short").to_string(),
+        AuthState::SignedOut => l.t("common.sign_in_short").to_string(),
     };
 
     let mut right = row().key("top-right").gap(space::LG).center_y();
@@ -128,7 +136,7 @@ fn top_right(state: &AppState) -> El {
                 .center_y()
                 .child(icon(&icons::BROADCAST, size::ICON_SM).color(status_color))
                 .child(
-                    text(fmt::connect_status(state.snapshot.connect.status))
+                    text(fmt::connect_status(l, state.snapshot.connect.status))
                         .font(MONO_SM)
                         .color(status_color),
                 ),
@@ -137,7 +145,7 @@ fn top_right(state: &AppState) -> El {
     right.child(
         el().key("top-profile")
             .role("button")
-            .label("Profile")
+            .label(l.t("common.profile"))
             .h(size::ICON_BUTTON_SM)
             .px(space::MD)
             .gap(space::SM)

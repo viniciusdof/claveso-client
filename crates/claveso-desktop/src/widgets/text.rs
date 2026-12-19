@@ -32,12 +32,12 @@ pub(crate) fn page_title(label: impl Into<String>, p: Palette) -> El {
     text(label.into()).font(TYPE_HERO).color(p.fg)
 }
 
-pub(crate) fn section_title(label: &'static str, p: Palette) -> El {
-    text(label).font(TYPE_SECTION).color(p.fg)
+pub(crate) fn section_title(label: impl Into<String>, p: Palette) -> El {
+    text(label.into()).font(TYPE_SECTION).color(p.fg)
 }
 
-pub(crate) fn placeholder_text(label: &'static str, p: Palette) -> El {
-    text(label).font(TYPE_BODY).color(p.faint)
+pub(crate) fn placeholder_text(label: impl Into<String>, p: Palette) -> El {
+    text(label.into()).font(TYPE_BODY).color(p.faint)
 }
 
 pub(crate) fn divider(p: Palette) -> El {

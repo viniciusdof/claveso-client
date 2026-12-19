@@ -146,6 +146,17 @@ impl AppState {
         None
     }
 
+    fn remove_playlist(&mut self, id: Id) {
+        let before = self.library.playlists.len();
+        self.library.playlists.retain(|p| p.id != id);
+        let removed = i64::try_from(before - self.library.playlists.len()).unwrap_or(0);
+        self.library.playlists_total = self.library.playlists_total.saturating_sub(removed);
+        self.forget_route(Route::PlaylistDetail(id));
+        self.banner = Some(Banner::Info(
+            self.locale().t("common.playlist_deleted").into(),
+        ));
+    }
+
     fn apply_ui_event(&mut self, event: Event) {
         match event {
             Event::AlbumLoaded { request_id, detail } => {
@@ -184,16 +195,11 @@ impl AppState {
             Event::PlaylistLoaded { detail, .. } => self.apply_playlist_detail(detail),
             Event::PlaylistUpdated { detail, .. } => {
                 self.apply_playlist_detail(detail);
-                self.banner = Some(Banner::Info("Playlist updated".to_owned()));
+                self.banner = Some(Banner::Info(
+                    self.locale().t("common.playlist_updated").into(),
+                ));
             }
-            Event::PlaylistDeleted { id, .. } => {
-                let before = self.library.playlists.len();
-                self.library.playlists.retain(|p| p.id != id);
-                let removed = i64::try_from(before - self.library.playlists.len()).unwrap_or(0);
-                self.library.playlists_total = self.library.playlists_total.saturating_sub(removed);
-                self.forget_route(Route::PlaylistDetail(id));
-                self.banner = Some(Banner::Info("Playlist deleted".to_owned()));
-            }
+            Event::PlaylistDeleted { id, .. } => self.remove_playlist(id),
             Event::LyricsLoaded {
                 track_id, lyrics, ..
             } => {
@@ -237,7 +243,7 @@ impl AppState {
                 if request_id.is_some() && request_id == self.pending.sign_in {
                     self.pending.sign_in = None;
                 }
-                self.banner = Some(Banner::Error(error.to_string()));
+                self.banner = Some(Banner::Error(error.message(self.locale())));
             }
             Event::AlbumsLoaded { .. }
             | Event::ArtistsLoaded { .. }

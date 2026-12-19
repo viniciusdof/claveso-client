@@ -129,7 +129,9 @@ impl TuiApp {
             });
             if line != self.applied.lyric_line.get() {
                 self.applied.lyric_line.set(line);
-                self.widgets.overlay.render(view.as_ref(), false, true);
+                self.widgets
+                    .overlay
+                    .render(state.snapshot.ui.locale(), view.as_ref(), false, true);
             }
         }
         if expired {
@@ -170,7 +172,9 @@ impl TuiApp {
                 self.widgets.overlay.pass.set_value("");
             }
         }
-        self.widgets.overlay.render(view.as_ref(), opened, false);
+        self.widgets
+            .overlay
+            .render(state.snapshot.ui.locale(), view.as_ref(), opened, false);
 
         let target = match overlay {
             Some(Overlay::Modal(Modal::SignIn)) => FocusTarget::SignIn,

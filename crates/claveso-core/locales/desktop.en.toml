@@ -1,0 +1,11 @@
+[desktop]
+delete.confirm = "Delete \"%{name}\"? This cannot be undone."
+delete.this_playlist = "this playlist"
+devices.playing_on = "Playing on"
+empty.favorites = "No favorites yet. Star a track, album, or artist to see it here."
+empty.playlists = "No playlists yet. Create one from the sidebar."
+filters.compilation_hint = "compilation: only, exclude, or any"
+player.connect_devices = "Connect Devices"
+player.position = "Playback Position"
+top.search_library = "Search library"
+volume.mute_help = "Mute / Unmute"

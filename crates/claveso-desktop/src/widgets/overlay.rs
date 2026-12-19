@@ -39,16 +39,17 @@ pub(crate) fn popover_frame(
         .anchored_margin(space::LG)
 }
 
-pub(crate) fn popover_header(name: &'static str, title: &'static str, p: Palette) -> El {
+pub(crate) fn popover_header(state: &AppState, name: &'static str, title: impl Into<String>) -> El {
+    let p = state.palette();
     row()
         .w_full()
         .justify_between()
         .center_y()
-        .child(text(title).font(MONO_SM).color(p.soft))
+        .child(text(title.into()).font(MONO_SM).color(p.soft))
         .child(
             el().key(format!("{name}-close"))
                 .role("button")
-                .label("Close")
+                .label(state.locale().t("common.close"))
                 .on_press(|s: &mut AppState| s.popover = None)
                 .child(icon(&icons::CLOSE, size::ICON_SM).color(p.faint)),
         )
@@ -61,7 +62,7 @@ pub(crate) fn popover_list(items: El) -> El {
         .scroll(ScrollSpec::default())
 }
 
-pub(crate) fn modal_frame(key: &'static str, title: &'static str, p: Palette) -> El {
+pub(crate) fn modal_frame(key: &'static str, title: impl Into<String>, p: Palette) -> El {
     col()
         .key(key)
         .w(size::MODAL_W)
@@ -71,14 +72,14 @@ pub(crate) fn modal_frame(key: &'static str, title: &'static str, p: Palette) ->
         .fill(p.panel)
         .border(size::HAIRLINE, p.fg)
         .shadow(30.0, 60.0, p.bg.alpha(0.4))
-        .child(text(title).font(TYPE_SECTION).color(p.fg))
+        .child(text(title.into()).font(TYPE_SECTION).color(p.fg))
 }
 
 pub(crate) fn text_field(
     edit: &TextEdit,
     key: &'static str,
-    label: &'static str,
-    placeholder: &'static str,
+    label: impl Into<String>,
+    placeholder: impl Into<String>,
     p: Palette,
 ) -> El {
     text_input(edit, TYPE_BODY)
@@ -106,7 +107,7 @@ pub(crate) fn ratio_to_u64(ratio: f32, max: u64) -> u64 {
 
 pub(crate) fn slider(
     key: &'static str,
-    label: &'static str,
+    label: impl Into<String>,
     ratio: f32,
     p: Palette,
     on_drag: impl Fn(&mut AppState, &mut Drag, &mut Tx) + 'static,

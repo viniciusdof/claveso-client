@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::CoreError;
+use crate::i18n::Locale;
 
 const MAX_PROFILE_ID_LEN: usize = 64;
 
@@ -202,6 +203,8 @@ pub struct CoreConfig {
     pub replay_gain_mode: ReplayGainMode,
     /// Initial `ReplayGain` preamp offset in dB.
     pub preamp_db: f64,
+    /// OS interface language, used until the user picks one.
+    pub system_locale: Locale,
 }
 
 impl CoreConfig {
@@ -223,6 +226,7 @@ impl CoreConfig {
             audio_quality: AudioQuality::default(),
             replay_gain_mode: ReplayGainMode::default(),
             preamp_db: 0.0,
+            system_locale: Locale::default(),
         }
     }
 }
@@ -239,6 +243,7 @@ pub struct CoreConfigBuilder {
     audio_quality: AudioQuality,
     replay_gain_mode: ReplayGainMode,
     preamp_db: f64,
+    system_locale: Locale,
 }
 
 impl CoreConfigBuilder {
@@ -278,6 +283,13 @@ impl CoreConfigBuilder {
         self
     }
 
+    /// Sets the OS interface language used until the user picks one.
+    #[must_use]
+    pub const fn system_locale(mut self, locale: Locale) -> Self {
+        self.system_locale = locale;
+        self
+    }
+
     /// Validates and builds [`CoreConfig`].
     ///
     /// # Errors
@@ -305,6 +317,7 @@ impl CoreConfigBuilder {
             audio_quality: self.audio_quality,
             replay_gain_mode: self.replay_gain_mode,
             preamp_db: self.preamp_db,
+            system_locale: self.system_locale,
         })
     }
 }

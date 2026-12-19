@@ -1,3 +1,4 @@
+use claveso_core::i18n::Locale;
 use claveso_core::protocol::{AlbumSort, Id};
 use claveso_core::{
     Command, LibraryFilter, RequestId, album_query, artist_query, is_page_complete, page_query,
@@ -41,12 +42,13 @@ pub(crate) enum SongTab {
 impl SongTab {
     pub(crate) const ALL: [Self; 3] = [Self::Lyrics, Self::Credits, Self::AudioSpec];
 
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::Lyrics => "Lyrics",
-            Self::Credits => "Credits",
-            Self::AudioSpec => "Audio Spec",
-        }
+    pub(crate) fn label(self, l: Locale) -> String {
+        let label = match self {
+            Self::Lyrics => l.t("common.lyrics"),
+            Self::Credits => l.t("common.credits"),
+            Self::AudioSpec => l.t("common.audio_spec"),
+        };
+        label.into()
     }
 }
 
@@ -60,12 +62,13 @@ pub(crate) enum ArtistTab {
 impl ArtistTab {
     pub(crate) const ALL: [Self; 3] = [Self::Overview, Self::Albums, Self::About];
 
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::Overview => "Overview",
-            Self::Albums => "Albums",
-            Self::About => "About",
-        }
+    pub(crate) fn label(self, l: Locale) -> String {
+        let label = match self {
+            Self::Overview => l.t("common.overview"),
+            Self::Albums => l.t("common.albums"),
+            Self::About => l.t("common.about"),
+        };
+        label.into()
     }
 }
 
@@ -80,13 +83,14 @@ pub(crate) enum HomeFilter {
 impl HomeFilter {
     pub(crate) const ALL: [Self; 4] = [Self::All, Self::Playlists, Self::Albums, Self::Artists];
 
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::All => "All",
-            Self::Playlists => "Playlists",
-            Self::Albums => "Albums",
-            Self::Artists => "Artists",
-        }
+    pub(crate) fn label(self, l: Locale) -> String {
+        let label = match self {
+            Self::All => l.t("common.all"),
+            Self::Playlists => l.t("common.playlists"),
+            Self::Albums => l.t("common.albums"),
+            Self::Artists => l.t("common.artists"),
+        };
+        label.into()
     }
 
     pub(crate) const fn shows_playlists(self) -> bool {

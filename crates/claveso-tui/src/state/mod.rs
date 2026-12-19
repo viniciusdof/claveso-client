@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use claveso_core::i18n::Locale;
 use claveso_core::protocol::{
     Album, AlbumDetail, Artist, ArtistDetail, Favorite, HistoryEntry, Id, Lyrics, Playback,
     Playlist, PlaylistDetail, SearchResults, Track,
@@ -156,6 +157,7 @@ pub(crate) struct ViewKey {
     playlists_expanded: bool,
     remote_mode: bool,
     theme: ThemeVariant,
+    locale: Locale,
     overlay: Option<Overlay>,
     banner: Option<Banner>,
     page_filter: String,
@@ -204,6 +206,7 @@ impl AppState {
             playlists_expanded: self.playlists_expanded,
             remote_mode: self.remote_mode,
             theme: self.theme,
+            locale: self.snapshot.ui.locale(),
             overlay: self.overlay(),
             banner: self.banner.as_ref().map(|(banner, _)| banner.clone()),
             page_filter: self.page_filter.clone(),
@@ -296,6 +299,10 @@ impl AppState {
 
     pub(crate) const fn palette(&self) -> Palette {
         Palette::new(self.theme)
+    }
+
+    pub(crate) fn locale(&self) -> Locale {
+        self.snapshot.ui.locale()
     }
 
     pub(crate) fn set_banner(&mut self, banner: Banner) {

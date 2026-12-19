@@ -1,25 +1,25 @@
 use claveso_core::format as fmt;
+use claveso_core::i18n::Locale;
 use claveso_core::protocol::{Album, Artist, FavoriteKind, Id};
 
 use super::{Action, Row, ScreenView, Tabs};
 use crate::state::{AppState, ArtistTab, Detail, Route};
 
 pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
+    let l = state.snapshot.ui.locale();
     let Detail::Artist(detail) = &state.library.detail else {
-        return ScreenView::loading("Artist");
+        return ScreenView::loading(l, &l.t("common.artist").to_string());
     };
     if detail.artist.id != id {
-        return ScreenView::loading("Artist");
+        return ScreenView::loading(l, &l.t("common.artist").to_string());
     }
     let mut out = ScreenView::new(
         detail.artist.name.clone(),
-        format!(
-            "{} in your library",
-            fmt::plural(detail.albums.len(), "album")
-        ),
+        l.t("common.in_your_library")
+            .arg("count", l.count("format.albums", detail.albums.len())),
     );
     out.tabs = Some(Tabs {
-        labels: ArtistTab::ALL.iter().map(|t| t.label()).collect(),
+        labels: ArtistTab::ALL.iter().map(|t| t.label(l)).collect(),
         selected: ArtistTab::ALL
             .iter()
             .position(|t| *t == state.artist_tab)
@@ -27,16 +27,16 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
     });
     match state.artist_tab {
         ArtistTab::Overview => {
-            out.intro = Some(fmt::bio_preview(detail.bio.as_deref()));
-            out.rows = vec![favorite_row(&detail.artist)];
-            out.rows.extend(albums(&detail.albums));
+            out.intro = Some(fmt::bio_preview(l, detail.bio.as_deref()));
+            out.rows = vec![favorite_row(l, &detail.artist)];
+            out.rows.extend(albums(l, &detail.albums));
         }
         ArtistTab::Albums => {
-            out.rows = vec![favorite_row(&detail.artist)];
-            out.rows.extend(albums(&detail.albums));
+            out.rows = vec![favorite_row(l, &detail.artist)];
+            out.rows.extend(albums(l, &detail.albums));
         }
         ArtistTab::About => {
-            let mut about = fmt::bio(detail.bio.as_deref());
+            let mut about = fmt::bio(l, detail.bio.as_deref());
             if let Some(url) = &detail.url {
                 about.push_str("\n\n");
                 about.push_str(url);
@@ -47,15 +47,15 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
     out
 }
 
-fn favorite_row(artist: &Artist) -> Row {
-    Row::new("Favorite", "", Action::None).favorite(
+fn favorite_row(l: Locale, artist: &Artist) -> Row {
+    Row::new(l.t("common.favorite"), "", Action::None).favorite(
         FavoriteKind::Artist,
         artist.id,
         artist.favorite,
     )
 }
 
-fn albums(albums: &[Album]) -> Vec<Row> {
+fn albums(l: Locale, albums: &[Album]) -> Vec<Row> {
     albums
         .iter()
         .map(|album| {
@@ -64,7 +64,7 @@ fn albums(albums: &[Album]) -> Vec<Row> {
                 format!(
                     "{} · {}",
                     album.release_date.as_deref().unwrap_or("—"),
-                    fmt::plural(album.track_count, "track")
+                    l.count("format.tracks", album.track_count)
                 ),
                 Action::Go(Route::AlbumDetail(album.id)),
             )

@@ -1,0 +1,10 @@
+[tui]
+empty.favorites = "Ainda não há favoritos. Aperte s numa faixa, álbum ou artista."
+empty.playlists = "Ainda não há playlists. Aperte n para criar uma."
+hint.jump = "Pular para"
+hint.next_field = "Próximo campo"
+hint.seek_to_line = "Ir para a linha"
+hint.set = "Definir"
+main.panes = "Painéis"
+player.volume = "Vol"
+top.remote = "REMOTO"

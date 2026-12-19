@@ -1,5 +1,6 @@
 use claveso_core::Command;
 use claveso_core::format as fmt;
+use claveso_core::i18n::Locale;
 use claveso_core::protocol::{FavoriteKind, Id, Lyrics, LyricsText, Track};
 
 use super::{Action, Row, ScreenView, Tabs, play_track};
@@ -8,35 +9,39 @@ use crate::state::{AppState, Route, SongTab};
 const CREDIT_PREVIEW_LIMIT: usize = 3;
 
 pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
+    let l = state.snapshot.ui.locale();
     let Some(track) = state.resolve_track(id) else {
-        return ScreenView::loading("Track");
+        return ScreenView::loading(l, &l.t("common.track").to_string());
     };
+    let single = l.t("common.single").to_string();
     let mut out = ScreenView::new(
         track.title.clone(),
         format!(
             "{} · {} · {} · {}",
-            fmt::artists(&track.artists),
-            track.album.as_ref().map_or("Single", |a| a.title.as_str()),
+            fmt::artists(l, &track.artists),
+            track
+                .album
+                .as_ref()
+                .map_or(single.as_str(), |a| a.title.as_str()),
             fmt::duration_ms(fmt::track_duration_ms(track)),
             fmt::audio_spec(track)
         ),
     );
     out.tabs = Some(Tabs {
-        labels: SongTab::ALL.iter().map(|t| t.label()).collect(),
+        labels: SongTab::ALL.iter().map(|t| t.label(l)).collect(),
         selected: SongTab::ALL
             .iter()
             .position(|t| *t == state.song_tab)
             .unwrap_or(0),
     });
-    out.rows
-        .push(Row::new("▶ Play", "", play_track(id)).track(id).favorite(
-            FavoriteKind::Track,
-            track.id,
-            track.favorite,
-        ));
+    out.rows.push(
+        Row::new(format!("▶ {}", l.t("common.play")), "", play_track(id))
+            .track(id)
+            .favorite(FavoriteKind::Track, track.id, track.favorite),
+    );
     if let Some(album) = &track.album {
         out.rows.push(Row::new(
-            format!("Album: {}", album.title),
+            format!("{}: {}", l.t("common.album"), album.title),
             "",
             Action::Go(Route::AlbumDetail(album.id)),
         ));
@@ -46,7 +51,7 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
             .credits
             .iter()
             .take(CREDIT_PREVIEW_LIMIT)
-            .map(|credit| credit_row(credit.artist.name.clone(), credit)),
+            .map(|credit| credit_row(l, credit.artist.name.clone(), credit)),
     );
     match state.song_tab {
         SongTab::Lyrics => {
@@ -60,57 +65,53 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
                 .or_else(|| state.library.track_lyrics.get(&id).and_then(Option::as_ref));
             let position = state.snapshot.current_position_ms().unwrap_or(0);
             out.rows
-                .extend(lyrics_rows(lyrics, is_current.then_some(position)).0);
+                .extend(lyrics_rows(l, lyrics, is_current.then_some(position)).0);
         }
         SongTab::Credits => {
             if track.credits.is_empty() {
-                out.rows.push(Row::new(
-                    "No detailed credits metadata for this track.",
-                    "",
-                    Action::None,
-                ));
+                out.rows
+                    .push(Row::new(l.t("common.no_credits"), "", Action::None));
             }
             out.rows.extend(
                 track
                     .credits
                     .iter()
-                    .map(|credit| credit_row(credit.artist.name.clone(), credit)),
+                    .map(|credit| credit_row(l, credit.artist.name.clone(), credit)),
             );
         }
-        SongTab::AudioSpec => out.intro = Some(audio_spec(track)),
+        SongTab::AudioSpec => out.intro = Some(audio_spec(l, track)),
     }
     out
 }
 
-fn credit_row(name: String, credit: &claveso_core::protocol::Credit) -> Row {
+fn credit_row(l: Locale, name: String, credit: &claveso_core::protocol::Credit) -> Row {
     Row::new(
         name,
-        fmt::credit_role(credit),
+        fmt::credit_role(l, credit),
         Action::Go(Route::ArtistDetail(credit.artist.id)),
     )
 }
 
-fn audio_spec(track: &Track) -> String {
+fn audio_spec(l: Locale, track: &Track) -> String {
     format!(
-        "Spec: {}\nReplayGain: {}\nGenres: {}",
+        "{}: {}\nReplayGain: {}\n{}: {}",
+        l.t("common.spec"),
         fmt::audio_spec(track),
-        fmt::replay_gain(track),
+        fmt::replay_gain(l, track),
+        l.t("common.genres"),
         track.genres.join(", ")
     )
 }
 
 /// Lyric rows plus the active line; synced lines seek only when `position_ms` is given.
 pub(crate) fn lyrics_rows(
+    l: Locale,
     lyrics: Option<&Lyrics>,
     position_ms: Option<u64>,
 ) -> (Vec<Row>, Option<usize>) {
     let Some(lyrics) = lyrics else {
         return (
-            vec![Row::new(
-                "No lyrics available for this track.",
-                "",
-                Action::None,
-            )],
+            vec![Row::new(l.t("common.no_lyrics"), "", Action::None)],
             None,
         );
     };

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use claveso_core::i18n::Locale;
 use claveso_core::protocol::{
     Favorite, FavoriteKind, Id, Playback, Repeat, ReplayGain, SessionCommand, SessionState,
 };
@@ -16,9 +17,9 @@ use claveso_core::testing::{
 use claveso_core::theme::ThemeVariant;
 use claveso_core::{
     AudioBackend, AudioEvent, AudioQuality, AuthState, ClientFlavor, Command, ConnectStatus, Core,
-    CoreConfig, CoreError, Event, InMemorySecretStore, LibraryFilter, MAX_PREAMP_DB, MediaCommand,
-    MediaControls, OutputDevice, OutputKind, PlatformAdapters, ProfileId, ReplayGainMode,
-    SecretKey, SecretStore, SecretString, page_query, tracks_query,
+    CoreConfig, CoreError, CoreHandle, Event, InMemorySecretStore, LibraryFilter, MAX_PREAMP_DB,
+    MediaCommand, MediaControls, OutputDevice, OutputKind, PlatformAdapters, ProfileId,
+    ReplayGainMode, SecretKey, SecretStore, SecretString, page_query, tracks_query,
 };
 use uuid::Uuid;
 
@@ -1232,7 +1233,7 @@ fn playlist_edits_track_revisions_in_core_and_recover_from_conflicts() -> Result
     assert!(
         wait_event(&events, |e| matches!(
             e,
-            Event::Error { request_id: Some(id), error: CoreError::NotFound(_) } if *id == unavailable
+            Event::Error { request_id: Some(id), error: CoreError::EntryUnavailable } if *id == unavailable
         ))
         .is_some()
     );
@@ -1347,6 +1348,49 @@ fn settings_file_roundtrips_preferences_across_restarts() -> Result<(), CoreErro
     assert_eq!(snapshot.playback.replay_gain_mode, ReplayGainMode::Album);
     assert!((snapshot.playback.preamp_db + 1.5).abs() < 1e-9);
     assert_eq!(snapshot.ui.theme, ThemeVariant::Light);
+
+    restarted.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn chosen_locale_persists_and_system_locale_applies_otherwise() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-locale-{}", Uuid::new_v4()));
+    let settings_path = root.join("config.toml");
+    let start = || -> Result<CoreHandle, CoreError> {
+        let config = CoreConfig::builder(ClientFlavor::Tui, root.join("data"), root.join("cache"))
+            .settings_file(&settings_path)
+            .system_locale(Locale::PtBr)
+            .build()?;
+        Core::start_in_memory(
+            config,
+            PlatformAdapters::builder(Arc::new(InMemorySecretStore::default())).build(),
+        )
+    };
+    let read = || fs::read_to_string(&settings_path).unwrap_or_default();
+
+    let core = start()?;
+    assert_eq!(core.snapshot().ui.locale(), Locale::PtBr);
+    assert_eq!(core.snapshot().ui.locale_choice, None);
+
+    let _ = core.dispatch(Command::SetLocale {
+        locale: Some(Locale::En),
+    });
+    assert!(wait_until(Duration::from_secs(3), || {
+        core.snapshot().ui.locale() == Locale::En
+    }));
+    assert!(read().contains("locale = \"en\""), "{}", read());
+    core.shutdown();
+
+    let restarted = start()?;
+    assert_eq!(restarted.snapshot().ui.locale(), Locale::En);
+    assert_eq!(restarted.snapshot().ui.locale_choice, Some(Locale::En));
+    let _ = restarted.dispatch(Command::SetLocale { locale: None });
+    assert!(wait_until(Duration::from_secs(3), || {
+        restarted.snapshot().ui.locale() == Locale::PtBr
+    }));
+    assert!(!read().contains("locale"), "{}", read());
 
     restarted.shutdown();
     let _ = fs::remove_dir_all(&root);

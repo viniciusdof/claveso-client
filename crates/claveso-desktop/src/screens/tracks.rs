@@ -1,5 +1,4 @@
 use claveso_core::Command;
-use claveso_core::format as fmt;
 use claveso_core::protocol::Id;
 use std::rc::Rc;
 
@@ -13,16 +12,20 @@ use super::library::filter_note;
 
 pub(crate) fn view(state: &AppState) -> El {
     let p = state.palette();
+    let l = state.locale();
     let title = row()
         .key("tracks-title")
         .w_full()
         .gap(space::MD)
         .center_y()
-        .child(page_title("Tracks".to_owned(), p))
+        .child(page_title(l.t("common.tracks"), p))
         .child(
-            text(fmt::plural(state.library.tracks_total, "track"))
-                .font(MONO_SM)
-                .color(p.faint),
+            text(
+                l.count("format.tracks", state.library.tracks_total)
+                    .to_string(),
+            )
+            .font(MONO_SM)
+            .color(p.faint),
         );
     let controls = row()
         .key("tracks-controls")
@@ -31,21 +34,21 @@ pub(crate) fn view(state: &AppState) -> El {
         .gap(space::SM)
         .child(chip(
             "tracks-favorites-toggle",
-            "Favorites",
+            l.t("common.favorites"),
             state.library.filter.favorites_only,
             p,
             |s: &mut AppState| s.toggle_favorites(),
         ))
         .child(chip(
             "tracks-genre",
-            "Genre",
+            l.t("common.genre"),
             state.library.filter.genre.is_some(),
             p,
             |s: &mut AppState| s.open_genres(),
         ))
         .child(chip(
             "tracks-filters",
-            "Filters",
+            l.t("common.filters"),
             state.library.filter.year.is_some() || state.library.filter.compilation.is_some(),
             p,
             |s: &mut AppState| s.start_filters(),
@@ -61,7 +64,7 @@ pub(crate) fn view(state: &AppState) -> El {
         out = out.child(note);
     }
     if state.library.tracks.is_empty() {
-        return out.child(placeholder_text("No tracks in this library yet.", p));
+        return out.child(placeholder_text(l.t("common.no_tracks"), p));
     }
     out.child(list(state))
 }

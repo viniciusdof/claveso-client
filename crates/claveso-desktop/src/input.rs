@@ -1,4 +1,5 @@
 use claveso_core::Command;
+use claveso_core::i18n::Locale;
 use rune::{Key, KeyEvent};
 
 use crate::state::{AppState, Modal, Popover, Route};
@@ -23,35 +24,36 @@ pub(crate) enum KeyAction {
 }
 
 impl KeyAction {
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::TogglePlay => "Play / Pause",
-            Self::Previous => "Previous track",
-            Self::Next => "Next track",
-            Self::SeekBack => "Seek back",
-            Self::SeekForward => "Seek forward",
-            Self::VolumeDown => "Volume down",
-            Self::VolumeUp => "Volume up",
-            Self::Shuffle => "Toggle shuffle",
-            Self::Repeat => "Cycle repeat (Off → All → One)",
-            Self::Popover(Popover::Lyrics) => "Lyrics",
-            Self::Popover(Popover::Queue) => "Queue",
-            Self::Popover(Popover::Devices) => "Connect devices",
-            Self::Popover(Popover::Volume) => "Volume",
-            Self::Popover(Popover::Profile) => "Profile & servers",
-            Self::Search => "Search",
-            Self::Go(Route::Home) => "Go to Home",
-            Self::Go(Route::Albums) => "Go to Albums",
-            Self::Go(Route::Tracks) => "Go to Tracks",
-            Self::Go(Route::Artists) => "Go to Artists",
-            Self::Go(Route::Playlists) => "Go to Playlists",
-            Self::Go(Route::Favorites) => "Go to Favorites",
-            Self::Go(Route::History) => "Go to History",
-            Self::Go(_) => "Go to Settings",
-            Self::NewPlaylist => "New playlist",
-            Self::Theme => "Toggle dark / light theme",
-            Self::Help => "Keyboard shortcuts",
-        }
+    pub(crate) fn label(self, l: Locale) -> String {
+        let label = match self {
+            Self::TogglePlay => l.t("common.keys.toggle_play"),
+            Self::Previous => l.t("common.keys.previous"),
+            Self::Next => l.t("common.keys.next"),
+            Self::SeekBack => l.t("common.keys.seek_back"),
+            Self::SeekForward => l.t("common.keys.seek_forward"),
+            Self::VolumeDown => l.t("common.keys.volume_down"),
+            Self::VolumeUp => l.t("common.keys.volume_up"),
+            Self::Shuffle => l.t("common.keys.shuffle"),
+            Self::Repeat => l.t("common.keys.repeat"),
+            Self::Popover(Popover::Lyrics) => l.t("common.keys.lyrics"),
+            Self::Popover(Popover::Queue) => l.t("common.keys.queue"),
+            Self::Popover(Popover::Devices) => l.t("common.keys.devices"),
+            Self::Popover(Popover::Volume) => l.t("common.keys.volume"),
+            Self::Popover(Popover::Profile) => l.t("common.keys.profile"),
+            Self::Search => l.t("common.keys.search"),
+            Self::Go(Route::Home) => l.t("common.keys.go_home"),
+            Self::Go(Route::Albums) => l.t("common.keys.go_albums"),
+            Self::Go(Route::Tracks) => l.t("common.keys.go_tracks"),
+            Self::Go(Route::Artists) => l.t("common.keys.go_artists"),
+            Self::Go(Route::Playlists) => l.t("common.keys.go_playlists"),
+            Self::Go(Route::Favorites) => l.t("common.keys.go_favorites"),
+            Self::Go(Route::History) => l.t("common.keys.go_history"),
+            Self::Go(_) => l.t("common.keys.go_settings"),
+            Self::NewPlaylist => l.t("common.keys.new_playlist"),
+            Self::Theme => l.t("common.keys.theme"),
+            Self::Help => l.t("common.keys.help"),
+        };
+        label.into()
     }
 }
 

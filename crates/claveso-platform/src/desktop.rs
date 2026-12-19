@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use claveso_core::i18n::Locale;
 use claveso_core::{
     ClientFlavor, CoreConfig, CoreConfigBuilder, CoreError, PlatformAdapters,
     PlatformAdaptersBuilder, SecretBackend, SecretStore, UserSettings,
@@ -11,7 +12,7 @@ use crate::{DesktopMediaControls, FileSecretStore, KeyringSecretStore, PlatformP
 
 /// Core config and adapters pre-wired with desktop paths, secrets, and media controls.
 pub struct DesktopSetup {
-    /// Config builder rooted at the platform data and cache directories.
+    /// Config builder rooted at the platform data and cache directories, with the OS language.
     pub config: CoreConfigBuilder,
     /// Adapters with the configured secret store and OS media controls; audio and wakeup are left to the frontend.
     pub adapters: PlatformAdaptersBuilder,
@@ -55,7 +56,8 @@ pub fn desktop_setup_with_media(
     };
     Ok(DesktopSetup {
         config: CoreConfig::builder(flavor, paths.data_dir, paths.cache_dir)
-            .settings_file(settings_file),
+            .settings_file(settings_file)
+            .system_locale(Locale::negotiate(sys_locale::get_locales()).unwrap_or_default()),
         adapters: PlatformAdapters::builder(secrets).media_controls(media_controls),
         settings,
     })

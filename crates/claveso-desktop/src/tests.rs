@@ -538,14 +538,19 @@ fn album_detail_scrolls_to_reach_later_tracks() -> Result<(), String> {
     Ok(())
 }
 
+const LAYOUT_SIZES: [(f32, f32); 4] = [
+    (960.0, 640.0),
+    (1180.0, 760.0),
+    (1220.0, 760.0),
+    (1440.0, 900.0),
+];
+
 #[test]
 fn responsive_layouts_fit_across_window_sizes() -> Result<(), String> {
-    for (w, h) in [
-        (960.0, 640.0),
-        (1180.0, 760.0),
-        (1220.0, 760.0),
-        (1440.0, 900.0),
-    ] {
+    let cases = claveso_core::i18n::Locale::ALL
+        .into_iter()
+        .flat_map(|locale| LAYOUT_SIZES.map(|(w, h)| (locale, w, h)));
+    for (locale, w, h) in cases {
         let server = FakeServer::new(fixtures());
         let (core, root) = start_fake_core(&server).map_err(|e| e.to_string())?;
         let mut state = AppState::default();
@@ -557,6 +562,7 @@ fn responsive_layouts_fit_across_window_sizes() -> Result<(), String> {
         };
         let mut rt = Runtime::new(state, shell::view, (w, h), env);
         rt.frame(0.0);
+        use_locale(&mut rt, &core, locale);
 
         rt.state.sign_in.user = TextEdit::new("vinicius");
         rt.state.sign_in.pass = TextEdit::new("secret");
@@ -579,6 +585,7 @@ fn responsive_layouts_fit_across_window_sizes() -> Result<(), String> {
                 .ok_or_else(|| format!("missing {key:?} at {w}x{h}"))
         };
 
+        assert_chrome_fits(&rt, w, h)?;
         let bar = rect(&rt, "floating-player-bar")?;
         let devices = rect(&rt, "player-devices-btn")?;
         let progress = rect(&rt, "player-progress")?;
@@ -646,6 +653,44 @@ fn responsive_layouts_fit_across_window_sizes() -> Result<(), String> {
         core.shutdown();
         let _ = std::fs::remove_dir_all(&root);
     }
+    Ok(())
+}
+
+fn use_locale(rt: &mut Runtime<AppState>, core: &CoreHandle, locale: claveso_core::i18n::Locale) {
+    let _ = core.dispatch(Command::SetLocale {
+        locale: Some(locale),
+    });
+    assert!(
+        wait_state(rt, |s| s.snapshot.ui.locale() == locale),
+        "expected {locale:?}"
+    );
+}
+
+fn assert_chrome_fits(rt: &Runtime<AppState>, w: f32, h: f32) -> Result<(), String> {
+    let locale = rt.state.snapshot.ui.locale();
+    let rect = |key: &str| -> Result<[f32; 4], String> {
+        rt.presented(key)
+            .map(|(r, _)| r)
+            .ok_or_else(|| format!("missing {key:?} in {locale:?} at {w}x{h}"))
+    };
+    let sidebar = rect("left-sidebar")?;
+    for key in [
+        "nav-playlists",
+        "nav-albums",
+        "nav-favorites",
+        "nav-history",
+    ] {
+        let item = rect(key)?;
+        assert!(
+            item[0] + item[2] <= sidebar[0] + sidebar[2] + 1.0,
+            "{key} overflowed the sidebar in {locale:?} at {w}x{h}: {item:?} sidebar={sidebar:?}"
+        );
+    }
+    let profile = rect("top-profile")?;
+    assert!(
+        profile[0] + profile[2] <= w + 1.0,
+        "profile button clipped in {locale:?} at {w}x{h}: {profile:?}"
+    );
     Ok(())
 }
 
@@ -729,6 +774,71 @@ fn assert_storage_settings_drive_core(
     rt.try_click("settings-clear-cache")
         .map_err(|e| e.to_string())?;
 
+    Ok(())
+}
+
+#[test]
+fn language_settings_fit_and_drive_core_across_window_sizes() -> Result<(), String> {
+    use claveso_core::i18n::Locale;
+
+    for (w, h) in [(960.0, 640.0), (1220.0, 760.0), (1440.0, 900.0)] {
+        let audio = Arc::new(claveso_core::testing::FakeAudioBackend::default());
+        let (mut rt, core, root) = signed_in_with_audio(audio, w, h)?;
+        tap(&mut rt, "top-profile")?;
+        tap(&mut rt, "profile-settings-btn")?;
+        assert_eq!(rt.state.route, Route::Settings);
+
+        let pane = rt
+            .presented("main-pane")
+            .map(|(r, _)| r)
+            .ok_or_else(|| format!("missing main-pane at {w}x{h}"))?;
+        for key in ["language-system", "language-en", "language-pt-BR"] {
+            scroll_into_pane(&mut rt, key, pane)?;
+            let r = rt
+                .presented(key)
+                .map(|(r, _)| r)
+                .ok_or_else(|| format!("missing {key:?} at {w}x{h}"))?;
+            assert!(
+                r[0] >= pane[0] - 1.0 && r[0] + r[2] <= pane[0] + pane[2] + 1.0,
+                "{key} overflowed the main pane at {w}x{h}: {r:?} pane={pane:?}"
+            );
+        }
+
+        rt.try_click("language-pt-BR").map_err(|e| e.to_string())?;
+        assert!(
+            wait_state(&mut rt, |s| s.snapshot.ui.locale() == Locale::PtBr),
+            "expected the language choice to reach core at {w}x{h}"
+        );
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        for key in [
+            "settings-audio-card",
+            "settings-rg",
+            "settings-appearance-card",
+            "settings-language",
+            "settings-storage-card",
+            "settings-cache-usage",
+            "settings-connect-card",
+            "settings-flush-history",
+        ] {
+            let r = rt
+                .presented(key)
+                .map(|(r, _)| r)
+                .ok_or_else(|| format!("missing {key:?} in pt-BR at {w}x{h}"))?;
+            assert!(
+                r[0] >= pane[0] - 1.0 && r[0] + r[2] <= pane[0] + pane[2] + 1.0,
+                "{key} overflowed the main pane in pt-BR at {w}x{h}: {r:?} pane={pane:?}"
+            );
+        }
+        rt.try_click("language-system").map_err(|e| e.to_string())?;
+        assert!(
+            wait_state(&mut rt, |s| s.snapshot.ui.locale_choice.is_none()),
+            "expected following the system to reach core at {w}x{h}"
+        );
+
+        core.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
+    }
     Ok(())
 }
 

@@ -111,7 +111,7 @@ fn banner_view(state: &AppState, banner: &Banner) -> El {
         .child(
             el().key("dismiss-banner")
                 .role("button")
-                .label("Dismiss")
+                .label(state.locale().t("common.dismiss"))
                 .on_press(|s: &mut AppState| s.banner = None)
                 .child(icon(&icons::CLOSE, size::ICON_SM).color(p.faint)),
         )

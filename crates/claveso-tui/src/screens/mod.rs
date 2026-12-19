@@ -10,6 +10,7 @@ pub(crate) mod song;
 pub(crate) mod tracks;
 
 use claveso_core::Command;
+use claveso_core::i18n::Locale;
 use claveso_core::protocol::{FavoriteKind, Id};
 use opentui::prelude::SelectOption;
 
@@ -118,7 +119,7 @@ impl Row {
 /// Tab strip labels and the selected index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Tabs {
-    pub(crate) labels: Vec<&'static str>,
+    pub(crate) labels: Vec<String>,
     pub(crate) selected: usize,
 }
 
@@ -145,8 +146,13 @@ impl ScreenView {
         }
     }
 
-    pub(crate) fn loading(title: &str) -> Self {
-        Self::new(title, format!("Loading {}...", title.to_lowercase()))
+    pub(crate) fn loading(l: Locale, title: &str) -> Self {
+        Self::new(
+            title,
+            l.t("common.loading")
+                .arg("what", title.to_lowercase())
+                .to_string(),
+        )
     }
 }
 

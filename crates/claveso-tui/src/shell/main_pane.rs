@@ -4,8 +4,6 @@ use crate::screens::{Row, ScreenView};
 use crate::state::{AppState, Banner, Focus};
 use crate::theme::{Palette, metrics};
 
-const HINTS: &str = "[Tab] Panes  [/] Search  [Space] Play  [L] Lyrics  [Q] Queue  [D] Devices  [P] Profile  [?] Help";
-
 pub(crate) struct MainPane {
     pub(crate) panel: View,
     pub(crate) banner: Text,
@@ -28,20 +26,16 @@ impl MainPane {
         let intro = Text::new(app, "")
             .visible(false)
             .max_height(metrics::INTRO_MAX_H);
-        let filter = Input::new(app)
-            .placeholder("f  Search in album")
-            .height(1)
-            .visible(false);
+        let filter = Input::new(app).height(1).visible(false);
         let list = Select::new(app)
             .show_description(true)
             .show_indicator(true)
             .show_scroll_indicator(true)
             .grow(1.0);
-        let hints = Text::new(app, HINTS).height(1).truncate(true);
+        let hints = Text::new(app, "").height(1).truncate(true);
         let panel = View::new(app)
             .grow(1.0)
             .border(BorderStyle::Single)
-            .title(" Home ")
             .padding_x(1)
             .gap(1)
             .child(&banner)
@@ -88,13 +82,30 @@ impl MainPane {
 
     pub(crate) fn render(&self, state: &AppState, view: &ScreenView) {
         let p = state.palette();
+        let l = state.snapshot.ui.locale();
         self.panel.title(format!(" {} ", view.title));
+        self.filter
+            .placeholder(format!("f  {}", l.t("common.search_in_album")));
+        self.hints.set_text(format!(
+            "[Tab] {}  [/] {}  [Space] {}  [L] {}  [Q] {}  [D] {}  [P] {}  [?] {}",
+            l.t("tui.main.panes"),
+            l.t("common.search"),
+            l.t("common.play"),
+            l.t("common.lyrics"),
+            l.t("common.queue"),
+            l.t("common.devices"),
+            l.t("common.profile"),
+            l.t("common.help"),
+        ));
         self.subtitle.set_text(view.subtitle.clone());
 
         let banner = match &state.banner {
             Some((Banner::Error(msg), _)) => Some((msg.clone(), p.warn)),
             _ => match (&state.snapshot.playback.last_error, &state.banner) {
-                (Some(err), _) => Some((format!("Playback error: {err}"), p.warn)),
+                (Some(err), _) => Some((
+                    l.t("common.playback_error").arg("error", err).to_string(),
+                    p.warn,
+                )),
                 (None, Some((Banner::Info(msg), _))) => Some((msg.clone(), p.ok)),
                 (None, _) => None,
             },
@@ -111,7 +122,7 @@ impl MainPane {
         match &view.tabs {
             Some(tabs) => {
                 self.tabs
-                    .options(tabs.labels.iter().copied())
+                    .options(tabs.labels.iter().map(String::as_str))
                     .select(tabs.selected)
                     .visible(true);
             }

@@ -59,11 +59,15 @@ skip = [
     { crate = "redox_syscall@0.5", reason = "pulled transitively by rune dependencies alongside redox_syscall 0.9" },
     { crate = "rustc-hash@1.1", reason = "pulled by rune/wgpu dependencies alongside rustc-hash 2" },
     { crate = "rustix@0.38", reason = "winit/calloop (via rune) uses rustix 0.38 while workspace uses 1.1" },
+    { crate = "serde_spanned@0.6", reason = "pulled by toml 0.8 (rust-i18n codegen) alongside the toml 1 stack" },
     { crate = "syn@2", reason = "async-trait and tracing-attributes use syn 2 while serde/tokio use syn 3" },
     { crate = "thiserror@1.0", reason = "ndk 0.9 (via cpal) and symphonia-opus 0.1 use thiserror 1 while workspace uses 2" },
     { crate = "thiserror-impl@1.0", reason = "pulled by thiserror 1.0 alongside thiserror-impl 2 from thiserror 2" },
     { crate = "tiny-skia@0.11", reason = "sctk-adwaita (via rune) uses tiny-skia 0.11 while resvg uses 0.12" },
     { crate = "tiny-skia-path@0.11", reason = "pulled by tiny-skia 0.11 alongside tiny-skia-path 0.12" },
+    { crate = "toml@0.8", reason = "rust-i18n codegen reads locale files with toml 0.8 at build time while config uses toml 1" },
+    { crate = "toml_datetime@0.6", reason = "pulled by toml 0.8 (rust-i18n codegen) alongside the toml 1 stack" },
+    { crate = "toml_edit@0.22", reason = "pulled by toml 0.8 (rust-i18n codegen) alongside the toml 1 stack" },
     { crate = "tungstenite@0.28", reason = "dev-only hot reload: dioxus-devtools 0.7.10 (claveso-desktop `hot` -> rune/hot) pins tungstenite 0.28 while claveso-sdk uses 0.29" },
     { crate = "windows-link@0.2", reason = "pulled by windows-sys 0.61 alongside windows-link 0.101 from windows-sys 0.101" },
     { crate = "windows-sys@0.45", reason = "jni 0.21 (via accesskit_android/rune) uses windows-sys 0.45" },
@@ -77,6 +81,7 @@ skip = [
     { crate = "windows_x86_64_gnu@0.42", reason = "pulled by windows-targets 0.42 alongside 0.52" },
     { crate = "windows_x86_64_gnullvm@0.42", reason = "pulled by windows-targets 0.42 alongside 0.52" },
     { crate = "windows_x86_64_msvc@0.42", reason = "pulled by windows-targets 0.42 alongside 0.52" },
+    { crate = "winnow@0.7", reason = "pulled by toml_edit 0.22 (rust-i18n codegen) alongside winnow 1" },
 ]
 skip-tree = []
 

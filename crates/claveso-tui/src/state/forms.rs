@@ -39,7 +39,9 @@ impl AppState {
 
     pub(crate) fn start_add_to_playlist(&mut self, tracks: Vec<Id>) {
         if tracks.is_empty() {
-            self.set_banner(Banner::Error("No track selected".to_owned()));
+            self.set_banner(Banner::Error(
+                self.locale().t("common.no_track_selected").into(),
+            ));
             return;
         }
         self.pending_tracks = tracks;
@@ -66,7 +68,9 @@ impl AppState {
     pub(crate) fn submit_playlist_name(&mut self, raw: &str) {
         let name = raw.trim().to_owned();
         if name.is_empty() {
-            self.set_banner(Banner::Error("Enter a playlist name first".to_owned()));
+            self.set_banner(Banner::Error(
+                self.locale().t("common.playlist_name_required").into(),
+            ));
             return;
         }
         if let Some(Modal::RenamePlaylist(id)) = self.modal {
@@ -95,12 +99,12 @@ impl AppState {
         );
         match command {
             Ok(command) => {
-                self.set_banner(Banner::Info("Signing in...".to_owned()));
+                self.set_banner(Banner::Info(self.locale().t("common.signing_in").into()));
                 self.pending.sign_in = Some(self.request(command));
                 true
             }
             Err(err) => {
-                self.set_banner(Banner::Error(err.to_string()));
+                self.set_banner(Banner::Error(err.message(self.locale())));
                 false
             }
         }

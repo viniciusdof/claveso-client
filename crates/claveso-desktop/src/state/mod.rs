@@ -7,6 +7,7 @@ mod nav;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use claveso_core::i18n::Locale;
 use claveso_core::protocol::{
     Album, AlbumDetail, Artist, ArtistDetail, Favorite, HistoryEntry, Id, Lyrics, Playback,
     Playlist, PlaylistDetail, SearchResults, Track,
@@ -205,6 +206,10 @@ impl AppState {
 
     pub(crate) fn palette(&self) -> Palette {
         self.theme.palette
+    }
+
+    pub(crate) fn locale(&self) -> Locale {
+        self.snapshot.ui.locale()
     }
 
     pub(crate) fn set_theme(&mut self, variant: ThemeVariant) {

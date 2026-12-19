@@ -94,7 +94,7 @@ pub(crate) fn album_card(state: &AppState, key_prefix: &str, album: &Album) -> E
                 ),
         )
         .child(truncated_text(
-            fmt::artists(&album.artists),
+            fmt::artists(state.locale(), &album.artists),
             TYPE_CAPTION,
             p.soft,
         ))

@@ -1,4 +1,5 @@
 use claveso_core::format as fmt;
+use claveso_core::i18n::Locale;
 use claveso_core::{
     AppSnapshot, AudioQuality, AuthState, CACHE_LIMIT_CHOICES_MB, Command, ReplayGainMode,
 };
@@ -10,11 +11,9 @@ use crate::theme::ThemeVariant;
 pub(crate) fn view(state: &AppState) -> ScreenView {
     let snap = &state.snapshot;
     let playback = &snap.playback;
-    let mut out = ScreenView::new(
-        "Settings",
-        "Audio playback, appearance, and Connect sync preferences.",
-    );
-    let mut qualities = vec![("Original".to_owned(), AudioQuality::Original)];
+    let l = snap.ui.locale();
+    let mut out = ScreenView::new(l.t("settings.title"), l.t("settings.subtitle"));
+    let mut qualities = vec![(l.t("settings.original").to_string(), AudioQuality::Original)];
     if let AuthState::SignedIn { server_info, .. } = &snap.auth {
         qualities.extend(server_info.transcode_profiles.iter().map(|profile| {
             (
@@ -25,15 +24,16 @@ pub(crate) fn view(state: &AppState) -> ScreenView {
             )
         }));
     }
+    let quality = l.t("settings.quality");
     out.rows
-        .extend(qualities.into_iter().map(|(label, quality)| {
+        .extend(qualities.into_iter().map(|(label, choice)| {
             Row::new(
                 format!(
-                    "{} Quality: {label}",
-                    marker(playback.audio_quality == quality)
+                    "{} {quality}: {label}",
+                    marker(playback.audio_quality == choice)
                 ),
                 "",
-                Action::command(Command::SetAudioQuality { quality }),
+                Action::command(Command::SetAudioQuality { quality: choice }),
             )
         }));
     out.rows.extend(
@@ -47,7 +47,7 @@ pub(crate) fn view(state: &AppState) -> ScreenView {
                 format!(
                     "{} ReplayGain: {}",
                     marker(playback.replay_gain_mode == mode),
-                    fmt::replay_gain_mode(mode)
+                    fmt::replay_gain_mode(l, mode)
                 ),
                 "",
                 Action::command(Command::SetReplayGain {
@@ -57,13 +57,13 @@ pub(crate) fn view(state: &AppState) -> ScreenView {
             )
         }),
     );
-    let preamp_db = playback.preamp_db;
-    out.rows.extend(preamp_rows(preamp_db));
+    out.rows.extend(preamp_rows(l, playback.preamp_db));
+    let theme = l.t("settings.theme");
     out.rows
         .extend([ThemeVariant::Dark, ThemeVariant::Light].map(|variant| {
             Row::new(
                 format!(
-                    "{} Theme: {}",
+                    "{} {theme}: {}",
                     marker(state.theme == variant),
                     variant.label()
                 ),
@@ -71,28 +71,35 @@ pub(crate) fn view(state: &AppState) -> ScreenView {
                 Action::command(Command::SetTheme { variant }),
             )
         }));
+    out.rows.extend(language_rows(snap));
     let connect = &snap.connect;
+    let no_device = l.t("settings.no_device").to_string();
     let device = connect
         .devices
         .iter()
         .find(|d| Some(d.id) == connect.session.active_device)
-        .map_or("None", |d| d.name.as_str());
+        .map_or(no_device.as_str(), |d| d.name.as_str());
     out.rows.push(Row::new(
-        format!("Connect Status: {}", fmt::connect_status(connect.status)),
+        format!(
+            "{}: {}",
+            l.t("settings.connect_status"),
+            fmt::connect_status(l, connect.status)
+        ),
         "",
         Action::None,
     ));
     out.rows.push(Row::new(
-        format!("Active Device: {device}"),
+        format!("{}: {device}", l.t("settings.active_device")),
         "",
         Action::None,
     ));
     out.rows.push(Row::new(
         format!(
-            "Offline History Queue: {} pending listens",
-            snap.pending_history_count
+            "{}: {}",
+            l.t("settings.history_queue"),
+            l.count("settings.pending_listens", snap.pending_history_count)
         ),
-        "Enter to flush now",
+        l.t("settings.flush_hint"),
         Action::command(Command::FlushHistory),
     ));
     out.rows.extend(cache_rows(snap));
@@ -100,21 +107,46 @@ pub(crate) fn view(state: &AppState) -> ScreenView {
     out
 }
 
+fn language_rows(snap: &AppSnapshot) -> Vec<Row> {
+    let ui = snap.ui;
+    let locale = ui.locale();
+    let title = locale.t("settings.language");
+    let system = locale
+        .t("settings.language_system")
+        .arg("language", ui.system_locale.native_name());
+    std::iter::once((system.to_string(), None))
+        .chain(
+            Locale::ALL
+                .into_iter()
+                .map(|locale| (locale.native_name().to_owned(), Some(locale))),
+        )
+        .map(|(label, locale)| {
+            Row::new(
+                format!("{} {title}: {label}", marker(ui.locale_choice == locale)),
+                "",
+                Action::command(Command::SetLocale { locale }),
+            )
+        })
+        .collect()
+}
+
 fn cache_rows(snap: &AppSnapshot) -> Vec<Row> {
+    let l = snap.ui.locale();
     let cache = snap.cache;
+    let usage = l
+        .t("settings.cache_usage")
+        .arg("used", fmt::megabytes(cache.used_bytes))
+        .arg("max", fmt::megabytes(cache.max_bytes));
     let mut rows = vec![Row::new(
-        format!(
-            "Cache: {} of {}",
-            fmt::megabytes(cache.used_bytes),
-            fmt::megabytes(cache.max_bytes)
-        ),
-        "Enter to clear covers and metadata",
+        format!("{}: {usage}", l.t("settings.cache")),
+        l.t("settings.cache_clear_hint"),
         Action::command(Command::ClearCache),
     )];
+    let limit = l.t("settings.cache_limit");
     rows.extend(CACHE_LIMIT_CHOICES_MB.map(|max_size_mb| {
         Row::new(
             format!(
-                "{} Cache limit: {max_size_mb} MB",
+                "{} {limit}: {max_size_mb} MB",
                 marker(cache.max_bytes == max_size_mb * 1024 * 1024)
             ),
             "",
@@ -125,29 +157,41 @@ fn cache_rows(snap: &AppSnapshot) -> Vec<Row> {
 }
 
 fn version_rows(snap: &AppSnapshot) -> Vec<Row> {
+    let l = snap.ui.locale();
     let server = match &snap.auth {
         AuthState::SignedIn { server_info, .. } => {
             format!("claveso-server {}", server_info.version)
         }
-        _ => "not signed in".to_owned(),
+        _ => l.t("settings.signed_out").to_string(),
     };
     vec![
         Row::new(
-            format!("Client: claveso-tui {}", env!("CARGO_PKG_VERSION")),
+            format!(
+                "{}: claveso-tui {}",
+                l.t("settings.client"),
+                env!("CARGO_PKG_VERSION")
+            ),
             "",
             Action::None,
         ),
-        Row::new(format!("Server: {server}"), "", Action::None),
+        Row::new(
+            format!("{}: {server}", l.t("settings.server")),
+            "",
+            Action::None,
+        ),
     ]
 }
 
-fn preamp_rows(preamp_db: f64) -> Vec<Row> {
+fn preamp_rows(l: Locale, preamp_db: f64) -> Vec<Row> {
+    let current = l
+        .t("settings.preamp_current")
+        .arg("value", format!("{preamp_db:+.1} dB"));
     [-1.0_f64, 1.0]
         .into_iter()
         .map(|delta| {
             Row::new(
-                format!("Preamp {delta:+} dB"),
-                format!("Current: {preamp_db:+.1} dB"),
+                format!("{} {delta:+} dB", l.t("settings.preamp")),
+                current.clone(),
                 Action::command(Command::AdjustPreamp { delta_db: delta }),
             )
         })

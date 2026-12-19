@@ -10,6 +10,7 @@ const SIDEBAR_PLAYLIST_LIMIT: usize = 8;
 
 pub(super) fn sidebar(state: &AppState, traffic_lights: bool) -> El {
     let p = state.palette();
+    let l = state.locale();
     let mut header = row()
         .key("sidebar-header")
         .h(size::BAR_H)
@@ -26,8 +27,8 @@ pub(super) fn sidebar(state: &AppState, traffic_lights: bool) -> El {
         .child(
             el().key("sidebar-new-playlist")
                 .role("button")
-                .label("New Playlist")
-                .help("New Playlist")
+                .label(l.t("common.new_playlist"))
+                .help(l.t("common.new_playlist"))
                 .px(space::SM)
                 .py(space::XXS)
                 .radius(RADIUS)
@@ -48,7 +49,7 @@ pub(super) fn sidebar(state: &AppState, traffic_lights: bool) -> El {
     }
     let nav = nav.child(library_links(state));
 
-    let quality = fmt::audio_quality(&state.snapshot.playback.audio_quality);
+    let quality = fmt::audio_quality(l, &state.snapshot.playback.audio_quality);
     let footer = col()
         .key("sidebar-stream-meta")
         .padding(space::MD)
@@ -63,7 +64,7 @@ pub(super) fn sidebar(state: &AppState, traffic_lights: bool) -> El {
         .child(
             text(format!(
                 "ReplayGain {}",
-                fmt::replay_gain_mode(state.snapshot.playback.replay_gain_mode)
+                fmt::replay_gain_mode(l, state.snapshot.playback.replay_gain_mode)
             ))
             .font(MONO_SM)
             .color(p.faint),
@@ -92,10 +93,11 @@ pub(super) fn sidebar(state: &AppState, traffic_lights: bool) -> El {
 
 fn playlists_header(state: &AppState) -> El {
     let p = state.palette();
+    let title = state.locale().t("common.playlists").to_string();
     row()
         .key("nav-playlists")
         .role("button")
-        .label("Playlists")
+        .label(title.clone())
         .h(size::NAV_ROW)
         .px(space::MD)
         .radius(RADIUS)
@@ -129,7 +131,7 @@ fn playlists_header(state: &AppState) -> El {
                     .color(p.soft),
                 )
                 .child(icon(&icons::PLAYLISTS, size::ICON_MD).color(p.fg))
-                .child(text("Playlists").font(MONO_MD).color(p.fg)),
+                .child(text(title).font(MONO_MD).color(p.fg)),
         )
         .child(
             text(state.library.playlists_total.to_string())
@@ -172,6 +174,7 @@ fn playlists(state: &AppState) -> El {
 }
 
 fn library_links(state: &AppState) -> El {
+    let l = state.locale();
     col()
         .key("sidebar-library-links")
         .gap(space::XXS)
@@ -179,7 +182,7 @@ fn library_links(state: &AppState) -> El {
             state,
             "nav-albums",
             &icons::ALBUMS,
-            "Albums",
+            l.t("common.albums").to_string(),
             Some(state.library.albums_total),
             Route::Albums,
         ))
@@ -187,7 +190,7 @@ fn library_links(state: &AppState) -> El {
             state,
             "nav-tracks",
             &icons::TRACKS,
-            "Tracks",
+            l.t("common.tracks").to_string(),
             Some(state.library.tracks_total),
             Route::Tracks,
         ))
@@ -195,7 +198,7 @@ fn library_links(state: &AppState) -> El {
             state,
             "nav-artists",
             &icons::ARTISTS,
-            "Artists",
+            l.t("common.artists").to_string(),
             Some(state.library.artists_total),
             Route::Artists,
         ))
@@ -203,7 +206,7 @@ fn library_links(state: &AppState) -> El {
             state,
             "nav-favorites",
             &icons::FAVORITES,
-            "Favorites",
+            l.t("common.favorites").to_string(),
             Some(state.library.favorites_total),
             Route::Favorites,
         ))
@@ -211,7 +214,7 @@ fn library_links(state: &AppState) -> El {
             state,
             "nav-history",
             &icons::HISTORY,
-            "History",
+            l.t("common.history").to_string(),
             None,
             Route::History,
         ))
@@ -221,7 +224,7 @@ fn nav_item(
     state: &AppState,
     key: &'static str,
     glyph: &'static Icon,
-    label: &'static str,
+    label: String,
     count: Option<i64>,
     route: Route,
 ) -> El {
@@ -231,7 +234,7 @@ fn nav_item(
     let mut item = row()
         .key(key)
         .role("button")
-        .label(label)
+        .label(label.clone())
         .h(size::NAV_ROW)
         .px(space::MD)
         .radius(RADIUS)

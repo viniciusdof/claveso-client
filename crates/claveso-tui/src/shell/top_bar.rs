@@ -18,14 +18,11 @@ pub(crate) struct TopBar {
 impl TopBar {
     pub(crate) fn build(app: &App) -> Self {
         let home = Text::new(app, "claveso").bold();
-        let search = Input::new(app)
-            .placeholder("/ Search artists, albums, tracks...")
-            .width(metrics::SEARCH_W)
-            .height(1);
-        let back = Text::new(app, "[‹ Back]").visible(false);
+        let search = Input::new(app).width(metrics::SEARCH_W).height(1);
+        let back = Text::new(app, "").visible(false);
         let status = Text::new(app, "");
         let profile = Text::new(app, "[?]");
-        let help = Text::new(app, "[? Help]");
+        let help = Text::new(app, "");
         let left = View::new(app)
             .row()
             .gap(2)
@@ -73,8 +70,14 @@ impl TopBar {
     pub(crate) fn render(&self, state: &AppState) {
         let p = state.palette();
         let snap = &state.snapshot;
+        let l = snap.ui.locale();
         self.home.fg(p.fg);
-        self.back.visible(!state.history_stack.is_empty());
+        self.search
+            .placeholder(format!("/ {}", l.t("common.search_placeholder")));
+        self.back
+            .set_text(format!("[‹ {}]", l.t("common.back")))
+            .visible(!state.history_stack.is_empty());
+        self.help.set_text(format!("[? {}]", l.t("common.help")));
         let status_color = match snap.connect.status {
             ConnectStatus::Connected => p.ok,
             ConnectStatus::Connecting | ConnectStatus::Reconnecting => p.accent,
@@ -82,19 +85,21 @@ impl TopBar {
         };
         let mut status = Vec::new();
         if state.remote_mode {
-            status.push("REMOTE  ".fg(p.warn).bold());
+            status.push(format!("{}  ", l.t("tui.top.remote")).fg(p.warn).bold());
         }
         // Connected is the steady state and signed out has no link; only a degraded link is worth the space.
         if matches!(snap.auth, AuthState::SignedIn { .. })
             && snap.connect.status != ConnectStatus::Connected
         {
-            status.push(format!("◉ {}", fmt::connect_status(snap.connect.status)).fg(status_color));
+            status.push(
+                format!("◉ {}", fmt::connect_status(l, snap.connect.status)).fg(status_color),
+            );
         }
         self.status.set_text(status);
         let name = match &snap.auth {
-            AuthState::SignedIn { user, .. } => user.username.as_str(),
-            AuthState::SigningIn { .. } => "signing in…",
-            AuthState::SignedOut => "sign in",
+            AuthState::SignedIn { user, .. } => user.username.clone(),
+            AuthState::SigningIn { .. } => l.t("common.signing_in_short").to_string(),
+            AuthState::SignedOut => l.t("common.sign_in_short").to_string(),
         };
         self.profile.set_text(format!("[{name} ▾]")).fg(p.soft);
     }

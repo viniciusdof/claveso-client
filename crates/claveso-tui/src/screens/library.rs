@@ -1,5 +1,6 @@
 use claveso_core::Command;
 use claveso_core::format as fmt;
+use claveso_core::i18n::Locale;
 use claveso_core::page_query;
 use claveso_core::protocol::FavoriteKind;
 
@@ -14,6 +15,7 @@ pub(crate) fn empty(mut view: ScreenView, placeholder: &str) -> ScreenView {
 }
 
 pub(crate) fn load_more(
+    l: Locale,
     total: i64,
     cursor: i64,
     query: impl Fn(i64) -> Command + 'static,
@@ -22,19 +24,20 @@ pub(crate) fn load_more(
         return None;
     }
     Some(Row::new(
-        "Load more…",
-        format!("{} remaining", total - cursor),
+        format!("{}…", l.t("common.load_more")),
+        l.t("common.remaining").arg("count", total - cursor),
         Action::command(query(cursor)),
     ))
 }
 
 pub(crate) fn albums(state: &AppState) -> ScreenView {
+    let l = state.snapshot.ui.locale();
     let mut out = ScreenView::new(
-        "Albums",
+        l.t("common.albums"),
         format!(
             "{}{}",
-            fmt::plural(state.library.albums_total, "album"),
-            filter_note(&state.library.filter)
+            l.count("format.albums", state.library.albums_total),
+            filter_note(l, &state.library.filter)
         ),
     );
     out.rows = state
@@ -46,24 +49,25 @@ pub(crate) fn albums(state: &AppState) -> ScreenView {
                 album.title.clone(),
                 format!(
                     "{} · {}",
-                    fmt::artists(&album.artists),
-                    fmt::plural(album.track_count, "track")
+                    fmt::artists(l, &album.artists),
+                    l.count("format.tracks", album.track_count)
                 ),
                 Action::Go(Route::AlbumDetail(album.id)),
             )
             .favorite(FavoriteKind::Album, album.id, album.favorite)
         })
         .collect();
-    empty(out, "No albums in this library yet.")
+    empty(out, &l.t("common.no_albums").to_string())
 }
 
 pub(crate) fn artists(state: &AppState) -> ScreenView {
+    let l = state.snapshot.ui.locale();
     let mut out = ScreenView::new(
-        "Artists",
+        l.t("common.artists"),
         format!(
             "{}{}",
-            fmt::plural(state.library.artists_total, "artist"),
-            filter_note(&state.library.filter)
+            l.count("format.artists", state.library.artists_total),
+            filter_note(l, &state.library.filter)
         ),
     );
     out.rows = state
@@ -79,16 +83,20 @@ pub(crate) fn artists(state: &AppState) -> ScreenView {
             .favorite(FavoriteKind::Artist, artist.id, artist.favorite)
         })
         .collect();
-    empty(out, "No artists in this library yet.")
+    empty(out, &l.t("common.no_artists").to_string())
 }
 
-pub(crate) fn filter_note(filter: &claveso_core::LibraryFilter) -> String {
+pub(crate) fn filter_note(l: Locale, filter: &claveso_core::LibraryFilter) -> String {
     let mut parts = Vec::new();
     if filter.favorites_only {
-        parts.push("Favorites".to_owned());
+        parts.push(l.t("common.favorites").to_string());
     }
     if filter.sort != claveso_core::protocol::AlbumSort::Title {
-        parts.push(format!("Sort: {sort}", sort = sort_label(filter.sort)));
+        parts.push(
+            l.t("common.sort_by")
+                .arg("sort", sort_label(l, filter.sort))
+                .to_string(),
+        );
     }
     let query = filter.to_query_string();
     if !query.is_empty() {
@@ -101,29 +109,32 @@ pub(crate) fn filter_note(filter: &claveso_core::LibraryFilter) -> String {
     }
 }
 
-fn sort_label(sort: claveso_core::protocol::AlbumSort) -> &'static str {
-    match sort {
-        claveso_core::protocol::AlbumSort::Title => "Title",
-        claveso_core::protocol::AlbumSort::Artist => "Artist",
-        claveso_core::protocol::AlbumSort::ReleaseDate => "Release Date",
-        claveso_core::protocol::AlbumSort::Added => "Added",
-        claveso_core::protocol::AlbumSort::Random => "Random",
-    }
+fn sort_label(l: Locale, sort: claveso_core::protocol::AlbumSort) -> String {
+    let label = match sort {
+        claveso_core::protocol::AlbumSort::Title => l.t("common.sort.title"),
+        claveso_core::protocol::AlbumSort::Artist => l.t("common.sort.artist"),
+        claveso_core::protocol::AlbumSort::ReleaseDate => l.t("common.sort.release_date"),
+        claveso_core::protocol::AlbumSort::Added => l.t("common.sort.added"),
+        claveso_core::protocol::AlbumSort::Random => l.t("common.sort.random"),
+    };
+    label.into()
 }
 
 pub(crate) fn playlists(state: &AppState) -> ScreenView {
+    let l = state.snapshot.ui.locale();
     let mut out = ScreenView::new(
-        "Playlists",
-        fmt::plural(state.library.playlists_total, "playlist"),
+        l.t("common.playlists"),
+        l.count("format.playlists", state.library.playlists_total),
     );
     out.rows = state
         .library
         .playlists
         .iter()
         .map(|pl| {
-            let count = pl
-                .track_count
-                .map_or_else(|| "Smart".to_owned(), |c| fmt::plural(c, "track"));
+            let count = pl.track_count.map_or_else(
+                || l.t("common.smart").to_string(),
+                |c| l.count("format.tracks", c).to_string(),
+            );
             Row::new(
                 pl.name.clone(),
                 count,
@@ -132,16 +143,15 @@ pub(crate) fn playlists(state: &AppState) -> ScreenView {
             .playlist(pl.id)
         })
         .collect();
-    empty(out, "No playlists yet. Press n to create one.")
+    empty(out, &l.t("tui.empty.playlists").to_string())
 }
 
 pub(crate) fn history(state: &AppState) -> ScreenView {
+    let l = state.snapshot.ui.locale();
     let mut out = ScreenView::new(
-        format!(
-            "Listening History ({} queued offline)",
-            state.snapshot.pending_history_count
-        ),
-        fmt::plural(state.library.history_total, "listen"),
+        l.t("common.listening_history")
+            .arg("count", state.snapshot.pending_history_count),
+        l.count("format.listens", state.library.history_total),
     );
     out.rows = state
         .library
@@ -154,16 +164,16 @@ pub(crate) fn history(state: &AppState) -> ScreenView {
                 .or_else(|| entry.track_id.and_then(|id| state.resolve_track(id)));
             let title = match (entry.track_id, track) {
                 (_, Some(t)) => t.title.clone(),
-                (Some(id), None) => format!("Track #{id}"),
-                (None, None) => "Deleted track".to_owned(),
+                (Some(id), None) => l.t("common.track_number").arg("id", id).to_string(),
+                (None, None) => l.t("common.deleted_track").to_string(),
             };
             let desc = match track {
                 Some(t) => format!(
                     "{} · {}",
-                    fmt::artists(&t.artists),
-                    fmt::history_outcome(entry)
+                    fmt::artists(l, &t.artists),
+                    fmt::history_outcome(l, entry)
                 ),
-                None => fmt::history_outcome(entry),
+                None => fmt::history_outcome(l, entry),
             };
             match entry.track_id {
                 Some(id) => {
@@ -178,6 +188,7 @@ pub(crate) fn history(state: &AppState) -> ScreenView {
         })
         .collect();
     if let Some(more) = load_more(
+        l,
         state.library.history_total,
         state.library.history_cursor,
         |offset| Command::LoadHistory {
@@ -186,13 +197,14 @@ pub(crate) fn history(state: &AppState) -> ScreenView {
     ) {
         out.rows.push(more);
     }
-    empty(out, "Nothing played yet.")
+    empty(out, &l.t("common.nothing_played").to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::load_more;
     use claveso_core::Command;
+    use claveso_core::i18n::Locale;
     use claveso_core::protocol::PageQuery;
 
     fn query(offset: i64) -> Command {
@@ -207,9 +219,9 @@ mod tests {
     #[test]
     fn load_more_offers_the_next_offset_until_everything_is_loaded() {
         assert_eq!(
-            load_more(5, 2, query).map(|row| row.desc),
+            load_more(Locale::En, 5, 2, query).map(|row| row.desc),
             Some("3 remaining".to_owned())
         );
-        assert!(load_more(2, 2, query).is_none());
+        assert!(load_more(Locale::En, 2, 2, query).is_none());
     }
 }

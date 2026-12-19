@@ -1,6 +1,7 @@
 use claveso_core::format as fmt;
+use claveso_core::i18n::Text;
 use claveso_core::protocol::Playback;
-use claveso_core::{AppSnapshot, AuthState, Command, OutputKind, ProfileId};
+use claveso_core::{AuthState, Command, OutputKind, ProfileId};
 use rune::{Align, Drag, El, Icon, Side, col, el, icon, row, text};
 
 use crate::icons;
@@ -18,6 +19,7 @@ const UNMUTE_VOLUME: u8 = 80;
 
 pub(super) fn profile(state: &AppState) -> El {
     let p = state.palette();
+    let l = state.locale();
     let (user_name, server_url, active_id) = match &state.snapshot.auth {
         AuthState::SignedIn {
             profile_id, user, ..
@@ -27,11 +29,14 @@ pub(super) fn profile(state: &AppState) -> El {
                 .profiles
                 .iter()
                 .find(|pr| &pr.id == profile_id)
-                .map_or("Connected", |pr| pr.base_url.as_str());
-            (user.username.clone(), url.to_owned(), Some(profile_id))
+                .map_or_else(
+                    || l.t("format.connect.connected").to_string(),
+                    |pr| pr.base_url.clone(),
+                );
+            (user.username.clone(), url, Some(profile_id))
         }
-        AuthState::SigningIn { .. } => ("Signing in...".to_owned(), String::new(), None),
-        AuthState::SignedOut => ("Not signed in".to_owned(), String::new(), None),
+        AuthState::SigningIn { .. } => (l.t("common.signing_in").to_string(), String::new(), None),
+        AuthState::SignedOut => (l.t("common.not_signed_in").to_string(), String::new(), None),
     };
 
     let mut card = popover_frame(
@@ -60,9 +65,10 @@ pub(super) fn profile(state: &AppState) -> El {
 
 fn profile_actions(state: &AppState, signed_in: bool) -> El {
     let p = state.palette();
-    let item = |key, label, glyph| MenuItem {
+    let l = state.locale();
+    let item = |key, label: Text, glyph| MenuItem {
         key,
-        label,
+        label: label.into(),
         glyph,
         trailing: None,
         danger: false,
@@ -75,7 +81,7 @@ fn profile_actions(state: &AppState, signed_in: bool) -> El {
                 trailing: Some(state.theme.variant.label().to_owned()),
                 ..item(
                     "profile-theme-btn",
-                    "Theme",
+                    l.t("settings.theme"),
                     match state.theme.variant {
                         ThemeVariant::Dark => &icons::MOON,
                         ThemeVariant::Light => &icons::SUN,
@@ -88,7 +94,7 @@ fn profile_actions(state: &AppState, signed_in: bool) -> El {
         .child(menu_row(
             MenuItem {
                 active: state.route == Route::Settings,
-                ..item("profile-settings-btn", "Settings", &icons::GEAR)
+                ..item("profile-settings-btn", l.t("settings.title"), &icons::GEAR)
             },
             p,
             |s: &mut AppState| s.navigate(Route::Settings),
@@ -96,7 +102,11 @@ fn profile_actions(state: &AppState, signed_in: bool) -> El {
         .child(menu_row(
             MenuItem {
                 trailing: Some("?".to_owned()),
-                ..item("profile-help-btn", "Keyboard Shortcuts", &icons::KEYBOARD)
+                ..item(
+                    "profile-help-btn",
+                    l.t("common.keyboard_shortcuts"),
+                    &icons::KEYBOARD,
+                )
             },
             p,
             |s: &mut AppState| s.open_modal(Modal::Help),
@@ -105,7 +115,7 @@ fn profile_actions(state: &AppState, signed_in: bool) -> El {
         .child(menu_row(
             item(
                 "profile-add-btn",
-                "Add / Sign In Profile",
+                l.t("common.add_profile"),
                 &icons::USER_PLUS,
             ),
             p,
@@ -117,7 +127,11 @@ fn profile_actions(state: &AppState, signed_in: bool) -> El {
     actions.child(menu_row(
         MenuItem {
             danger: true,
-            ..item("profile-signout-btn", "Sign Out", &icons::SIGN_OUT)
+            ..item(
+                "profile-signout-btn",
+                l.t("common.sign_out"),
+                &icons::SIGN_OUT,
+            )
         },
         p,
         |s: &mut AppState| {
@@ -172,6 +186,7 @@ fn profile_switcher(state: &AppState, active_id: Option<&ProfileId>) -> El {
 
 pub(super) fn volume(state: &AppState) -> El {
     let p = state.palette();
+    let l = state.locale();
     let volume = match state.scrub {
         Some((Scrub::Volume, ratio)) => u8::try_from(ratio_to_u64(ratio, 100)).unwrap_or(100),
         _ => state.snapshot.connect.session.volume,
@@ -199,8 +214,8 @@ pub(super) fn volume(state: &AppState) -> El {
             .child(
                 el().key("vol-mute-btn")
                     .role("button")
-                    .label("Mute")
-                    .help("Mute / Unmute")
+                    .label(l.t("common.mute"))
+                    .help(l.t("desktop.volume.mute_help"))
                     .size(size::ICON_BUTTON_SM, size::ICON_BUTTON_SM)
                     .radius(RADIUS)
                     .center()
@@ -217,7 +232,7 @@ pub(super) fn volume(state: &AppState) -> El {
             )
             .child(slider(
                 "vol-slider",
-                "Volume",
+                l.t("common.volume"),
                 f32::from(volume) / 100.0,
                 p,
                 |s: &mut AppState, d: &mut Drag, _| {
@@ -237,6 +252,7 @@ pub(super) fn volume(state: &AppState) -> El {
 
 pub(super) fn devices(state: &AppState) -> El {
     let p = state.palette();
+    let l = state.locale();
     let snap = &state.snapshot;
     let connect = &snap.connect;
     let active = connect.session.active_device;
@@ -250,11 +266,11 @@ pub(super) fn devices(state: &AppState) -> El {
         .map_or_else(String::new, |device| device.name.clone());
     let mut list = col().gap(space::XS);
     list = list
-        .child(section_label("THIS COMPUTER", p))
+        .child(section_label(l.t("common.this_computer"), p))
         .child(device_row(
             "output-system-default".to_owned(),
             &icons::OUTPUT,
-            "System default".to_owned(),
+            l.t("format.output.system_default").to_string(),
             default_name,
             playing_here && chosen.is_none(),
             snap.play_here_commands(None),
@@ -265,7 +281,7 @@ pub(super) fn devices(state: &AppState) -> El {
             format!("output-device-{}", device.id),
             icons::output_kind(device.kind),
             device.name.clone(),
-            fmt::output_detail(device, &snap.playback.output_devices),
+            fmt::output_detail(l, device, &snap.playback.output_devices),
             playing_here && chosen == Some(device.id.as_str()),
             snap.play_here_commands(Some(device.id.clone())),
             p,
@@ -277,12 +293,16 @@ pub(super) fn devices(state: &AppState) -> El {
         .filter(|dev| Some(dev.id) != connect.device_id)
         .collect::<Vec<_>>();
     if !others.is_empty() {
-        list = list.child(section_label("OTHER DEVICES", p));
+        list = list.child(section_label(l.t("common.other_devices"), p));
     }
     for dev in others {
-        let mut desc = vec![if dev.player { "Player" } else { "Remote" }];
+        let mut desc = vec![if dev.player {
+            l.t("common.device_player").to_string()
+        } else {
+            l.t("common.device_remote").to_string()
+        }];
         if dev.shared {
-            desc.push("Shared");
+            desc.push(l.t("common.device_shared").to_string());
         }
         list = list.child(device_row(
             format!("device-{}", dev.id),
@@ -303,14 +323,21 @@ pub(super) fn devices(state: &AppState) -> El {
         size::POPOVER_W,
         p,
     )
-    .child(popover_header("devices", "DEVICES", p))
-    .child(now_card(snap, playing_here, p))
+    .child(popover_header(
+        state,
+        "devices",
+        l.t("common.devices").to_string().to_uppercase(),
+    ))
+    .child(now_card(state, playing_here))
     .child(popover_list(list))
     .child(divider(p))
-    .child(audio_settings_link(p))
+    .child(audio_settings_link(state))
 }
 
-fn now_card(snap: &AppSnapshot, playing_here: bool, p: Palette) -> El {
+fn now_card(state: &AppState, playing_here: bool) -> El {
+    let p = state.palette();
+    let l = state.locale();
+    let snap = &state.snapshot;
     let connect = &snap.connect;
     let active = connect.session.active_device;
     let chosen = snap.playback.output_device.as_deref();
@@ -323,7 +350,7 @@ fn now_card(snap: &AppSnapshot, playing_here: bool, p: Palette) -> El {
             .map_or(OutputKind::Other, |device| device.kind);
         (
             icons::output_kind(kind),
-            fmt::current_output(chosen, &snap.playback.output_devices).to_owned(),
+            fmt::current_output(l, chosen, &snap.playback.output_devices),
         )
     } else {
         (
@@ -332,7 +359,10 @@ fn now_card(snap: &AppSnapshot, playing_here: bool, p: Palette) -> El {
                 .devices
                 .iter()
                 .find(|dev| Some(dev.id) == active)
-                .map_or_else(|| "Nothing playing".to_owned(), |dev| dev.name.clone()),
+                .map_or_else(
+                    || l.t("common.nothing_playing").to_string(),
+                    |dev| dev.name.clone(),
+                ),
         )
     };
     row()
@@ -348,16 +378,22 @@ fn now_card(snap: &AppSnapshot, playing_here: bool, p: Palette) -> El {
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .child(text("Playing on").font(MONO_SM).color(p.faint))
+                .child(
+                    text(l.t("desktop.devices.playing_on").to_string())
+                        .font(MONO_SM)
+                        .color(p.faint),
+                )
                 .child(truncated_text(now_name, TYPE_BODY_BOLD, p.accent)),
         )
 }
 
-fn audio_settings_link(p: Palette) -> El {
+fn audio_settings_link(state: &AppState) -> El {
+    let p = state.palette();
+    let label = state.locale().t("common.audio_settings").to_string();
     row()
         .key("devices-audio-settings")
         .role("button")
-        .label("Audio settings")
+        .label(label.clone())
         .w_full()
         .px(space::MD)
         .py(space::SM)
@@ -369,14 +405,15 @@ fn audio_settings_link(p: Palette) -> El {
             s.navigate(Route::Settings);
         })
         .child(icon(&icons::GEAR, size::ICON_MD).color(p.soft))
-        .child(text("Audio settings").font(TYPE_CAPTION).color(p.soft))
+        .child(text(label).font(TYPE_CAPTION).color(p.soft))
 }
 
-fn section_label(title: &'static str, p: Palette) -> El {
-    el().pt(space::MD)
-        .pb(space::XS)
-        .px(space::MD)
-        .child(text(title).font(MONO_SM).color(p.faint))
+fn section_label(title: impl Into<String>, p: Palette) -> El {
+    el().pt(space::MD).pb(space::XS).px(space::MD).child(
+        text(title.into().to_uppercase())
+            .font(MONO_SM)
+            .color(p.faint),
+    )
 }
 
 fn device_row(
@@ -422,6 +459,7 @@ fn device_row(
 
 pub(super) fn queue(state: &AppState) -> El {
     let p = state.palette();
+    let l = state.locale();
     let session = &state.snapshot.connect.session;
     let current_idx = match session.playback {
         Playback::Playing { index, .. }
@@ -436,9 +474,10 @@ pub(super) fn queue(state: &AppState) -> El {
         .enumerate()
         .fold(col().gap(space::SM), |acc, (idx, track_id)| {
             let is_current = current_idx == Some(idx);
-            let title = state
-                .resolve_track(*track_id)
-                .map_or_else(|| format!("Track #{track_id}"), |t| t.title.clone());
+            let title = state.resolve_track(*track_id).map_or_else(
+                || l.t("common.track_number").arg("id", track_id).to_string(),
+                |t| t.title.clone(),
+            );
             let tone = p.fg;
             acc.child(
                 row()
@@ -470,8 +509,8 @@ pub(super) fn queue(state: &AppState) -> El {
                     .child(
                         el().key(format!("queue-rm-{idx}"))
                             .role("button")
-                            .label("Remove from Queue")
-                            .help("Remove from queue")
+                            .label(l.t("common.remove_from_queue"))
+                            .help(l.t("common.remove_from_queue"))
                             .on_press(move |s: &mut AppState| {
                                 s.dispatch(Command::RemoveFromQueue { index: idx });
                             })
@@ -487,7 +526,11 @@ pub(super) fn queue(state: &AppState) -> El {
         size::POPOVER_W,
         p,
     )
-    .child(popover_header("queue", "UP NEXT IN QUEUE", p))
+    .child(popover_header(
+        state,
+        "queue",
+        l.t("common.up_next").to_string().to_uppercase(),
+    ))
     .child(popover_list(items))
 }
 
@@ -501,7 +544,15 @@ pub(super) fn lyrics(state: &AppState) -> El {
         size::POPOVER_W,
         p,
     )
-    .child(popover_header("lyrics", "SYNCED LYRICS", p))
+    .child(popover_header(
+        state,
+        "lyrics",
+        state
+            .locale()
+            .t("common.synced_lyrics")
+            .to_string()
+            .to_uppercase(),
+    ))
     .child(popover_list(lyrics_lines(
         state,
         "popover-lyrics",

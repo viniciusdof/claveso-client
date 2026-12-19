@@ -1,27 +1,29 @@
 use claveso_core::Command;
 use claveso_core::format as fmt;
+use claveso_core::i18n::Locale;
 use claveso_core::protocol::{Album, AlbumDetail, ArtistRef, FavoriteKind, Id, Track};
 
 use super::{Action, Row, ScreenView};
 use crate::state::{AppState, Detail, Route};
 
 pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
+    let l = state.snapshot.ui.locale();
     let Detail::Album(detail) = &state.library.detail else {
-        return ScreenView::loading("Album");
+        return ScreenView::loading(l, &l.t("common.album").to_string());
     };
     if detail.album.id != id {
-        return ScreenView::loading("Album");
+        return ScreenView::loading(l, &l.t("common.album").to_string());
     }
     let album = &detail.album;
     let mut out = ScreenView::new(
         album.title.clone(),
         [
-            fmt::artists(&album.artists),
+            fmt::artists(l, &album.artists),
             album
                 .release_date
                 .clone()
-                .unwrap_or_else(|| "Unknown".to_owned()),
-            fmt::plural(detail.tracks.len(), "track"),
+                .unwrap_or_else(|| l.t("common.unknown_date").to_string()),
+            l.count("format.tracks", detail.tracks.len()).to_string(),
             fmt::duration_i64(album.duration_ms),
         ]
         .join(" · "),
@@ -30,10 +32,10 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
     if let Some(genres) = detail.tracks.first().map(|t| &t.genres)
         && !genres.is_empty()
     {
-        out.intro = Some(format!("Genres: {}", genres.join(", ")));
+        out.intro = Some(format!("{}: {}", l.t("common.genres"), genres.join(", ")));
     }
 
-    out.rows = actions(album, detail.tracks.iter().map(|t| t.id).collect());
+    out.rows = actions(l, album, detail.tracks.iter().map(|t| t.id).collect());
     out.rows.extend(tracks(state, detail));
     out.rows
         .extend(contributors(detail).into_iter().map(|artist| {
@@ -46,11 +48,11 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
     out
 }
 
-fn actions(album: &Album, track_ids: Vec<Id>) -> Vec<Row> {
+fn actions(l: Locale, album: &Album, track_ids: Vec<Id>) -> Vec<Row> {
     let id = album.id;
     vec![
         Row::new(
-            "▶ Play",
+            format!("▶ {}", l.t("common.play")),
             "",
             Action::command(Command::PlayAlbum {
                 album_id: id,
@@ -59,7 +61,7 @@ fn actions(album: &Album, track_ids: Vec<Id>) -> Vec<Row> {
         )
         .favorite(FavoriteKind::Album, id, album.favorite),
         Row::new(
-            "⤮ Shuffle",
+            format!("⤮ {}", l.t("common.shuffle")),
             "",
             Action::Commands(vec![
                 Command::PlayAlbum {
@@ -70,12 +72,12 @@ fn actions(album: &Album, track_ids: Vec<Id>) -> Vec<Row> {
             ]),
         ),
         Row::new(
-            "+ Add album to playlist",
+            format!("+ {}", l.t("common.add_album_to_playlist")),
             "",
             Action::AddToPlaylist(track_ids.clone()),
         ),
         Row::new(
-            "≡ Add album to queue",
+            format!("≡ {}", l.t("common.add_album_to_queue")),
             "",
             Action::command(Command::Enqueue { tracks: track_ids }),
         ),
@@ -83,6 +85,7 @@ fn actions(album: &Album, track_ids: Vec<Id>) -> Vec<Row> {
 }
 
 fn tracks(state: &AppState, detail: &AlbumDetail) -> Vec<Row> {
+    let l = state.snapshot.ui.locale();
     let needle = state.page_filter.trim().to_lowercase();
     let rows: Vec<Row> = detail
         .tracks
@@ -100,10 +103,10 @@ fn tracks(state: &AppState, detail: &AlbumDetail) -> Vec<Row> {
                 format!("{number:>2}")
             };
             let mut parts = Vec::with_capacity(4);
-            if let Some(position) = fmt::track_position(track) {
+            if let Some(position) = fmt::track_position(l, track) {
                 parts.push(position);
             }
-            parts.push(fmt::artists(&track.artists));
+            parts.push(fmt::artists(l, &track.artists));
             parts.push(fmt::duration_ms(fmt::track_duration_ms(track)));
             parts.push(fmt::audio_spec(track));
             Row::new(
@@ -119,7 +122,7 @@ fn tracks(state: &AppState, detail: &AlbumDetail) -> Vec<Row> {
         })
         .collect();
     if rows.is_empty() {
-        return vec![Row::new("No tracks match your search.", "", Action::None)];
+        return vec![Row::new(l.t("common.no_matching_tracks"), "", Action::None)];
     }
     rows
 }

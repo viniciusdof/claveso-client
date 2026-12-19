@@ -420,6 +420,15 @@ impl CoreActor {
                     snapshot.ui.theme = variant;
                 });
             }
+            Command::SetLocale { locale } => {
+                if let Err(err) = self.settings.update(|settings| settings.set_locale(locale)) {
+                    self.emit_error(Some(request_id), err);
+                    return;
+                }
+                self.shared.update_snapshot(|snapshot| {
+                    snapshot.ui.locale_choice = locale;
+                });
+            }
             Command::FlushHistory => self.flush_history(true),
             Command::RefreshOutputDevices => self.refresh_output_devices(request_id),
             Command::SetOutputDevice { device } => self.set_output_device(request_id, device),

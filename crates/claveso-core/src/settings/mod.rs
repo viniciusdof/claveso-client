@@ -11,6 +11,7 @@ use crate::config::{
     AudioQuality, ClientFlavor, CoreConfig, MAX_PREAMP_DB, MIN_PREAMP_DB, ReplayGainMode,
     SecretBackend,
 };
+use crate::i18n::Locale;
 use crate::theme::ThemeVariant;
 
 pub(crate) use self::file::SettingsStore;
@@ -135,6 +136,7 @@ impl AudioSettings {
 #[serde(default, deny_unknown_fields)]
 struct UiSettings {
     theme: ThemeVariant,
+    locale: Option<Locale>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,6 +167,12 @@ impl UserSettings {
     #[must_use]
     pub fn theme(&self) -> ThemeVariant {
         self.ui.theme
+    }
+
+    /// Returns the chosen interface language; `None` follows the OS.
+    #[must_use]
+    pub fn locale(&self) -> Option<Locale> {
+        self.ui.locale
     }
 
     /// Returns the configured log filter directives.
@@ -269,6 +277,10 @@ impl UserSettings {
 
     pub(crate) fn set_theme(&mut self, theme: ThemeVariant) {
         self.ui.theme = theme;
+    }
+
+    pub(crate) fn set_locale(&mut self, locale: Option<Locale>) {
+        self.ui.locale = locale;
     }
 
     pub(crate) fn set_output_device(&mut self, device: Option<String>) {

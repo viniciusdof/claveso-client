@@ -8,28 +8,26 @@ const CARD_LIMIT: usize = 5;
 const ARTIST_LIMIT: usize = 6;
 
 pub(crate) fn view(state: &AppState) -> ScreenView {
+    let l = state.snapshot.ui.locale();
     let Some(res) = &state.library.search_results else {
-        return ScreenView::new(
-            "Search",
-            "Type a query in the search bar above and press Enter.",
-        );
+        return ScreenView::new(l.t("common.search"), l.t("common.search_prompt"));
     };
     let mut out = ScreenView::new(
-        format!("Search · {}", state.search_query),
+        format!("{} · {}", l.t("common.search"), state.search_query),
         format!(
             "{} · {} · {}",
-            fmt::plural(res.tracks.len(), "track"),
-            fmt::plural(res.albums.len(), "album"),
-            fmt::plural(res.artists.len(), "artist")
+            l.count("format.tracks", res.tracks.len()),
+            l.count("format.albums", res.albums.len()),
+            l.count("format.artists", res.artists.len())
         ),
     );
     if !res.tracks.is_empty() {
         out.rows.extend(res.tracks.iter().map(|track| {
             Row::new(
-                format!("Track  {}", track.title),
+                format!("{}  {}", l.t("common.track"), track.title),
                 format!(
                     "{} · {}",
-                    fmt::artists(&track.artists),
+                    fmt::artists(l, &track.artists),
                     fmt::duration_ms(fmt::track_duration_ms(track))
                 ),
                 play_track(track.id),
@@ -42,8 +40,8 @@ pub(crate) fn view(state: &AppState) -> ScreenView {
         out.rows
             .extend(res.albums.iter().take(CARD_LIMIT).map(|album| {
                 Row::new(
-                    format!("Album  {}", album.title),
-                    fmt::artists(&album.artists),
+                    format!("{}  {}", l.t("common.album"), album.title),
+                    fmt::artists(l, &album.artists),
                     Action::Go(Route::AlbumDetail(album.id)),
                 )
                 .favorite(FavoriteKind::Album, album.id, album.favorite)
@@ -53,7 +51,7 @@ pub(crate) fn view(state: &AppState) -> ScreenView {
         out.rows
             .extend(res.artists.iter().take(ARTIST_LIMIT).map(|artist| {
                 Row::new(
-                    format!("Artist  {}", artist.name),
+                    format!("{}  {}", l.t("common.artist"), artist.name),
                     "",
                     Action::Go(Route::ArtistDetail(artist.id)),
                 )
@@ -62,8 +60,8 @@ pub(crate) fn view(state: &AppState) -> ScreenView {
     }
     if state.search_next.is_some() {
         out.rows.push(Row::new(
-            "Load more…",
-            "Next page of results",
+            format!("{}…", l.t("common.load_more")),
+            l.t("common.next_page"),
             Action::LoadMoreSearch,
         ));
     }

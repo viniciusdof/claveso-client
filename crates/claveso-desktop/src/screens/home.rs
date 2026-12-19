@@ -3,7 +3,7 @@ use claveso_core::protocol::Playlist;
 use rune::{El, col, row, text};
 
 use crate::state::{AppState, HomeFilter, Route};
-use crate::theme::{MONO_SM, Palette, RADIUS, TYPE_BODY_BOLD, TYPE_CAPTION, size, space};
+use crate::theme::{MONO_SM, RADIUS, TYPE_BODY_BOLD, TYPE_CAPTION, size, space};
 use crate::widgets::{album_card, artist_card, chip, section_title, truncated_text};
 
 const CARD_LIMIT: usize = 5;
@@ -11,19 +11,20 @@ const ARTIST_LIMIT: usize = 6;
 
 pub(crate) fn view(state: &AppState) -> El {
     let p = state.palette();
+    let l = state.locale();
     let filter = state.home_filter;
     let filters = [
-        ("All", HomeFilter::All),
-        ("Playlists", HomeFilter::Playlists),
-        ("Albums", HomeFilter::Albums),
-        ("Artists", HomeFilter::Artists),
+        ("All", l.t("common.all"), HomeFilter::All),
+        ("Playlists", l.t("common.playlists"), HomeFilter::Playlists),
+        ("Albums", l.t("common.albums"), HomeFilter::Albums),
+        ("Artists", l.t("common.artists"), HomeFilter::Artists),
     ]
     .into_iter()
     .fold(
         row().key("home-filters").gap(space::MD),
-        |acc, (label, f)| {
+        |acc, (id, label, f)| {
             acc.child(chip(
-                format!("filter-{label}"),
+                format!("filter-{id}"),
                 label,
                 f == filter,
                 p,
@@ -38,19 +39,19 @@ pub(crate) fn view(state: &AppState) -> El {
         .gap(space::XXL)
         .child(filters);
     if filter.shows_playlists() && !state.library.playlists.is_empty() {
-        out = out.child(section_title("Playlists", p)).child(
+        out = out.child(section_title(l.t("common.playlists"), p)).child(
             state.library.playlists.iter().take(CARD_LIMIT).fold(
                 row()
                     .key("home-playlists-row")
                     .w_full()
                     .flex_wrap()
                     .gap(space::LG),
-                |acc, pl| acc.child(playlist_card(pl, p)),
+                |acc, pl| acc.child(playlist_card(state, pl)),
             ),
         );
     }
     if filter.shows_albums() && !state.library.albums.is_empty() {
-        out = out.child(section_title("Albums", p)).child(
+        out = out.child(section_title(l.t("common.albums"), p)).child(
             state.library.albums.iter().take(CARD_LIMIT).fold(
                 row()
                     .key("home-albums-row")
@@ -62,7 +63,7 @@ pub(crate) fn view(state: &AppState) -> El {
         );
     }
     if filter.shows_artists() && !state.library.artists.is_empty() {
-        out = out.child(section_title("Artists", p)).child(
+        out = out.child(section_title(l.t("common.artists"), p)).child(
             state.library.artists.iter().take(ARTIST_LIMIT).fold(
                 row()
                     .key("home-artists-row")
@@ -76,11 +77,13 @@ pub(crate) fn view(state: &AppState) -> El {
     out
 }
 
-fn playlist_card(pl: &Playlist, p: Palette) -> El {
+fn playlist_card(state: &AppState, pl: &Playlist) -> El {
+    let p = state.palette();
     let pl_id = pl.id;
-    let count = pl
-        .track_count
-        .map_or_else(|| "Smart".to_owned(), |c| c.to_string());
+    let count = pl.track_count.map_or_else(
+        || state.locale().t("common.smart").to_string(),
+        |c| c.to_string(),
+    );
     col()
         .key(format!("home-pl-{pl_id}"))
         .role("button")

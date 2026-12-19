@@ -1,4 +1,5 @@
 use claveso_core::Command;
+use claveso_core::i18n::Text;
 use claveso_core::protocol::{Repeat, Track};
 use rune::{Color, Drag, El, Icon, col, el, icon, row, text};
 
@@ -51,12 +52,14 @@ pub(super) fn player_bar(state: &AppState, compact: bool) -> El {
 
 fn transport(state: &AppState) -> El {
     let p = state.palette();
+    let l = state.locale();
     let session = &state.snapshot.connect.session;
     let tint = |on: bool| if on { p.accent } else { p.faint };
-    let small = |key: &'static str, label: &'static str, glyph: &'static Icon, color: Color| {
+    let small = |key: &'static str, label: Text, glyph: &'static Icon, color: Color| {
+        let label = String::from(label);
         el().key(key)
             .role("button")
-            .label(label)
+            .label(label.clone())
             .help(label)
             .size(size::ICON_BUTTON, size::ICON_BUTTON)
             .radius(RADIUS)
@@ -64,6 +67,11 @@ fn transport(state: &AppState) -> El {
             .child(icon(glyph, size::ICON_LG).color(color))
     };
     let playing = state.is_playing();
+    let play_label = if playing {
+        l.t("common.pause")
+    } else {
+        l.t("common.play")
+    };
     let repeat_icon = match session.repeat {
         Repeat::One => &icons::REPEAT_ONCE,
         Repeat::Off | Repeat::All => &icons::REPEAT,
@@ -76,8 +84,8 @@ fn transport(state: &AppState) -> El {
         .child(
             el().key("player-play-pause")
                 .role("button")
-                .label(if playing { "Pause" } else { "Play" })
-                .help(if playing { "Pause" } else { "Play" })
+                .label(play_label.clone())
+                .help(play_label)
                 .size(size::PLAY_BUTTON, size::PLAY_BUTTON)
                 .radius(RADIUS)
                 .center()
@@ -93,17 +101,27 @@ fn transport(state: &AppState) -> El {
                 ),
         )
         .child(
-            small("player-prev", "Previous", &icons::SKIP_BACK, p.soft)
-                .on_press(|s: &mut AppState| s.dispatch(Command::Previous)),
+            small(
+                "player-prev",
+                l.t("common.previous"),
+                &icons::SKIP_BACK,
+                p.soft,
+            )
+            .on_press(|s: &mut AppState| s.dispatch(Command::Previous)),
         )
         .child(
-            small("player-next", "Next", &icons::SKIP_FORWARD, p.soft)
-                .on_press(|s: &mut AppState| s.dispatch(Command::Next)),
+            small(
+                "player-next",
+                l.t("common.next"),
+                &icons::SKIP_FORWARD,
+                p.soft,
+            )
+            .on_press(|s: &mut AppState| s.dispatch(Command::Next)),
         )
         .child(
             small(
                 "player-shuffle",
-                "Shuffle",
+                l.t("common.shuffle"),
                 &icons::SHUFFLE,
                 tint(session.shuffle.is_some()),
             )
@@ -112,7 +130,7 @@ fn transport(state: &AppState) -> El {
         .child(
             small(
                 "player-repeat",
-                "Repeat",
+                l.t("common.repeat"),
                 repeat_icon,
                 tint(session.repeat != Repeat::Off),
             )
@@ -147,7 +165,7 @@ fn progress(state: &AppState, show_volume: bool) -> El {
         .child(text(fmt::duration_ms(pos_ms)).font(MONO_SM).color(p.soft))
         .child(slider(
             "player-progress",
-            "Playback Position",
+            state.locale().t("desktop.player.position"),
             ratio,
             p,
             move |s: &mut AppState, d: &mut Drag, _| {
@@ -172,7 +190,7 @@ fn volume_button(state: &AppState) -> El {
     popover_button(
         state,
         "player-volume-btn",
-        format!("Volume ({volume}%)"),
+        format!("{} ({volume}%)", state.locale().t("common.volume")),
         if volume == 0 {
             &icons::VOLUME_MUTE
         } else {
@@ -217,7 +235,11 @@ fn now_playing(state: &AppState, flex: bool) -> El {
                     .fill(p.panel)
                     .border(size::HAIRLINE, p.line),
             )
-            .child(text("Nothing playing").font(TYPE_CAPTION).color(p.faint));
+            .child(
+                text(state.locale().t("common.nothing_playing").to_string())
+                    .font(TYPE_CAPTION)
+                    .color(p.faint),
+            );
     };
     let track_id = track.id;
     base.child(
@@ -265,7 +287,11 @@ fn track_lines(track: &Track, state: &AppState) -> El {
                 move |s: &mut AppState| s.navigate(Route::AlbumDetail(album_id)),
             )
         }
-        None => truncated_text("Single", TYPE_CAPTION, p.faint),
+        None => truncated_text(
+            state.locale().t("common.single").to_string(),
+            TYPE_CAPTION,
+            p.faint,
+        ),
     };
     col()
         .grow(1.0)
@@ -309,20 +335,21 @@ fn popover_button(
 
 fn track_actions(state: &AppState, show_volume: bool) -> El {
     let p = state.palette();
+    let l = state.locale();
     let session = &state.snapshot.connect.session;
     let mut out = row().key("player-actions").gap(space::XS).center_y();
     if let Some(id) = state.snapshot.now_playing.track.as_ref().map(|t| t.id) {
         out = out
             .child(icon_button(
                 "player-add-btn",
-                "Add to playlist",
+                l.t("common.add_to_playlist_action"),
                 &icons::PLUS,
                 p,
                 move |s: &mut AppState| s.start_add_to_playlist(vec![id]),
             ))
             .child(icon_button(
                 "player-info-btn",
-                "Credits",
+                l.t("common.credits"),
                 &icons::INFO,
                 p,
                 move |s: &mut AppState| s.navigate(Route::SongDetail(id)),
@@ -334,7 +361,7 @@ fn track_actions(state: &AppState, show_volume: bool) -> El {
     out.child(popover_button(
         state,
         "player-lyrics-btn",
-        "Lyrics".to_owned(),
+        l.t("common.lyrics").to_string(),
         &icons::LYRICS,
         Popover::Lyrics,
         false,
@@ -342,7 +369,7 @@ fn track_actions(state: &AppState, show_volume: bool) -> El {
     .child(popover_button(
         state,
         "player-queue-btn",
-        format!("Queue ({})", session.queue.len()),
+        format!("{} ({})", l.t("common.queue"), session.queue.len()),
         &icons::QUEUE,
         Popover::Queue,
         false,
@@ -350,7 +377,11 @@ fn track_actions(state: &AppState, show_volume: bool) -> El {
     .child(popover_button(
         state,
         "player-devices-btn",
-        format!("Connect Devices ({})", state.snapshot.connect.devices.len()),
+        format!(
+            "{} ({})",
+            l.t("desktop.player.connect_devices"),
+            state.snapshot.connect.devices.len()
+        ),
         &icons::DEVICES,
         Popover::Devices,
         session.active_device.is_some(),

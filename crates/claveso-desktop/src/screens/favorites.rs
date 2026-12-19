@@ -5,7 +5,7 @@ use claveso_core::protocol::{Favorite, FavoriteKind, Id};
 use rune::{El, col, row, text};
 
 use crate::state::{AppState, Route};
-use crate::theme::{MONO_SM, Palette, space};
+use crate::theme::{MONO_SM, space};
 use crate::widgets::{
     CoverSize, MediaRow, TrackRow, cover, favorite_button, media_row, page_title, placeholder_text,
     track_row,
@@ -13,16 +13,20 @@ use crate::widgets::{
 
 pub(crate) fn view(state: &AppState) -> El {
     let p = state.palette();
+    let l = state.locale();
     let title = row()
         .key("favorites-title")
         .w_full()
         .gap(space::MD)
         .center_y()
-        .child(page_title("Favorites".to_owned(), p))
+        .child(page_title(l.t("common.favorites"), p))
         .child(
-            text(fmt::plural(state.library.favorites_total, "favorite"))
-                .font(MONO_SM)
-                .color(p.faint),
+            text(
+                l.count("format.favorites", state.library.favorites_total)
+                    .to_string(),
+            )
+            .font(MONO_SM)
+            .color(p.faint),
         );
     let mut out = col()
         .key("favorites-view")
@@ -30,10 +34,7 @@ pub(crate) fn view(state: &AppState) -> El {
         .gap(space::SM)
         .child(title);
     if state.library.favorites.is_empty() {
-        return out.child(placeholder_text(
-            "No favorites yet. Star a track, album, or artist to see it here.",
-            p,
-        ));
+        return out.child(placeholder_text(l.t("desktop.empty.favorites"), p));
     }
     out = state
         .library
@@ -69,16 +70,16 @@ fn favorite_row(state: &AppState, favorite: &Favorite) -> El {
             )
         }
         Favorite::Album { album } => {
-            let p = state.palette();
+            let l = state.locale();
             let album_id = album.id;
             star_row(
-                p,
+                state,
                 FavoriteKind::Album,
                 album_id,
                 album.title.clone(),
-                Some(fmt::artists(&album.artists)),
+                Some(fmt::artists(l, &album.artists)),
                 Some(cover(state, Some(album_id), CoverSize::Thumb, &album.title)),
-                Some(fmt::plural(album.track_count, "track")),
+                Some(l.count("format.tracks", album.track_count).to_string()),
                 album.favorite,
                 move |s: &mut AppState| s.navigate(Route::AlbumDetail(album_id)),
             )
@@ -86,7 +87,7 @@ fn favorite_row(state: &AppState, favorite: &Favorite) -> El {
         Favorite::Artist { artist } => {
             let artist_id = artist.id;
             star_row(
-                state.palette(),
+                state,
                 FavoriteKind::Artist,
                 artist_id,
                 artist.name.clone(),
@@ -105,7 +106,7 @@ fn favorite_row(state: &AppState, favorite: &Favorite) -> El {
     reason = "one row builder keeps the three favorite kinds aligned"
 )]
 fn star_row(
-    p: Palette,
+    state: &AppState,
     kind: FavoriteKind,
     id: Id,
     title: String,
@@ -115,6 +116,7 @@ fn star_row(
     favorite: bool,
     on_press: impl Fn(&mut AppState) + 'static,
 ) -> El {
+    let p = state.palette();
     let key = format!("favorites-item-{}-{id}", kind.as_str());
     row()
         .w_full()
@@ -140,22 +142,24 @@ fn star_row(
             kind,
             id,
             favorite,
-            p,
+            state,
         ))
 }
 
 fn load_more(state: &AppState) -> El {
     let p = state.palette();
+    let l = state.locale();
     let offset = state.library.favorites_cursor;
     media_row(
         MediaRow {
             key: "favorites-load-more".to_owned(),
-            title: "Load more".to_owned(),
+            title: l.t("common.load_more").to_string(),
             subtitle: None,
-            trailing: Some(format!(
-                "{} remaining",
-                state.library.favorites_total - offset
-            )),
+            trailing: Some(
+                l.t("common.remaining")
+                    .arg("count", state.library.favorites_total - offset)
+                    .to_string(),
+            ),
             thumb: None,
         },
         p,

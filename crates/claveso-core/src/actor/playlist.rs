@@ -161,9 +161,7 @@ pub(super) fn playable_queue(
         .get(start_index)
         .is_some_and(|entry| entry.track.is_some());
     if !playable {
-        return Err(CoreError::NotFound(
-            "playlist entry is unavailable".to_owned(),
-        ));
+        return Err(CoreError::EntryUnavailable);
     }
     let start = detail.entries[..start_index]
         .iter()

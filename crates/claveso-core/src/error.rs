@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use thiserror::Error;
 
+use crate::i18n::Locale;
+
 /// Error returned or emitted by `claveso-core`.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum CoreError {
@@ -39,6 +41,14 @@ pub enum CoreError {
     #[error("validation error: {0}")]
     Validation(String),
 
+    /// Sign-in form is missing the server URL, username, or password.
+    #[error("server URL, username, and password are required")]
+    SignInIncomplete,
+
+    /// Playlist entry points at a track the server no longer has.
+    #[error("playlist entry is unavailable")]
+    EntryUnavailable,
+
     /// Resource changed elsewhere since it was loaded (HTTP 409).
     #[error("changed elsewhere; reloaded the latest version")]
     Conflict,
@@ -69,4 +79,72 @@ pub enum CoreError {
     /// Local storage or cache failure.
     #[error("storage error: {0}")]
     Storage(String),
+}
+
+impl CoreError {
+    /// Returns the message to show the user in `locale`; server and OS details stay as received.
+    #[must_use]
+    pub fn message(&self, locale: Locale) -> String {
+        let (key, detail) = match self {
+            Self::InvalidConfig(detail) => ("error.invalid_config", Some(detail)),
+            Self::RuntimeInit(detail) => ("error.runtime_init", Some(detail)),
+            Self::Shutdown => ("error.shutdown", None),
+            Self::Overloaded => ("error.overloaded", None),
+            Self::AuthRequired => ("error.auth_required", None),
+            Self::Disconnected(detail) => ("error.disconnected", Some(detail)),
+            Self::NotFound(detail) => ("error.not_found", Some(detail)),
+            Self::Validation(detail) => ("error.validation", Some(detail)),
+            Self::SignInIncomplete => ("error.sign_in_incomplete", None),
+            Self::EntryUnavailable => ("error.entry_unavailable", None),
+            Self::Conflict => ("error.conflict", None),
+            Self::RateLimited { .. } => ("error.rate_limited", None),
+            Self::Server(detail) => ("error.server", Some(detail)),
+            Self::Audio(detail) => ("error.audio", Some(detail)),
+            Self::SecretStore(detail) => ("error.secret_store", Some(detail)),
+            Self::MediaControls(detail) => ("error.media_controls", Some(detail)),
+            Self::Storage(detail) => ("error.storage", Some(detail)),
+        };
+        let text = locale.t(key);
+        match detail {
+            Some(detail) => text.arg("detail", detail).into(),
+            None => text.into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_translate_the_kind_and_keep_the_detail() {
+        let error = CoreError::Server("upstream timeout".to_owned());
+        assert_eq!(error.message(Locale::En), error.to_string());
+        let translated = error.message(Locale::PtBr);
+        assert!(translated.ends_with(": upstream timeout"), "{translated}");
+        assert_ne!(translated, error.to_string());
+        let detail = || "detail".to_owned();
+        for error in [
+            CoreError::InvalidConfig(detail()),
+            CoreError::RuntimeInit(detail()),
+            CoreError::Shutdown,
+            CoreError::Overloaded,
+            CoreError::AuthRequired,
+            CoreError::Disconnected(detail()),
+            CoreError::NotFound(detail()),
+            CoreError::Validation(detail()),
+            CoreError::SignInIncomplete,
+            CoreError::EntryUnavailable,
+            CoreError::Conflict,
+            CoreError::RateLimited { retry_after: None },
+            CoreError::Server(detail()),
+            CoreError::Audio(detail()),
+            CoreError::SecretStore(detail()),
+            CoreError::MediaControls(detail()),
+            CoreError::Storage(detail()),
+        ] {
+            assert_eq!(error.message(Locale::En), error.to_string());
+            assert!(!error.message(Locale::PtBr).starts_with("error."));
+        }
+    }
 }

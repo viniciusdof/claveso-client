@@ -1,5 +1,7 @@
 use opentui::prelude::*;
 
+use claveso_core::i18n::Locale;
+
 use crate::overlays::{OverlayBody, OverlayView};
 use crate::screens::Row;
 use crate::theme::{Palette, metrics};
@@ -30,21 +32,21 @@ impl OverlayBox {
             .grow(1.0);
         let input = |placeholder: &str| Input::new(app).placeholder(placeholder).height(1);
         let url = input("http://127.0.0.1:3000");
-        let user = input("username");
-        let pass = input("password");
-        let label = input("Home Server (optional)");
+        let user = Input::new(app).height(1);
+        let pass = Input::new(app).height(1);
+        let label = Input::new(app).height(1);
         let sign_in_labels = [
-            Text::new(app, "Server URL"),
-            Text::new(app, "Username"),
-            Text::new(app, "Password"),
-            Text::new(app, "Profile Label"),
+            Text::new(app, ""),
+            Text::new(app, ""),
+            Text::new(app, ""),
+            Text::new(app, ""),
         ];
         let sign_in = View::new(app).gap(1).visible(false);
         for (caption, field) in sign_in_labels.iter().zip([&url, &user, &pass, &label]) {
             sign_in.add(&View::new(app).child(caption).child(field));
         }
-        let prompt_label = Text::new(app, "Playlist name").height(1);
-        let prompt_input = input("Late Night Vinyl...");
+        let prompt_label = Text::new(app, "").height(1);
+        let prompt_input = Input::new(app).height(1);
         let prompt = View::new(app)
             .gap(1)
             .visible(false)
@@ -112,11 +114,28 @@ impl OverlayBox {
     }
 
     /// Renders `view`; `opened` resets per-overlay state such as the prompt value and selection.
-    pub(crate) fn render(&self, view: Option<&OverlayView>, opened: bool, follow: bool) {
+    pub(crate) fn render(&self, l: Locale, view: Option<&OverlayView>, opened: bool, follow: bool) {
         let Some(view) = view else {
             self.layer.visible(false);
             return;
         };
+        let captions = [
+            l.t("common.server_url"),
+            l.t("common.username"),
+            l.t("common.password"),
+            l.t("common.profile_label"),
+        ];
+        for (caption, text) in self.sign_in_labels.iter().zip(captions) {
+            caption.set_text(text.to_string());
+        }
+        self.user
+            .placeholder(l.t("common.username_placeholder").to_string());
+        self.pass
+            .placeholder(l.t("common.password_placeholder").to_string());
+        self.label
+            .placeholder(l.t("common.profile_label_placeholder").to_string());
+        self.prompt_input
+            .placeholder(l.t("common.playlist_name_placeholder").to_string());
         self.layer.visible(true);
         self.frame.title(view.title.clone());
         self.hint.set_text(view.hint.clone());
@@ -146,7 +165,7 @@ impl OverlayBox {
             }
             OverlayBody::Prompt { label, value } => {
                 self.frame.height(metrics::OVERLAY_PROMPT_H);
-                self.prompt_label.set_text(*label);
+                self.prompt_label.set_text(label.clone());
                 if opened {
                     self.prompt_input.set_value(value);
                 }
