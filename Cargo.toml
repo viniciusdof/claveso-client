@@ -33,7 +33,7 @@ directories = "6.0.0"
 keyring = { version = "4.2.0", features = ["v1"] }
 phosphor-svgs = "0.6.0-pre.3"
 rtrb = "0.4.1"
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 rust-i18n = "4.2.4"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.155"
