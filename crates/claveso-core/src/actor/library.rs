@@ -60,6 +60,8 @@ impl CoreActor {
             Command::LoadPlaylists { .. }
             | Command::LoadPlaylist { .. }
             | Command::CreatePlaylist { .. }
+            | Command::CreateSmartPlaylist { .. }
+            | Command::SetPlaylistRules { .. }
             | Command::RenamePlaylist { .. }
             | Command::DeletePlaylist { .. }
             | Command::AddToPlaylist { .. }

@@ -18,8 +18,8 @@ use crate::protocol::{
     CurrentUser, DeviceStatus, Favorite, FavoriteKind, HistoryEntry, HistoryReceipt, Id,
     Invitations, ListQuery, ListenRule, Lyrics, LyricsText, NewHistoryEntry, Page, PageQuery,
     Playback, Playlist, PlaylistDetail, PlaylistEntry, SearchQuery, SearchResults, ServerFeatures,
-    ServerInfo, SessionCommand, SessionState, SignInResponse, SyncedLine, Track, TrackListQuery,
-    TranscodeProfile, UserListenRule, Waveform,
+    ServerInfo, SessionCommand, SessionState, SignInResponse, SmartRules, SyncedLine, Track,
+    TrackListQuery, TranscodeProfile, UserListenRule, Waveform,
 };
 use crate::{
     AudioBackend, AudioEvent, AudioEventSink, AudioSource, AudioStreamReader, CoreError,
@@ -750,7 +750,14 @@ impl ServerGateway for FakeGateway {
             .0
             .playlists()?
             .iter()
-            .map(|d| d.playlist.clone())
+            .map(|d| {
+                let mut summary = d.playlist.clone();
+                if summary.rules.is_some() {
+                    summary.track_count = None;
+                    summary.duration_ms = None;
+                }
+                summary
+            })
             .collect();
         Ok(page(&self.0, query.offset, items))
     }
@@ -775,6 +782,39 @@ impl ServerGateway for FakeGateway {
         renumber(&mut detail);
         self.0.playlists()?.push(detail.clone());
         Ok(detail)
+    }
+
+    async fn create_smart_playlist(
+        &self,
+        name: &str,
+        rules: &SmartRules,
+    ) -> Result<PlaylistDetail, CoreError> {
+        let id = self.0.next_playlist_id.fetch_add(1, Ordering::SeqCst);
+        let mut detail = playlist(id, name, &[]);
+        detail.playlist.rules = Some(rules.clone());
+        renumber(&mut detail);
+        self.0.playlists()?.push(detail.clone());
+        Ok(detail)
+    }
+
+    async fn set_playlist_rules(
+        &self,
+        id: Id,
+        revision: i64,
+        rules: &SmartRules,
+    ) -> Result<PlaylistDetail, CoreError> {
+        let smart = self
+            .0
+            .playlists()?
+            .iter()
+            .find(|d| d.playlist.id == id)
+            .is_some_and(|d| d.playlist.rules.is_some());
+        if !smart {
+            return Err(CoreError::Validation("not a smart playlist".to_owned()));
+        }
+        self.0.edit_playlist(id, revision, |d| {
+            d.playlist.rules = Some(rules.clone());
+        })
     }
 
     async fn rename_playlist(

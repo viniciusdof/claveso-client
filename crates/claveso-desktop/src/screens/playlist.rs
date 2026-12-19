@@ -26,6 +26,7 @@ pub(crate) fn view(state: &AppState, id: Id) -> El {
     };
     let pl_id = detail.playlist.id;
     let len = detail.entries.len();
+    let smart = detail.playlist.rules.is_some();
 
     detail.entries.iter().enumerate().fold(
         col()
@@ -44,7 +45,7 @@ pub(crate) fn view(state: &AppState, id: Id) -> El {
                         number: Some(idx),
                         show_cover: true,
                         show_spec: false,
-                        entry: Some(PlaylistSlot {
+                        entry: (!smart).then_some(PlaylistSlot {
                             playlist_id: pl_id,
                             position: idx,
                             len,
@@ -86,7 +87,8 @@ fn header(state: &AppState, detail: &PlaylistDetail) -> El {
     let p = state.palette();
     let l = state.locale();
     let pl_id = detail.playlist.id;
-    let meta = format!(
+    let smart = detail.playlist.rules.is_some();
+    let mut meta = format!(
         "{} · {}",
         l.count("format.tracks", detail.entries.len()),
         fmt::duration_ms(
@@ -98,21 +100,31 @@ fn header(state: &AppState, detail: &PlaylistDetail) -> El {
                 .cast_unsigned()
         )
     );
+    if smart {
+        meta = format!("{} · {meta}", l.t("common.smart"));
+    }
+    let mut buttons = row().gap(space::MD).center_y().child(primary_button(
+        "playlist-play-btn",
+        l.t("common.play"),
+        Some(&icons::PLAY),
+        p,
+        play(pl_id, 0),
+    ));
+    if smart {
+        buttons = buttons.child(secondary_button(
+            "playlist-edit-rules-btn",
+            l.t("common.smart_edit"),
+            Some(&icons::PENCIL),
+            p,
+            move |s: &mut AppState| s.start_edit_smart_rules(pl_id),
+        ));
+    }
     col()
         .gap(space::MD)
         .child(page_title(detail.playlist.name.clone(), p))
         .child(text(meta).font(TYPE_CAPTION).color(p.soft))
         .child(
-            row()
-                .gap(space::MD)
-                .center_y()
-                .child(primary_button(
-                    "playlist-play-btn",
-                    l.t("common.play"),
-                    Some(&icons::PLAY),
-                    p,
-                    play(pl_id, 0),
-                ))
+            buttons
                 .child(secondary_button(
                     "playlist-rename-btn",
                     l.t("common.rename"),

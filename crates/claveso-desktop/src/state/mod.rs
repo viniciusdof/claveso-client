@@ -3,6 +3,7 @@ mod favorites;
 mod forms;
 mod library;
 mod nav;
+pub(crate) mod smart;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -21,6 +22,7 @@ use rune::{Drag, Phase, TextEdit, Waker};
 pub(crate) use self::covers::{COVER_LARGE, COVER_THUMB, Covers};
 pub(crate) use self::forms::SignInForm;
 pub(crate) use self::nav::{ArtistTab, HomeFilter, Route, SongTab};
+pub(crate) use self::smart::SmartEditor;
 use crate::theme::{Palette, Theme, ThemeVariant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +43,7 @@ pub(crate) enum Modal {
     ConfirmDeletePlaylist(Id),
     Filters,
     Genres,
+    SmartRules,
     Help,
 }
 
@@ -106,6 +109,7 @@ pub(crate) struct Pending {
     pub(crate) detail: Option<RequestId>,
     pub(crate) search: Option<RequestId>,
     pub(crate) sign_in: Option<RequestId>,
+    pub(crate) smart: Option<RequestId>,
 }
 
 pub(crate) struct AppState {
@@ -138,6 +142,8 @@ pub(crate) struct AppState {
     pub(crate) filter_input: TextEdit,
     pub(crate) pending_tracks: Vec<Id>,
     pub(crate) sign_in: SignInForm,
+    pub(crate) smart: SmartEditor,
+    pub(crate) smart_error: Option<String>,
     pub(crate) bootstrapped_profile: Option<ProfileId>,
 }
 
@@ -170,6 +176,8 @@ impl Default for AppState {
             filter_input: TextEdit::default(),
             pending_tracks: Vec::new(),
             sign_in: SignInForm::default(),
+            smart: SmartEditor::default(),
+            smart_error: None,
             bootstrapped_profile: None,
         }
     }
@@ -243,6 +251,8 @@ impl AppState {
 
     pub(crate) fn open_modal(&mut self, modal: Modal) {
         self.popover = None;
+        self.pending.smart = None;
+        self.smart_error = None;
         self.modal = Some(modal);
     }
 

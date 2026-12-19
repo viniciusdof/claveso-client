@@ -32,7 +32,11 @@ pub(super) fn playlist_name(state: &AppState, rename: bool) -> El {
     } else {
         (l.t("common.new_playlist"), l.t("common.create"))
     };
-    modal_frame("playlist-name-modal", title, p)
+    let mut modal = modal_frame("playlist-name-modal", title, p);
+    if !rename && state.pending_tracks.is_empty() {
+        modal = modal.child(super::smart::type_selector(state, false));
+    }
+    modal
         .child(
             text_field(
                 &state.playlist_name,

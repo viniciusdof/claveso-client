@@ -97,7 +97,7 @@ pub enum Event {
         /// Playlist and entries.
         detail: Box<PlaylistDetail>,
     },
-    /// Updated playlist after create, rename, add, remove, or move.
+    /// Updated playlist after create, rename, add, remove, move, or a rules change.
     PlaylistUpdated {
         /// Correlated command request id.
         request_id: RequestId,

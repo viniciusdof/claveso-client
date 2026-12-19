@@ -7,6 +7,7 @@ mod favorites;
 mod favorites_page;
 mod filters;
 mod genres;
+mod smart;
 mod tracks;
 
 use claveso_core::protocol::{Id, SessionCommand};
@@ -93,6 +94,20 @@ fn tap(rt: &mut Runtime<AppState>, key: &str) -> Result<(), String> {
     rt.pointer_up(x, y);
     rt.frame(1.0 / 60.0);
     Ok(())
+}
+
+pub(crate) fn fill_smart_condition(
+    editor: &mut crate::state::SmartEditor,
+    path: &[usize],
+    field: crate::state::smart::Field,
+    op: crate::state::smart::Op,
+    value: &str,
+) {
+    if let Some(condition) = editor.condition_mut(path) {
+        condition.field = field;
+        condition.op = op;
+        condition.value = TextEdit::new(value);
+    }
 }
 
 type SignedInApp = (Runtime<AppState>, CoreHandle, Arc<FakeServer>, PathBuf);

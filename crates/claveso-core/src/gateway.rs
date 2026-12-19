@@ -8,7 +8,7 @@ use claveso_sdk::protocol::{
     Album, AlbumDetail, Artist, ArtistDetail, ArtistListQuery, CurrentUser, Favorite, FavoriteKind,
     HistoryEntry, HistoryReceipt, Id, ListQuery, Lyrics, NewHistoryEntry, Page, PageQuery,
     Playlist, PlaylistDetail, SearchQuery, SearchResults, ServerInfo, SessionCommand,
-    SignInResponse, Track, TrackListQuery, UserListenRule, Waveform,
+    SignInResponse, SmartRules, Track, TrackListQuery, UserListenRule, Waveform,
 };
 use claveso_sdk::{Client, Connect, ConnectState, SdkError, TrackStream};
 use tokio::sync::{mpsc, watch};
@@ -288,6 +288,31 @@ impl ServerGateway for SdkGateway {
     ) -> Result<PlaylistDetail, CoreError> {
         self.client
             .create_playlist(name, tracks)
+            .await
+            .map_err(map_sdk_error)
+    }
+
+    #[instrument(skip(self, rules), fields(smart = true))]
+    async fn create_smart_playlist(
+        &self,
+        name: &str,
+        rules: &SmartRules,
+    ) -> Result<PlaylistDetail, CoreError> {
+        self.client
+            .create_smart_playlist(name, rules)
+            .await
+            .map_err(map_sdk_error)
+    }
+
+    #[instrument(skip(self, rules), fields(playlist_id = %id, revision))]
+    async fn set_playlist_rules(
+        &self,
+        id: Id,
+        revision: i64,
+        rules: &SmartRules,
+    ) -> Result<PlaylistDetail, CoreError> {
+        self.client
+            .set_playlist_rules(id, revision, rules)
             .await
             .map_err(map_sdk_error)
     }

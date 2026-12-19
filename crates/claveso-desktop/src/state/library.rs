@@ -4,8 +4,8 @@ use std::sync::Arc;
 use claveso_core::protocol::SearchQuery;
 use claveso_core::protocol::{Album, AlbumSort, Favorite, Id, Page, PlaylistDetail, Track};
 use claveso_core::{
-    AuthState, Command, Event, absorb_page, absorb_search, album_query, artist_query,
-    next_page_offset, next_search_offset, page_query, tracks_query,
+    AuthState, Command, CoreError, Event, RequestId, absorb_page, absorb_search, album_query,
+    artist_query, next_page_offset, next_search_offset, page_query, tracks_query,
 };
 
 use super::{
@@ -193,8 +193,9 @@ impl AppState {
                 self.apply_search_page(query, *results);
             }
             Event::PlaylistLoaded { detail, .. } => self.apply_playlist_detail(detail),
-            Event::PlaylistUpdated { detail, .. } => {
+            Event::PlaylistUpdated { request_id, detail } => {
                 self.apply_playlist_detail(detail);
+                self.finish_smart_update(request_id);
                 self.banner = Some(Banner::Info(
                     self.locale().t("common.playlist_updated").into(),
                 ));
@@ -240,6 +241,9 @@ impl AppState {
                 if request_id.is_some_and(|id| self.covers.take_failed(id)) {
                     return;
                 }
+                if self.fail_smart_request(request_id, &error) {
+                    return;
+                }
                 if request_id.is_some() && request_id == self.pending.sign_in {
                     self.pending.sign_in = None;
                 }
@@ -252,6 +256,26 @@ impl AppState {
             | Event::FavoritesLoaded { .. }
             | Event::HistoryLoaded { .. } => {}
         }
+    }
+
+    fn finish_smart_update(&mut self, request_id: RequestId) {
+        if self.pending.smart.take_if(|id| *id == request_id).is_some() {
+            self.smart = super::SmartEditor::default();
+            self.smart_error = None;
+            if self.modal == Some(Modal::SmartRules) {
+                self.modal = None;
+            }
+        }
+    }
+
+    fn fail_smart_request(&mut self, request_id: Option<RequestId>, error: &CoreError) -> bool {
+        if request_id.is_none() || request_id != self.pending.smart {
+            return false;
+        }
+        let message = error.message(self.locale());
+        self.pending.smart = None;
+        self.smart_error = Some(message);
+        true
     }
 
     fn absorb_tracks(&mut self, page: Page<Track>) {
@@ -311,7 +335,11 @@ impl AppState {
         for track in &tracks {
             self.ensure_track_cover(track, COVER_THUMB);
         }
-        let summary = detail.playlist.clone();
+        let mut summary = detail.playlist.clone();
+        if summary.rules.is_some() {
+            summary.track_count = None;
+            summary.duration_ms = None;
+        }
         if let Some(index) = self
             .library
             .playlists

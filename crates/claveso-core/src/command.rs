@@ -3,7 +3,8 @@
 use std::fmt;
 
 use claveso_sdk::protocol::{
-    ArtistListQuery, FavoriteKind, Id, ListQuery, PageQuery, Repeat, SearchQuery, TrackListQuery,
+    ArtistListQuery, FavoriteKind, Id, ListQuery, PageQuery, Repeat, SearchQuery, SmartRules,
+    TrackListQuery,
 };
 
 use crate::config::{AudioQuality, ProfileId, ReplayGainMode};
@@ -324,6 +325,20 @@ pub enum Command {
         name: String,
         /// Initial track identifiers.
         tracks: Vec<Id>,
+    },
+    /// Creates a smart playlist whose entries are the tracks matching `rules`.
+    CreateSmartPlaylist {
+        /// Playlist name.
+        name: String,
+        /// Rules evaluated on every read.
+        rules: SmartRules,
+    },
+    /// Replaces the rules of a smart playlist.
+    SetPlaylistRules {
+        /// Playlist identifier.
+        id: Id,
+        /// New rules.
+        rules: SmartRules,
     },
     /// Renames an existing playlist.
     RenamePlaylist {

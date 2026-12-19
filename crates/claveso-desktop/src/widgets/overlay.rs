@@ -77,7 +77,7 @@ pub(crate) fn modal_frame(key: &'static str, title: impl Into<String>, p: Palett
 
 pub(crate) fn text_field(
     edit: &TextEdit,
-    key: &'static str,
+    key: impl rune::IntoMemoKey,
     label: impl Into<String>,
     placeholder: impl Into<String>,
     p: Palette,

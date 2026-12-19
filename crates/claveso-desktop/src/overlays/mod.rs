@@ -1,5 +1,6 @@
 mod modals;
 mod popovers;
+mod smart;
 
 use rune::{El, el};
 
@@ -28,6 +29,7 @@ pub(crate) fn view(state: &AppState) -> Option<El> {
             Modal::AddToPlaylist => ("add-to-playlist-backdrop", modals::add_to_playlist(state)),
             Modal::Filters => ("filters-backdrop", modals::filters(state)),
             Modal::Genres => ("genres-backdrop", modals::genres(state)),
+            Modal::SmartRules => ("smart-backdrop", smart::view(state)),
             Modal::Help => ("help-backdrop", modals::help(state)),
         };
         return Some(

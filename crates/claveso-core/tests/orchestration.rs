@@ -1558,6 +1558,111 @@ fn playlist_edits_track_revisions_in_core_and_recover_from_conflicts() -> Result
     Ok(())
 }
 
+fn smart_rules(genre: &str) -> claveso_core::protocol::SmartRules {
+    use claveso_core::protocol::{
+        Condition, Rule, SmartLimit, SmartRules, SortBy, SortKey, TextMatch, TextOp,
+    };
+    SmartRules {
+        matches: Rule::Any(vec![Rule::Where(Condition::Genre(TextMatch {
+            op: TextOp::Is,
+            value: genre.to_owned(),
+        }))]),
+        sort: vec![SortKey {
+            by: SortBy::Plays,
+            desc: true,
+        }],
+        limit: Some(SmartLimit::Tracks(25)),
+    }
+}
+
+#[test]
+fn smart_playlist_rules_are_created_edited_and_tracked() -> Result<(), CoreError> {
+    let (core, events, server, root) = signed_in_playlist_core()?;
+
+    let create = core.dispatch(Command::CreateSmartPlaylist {
+        name: "Jazz".to_owned(),
+        rules: smart_rules("Jazz"),
+    });
+    let created = wait_event(&events, |e| {
+        matches!(
+            e,
+            Event::PlaylistUpdated { request_id, .. } if *request_id == create
+        )
+    });
+    let Some(Event::PlaylistUpdated { detail, .. }) = created else {
+        return Err(CoreError::Storage("missing smart create reply".to_owned()));
+    };
+    assert_eq!(detail.playlist.rules.as_ref(), Some(&smart_rules("Jazz")));
+    let id = detail.playlist.id;
+
+    let edit = core.dispatch(Command::SetPlaylistRules {
+        id,
+        rules: smart_rules("Rock"),
+    });
+    assert!(
+        wait_event(&events, |e| matches!(
+            e,
+            Event::PlaylistUpdated { request_id, detail }
+                if *request_id == edit
+                    && detail.playlist.rules.as_ref() == Some(&smart_rules("Rock"))
+        ))
+        .is_some()
+    );
+
+    server.bump_playlist_revision(id);
+    let stale = core.dispatch(Command::SetPlaylistRules {
+        id,
+        rules: smart_rules("Pop"),
+    });
+    assert!(
+        wait_event(&events, |e| matches!(
+            e,
+            Event::PlaylistLoaded { request_id, detail }
+                if *request_id == stale && detail.playlist.revision == 3
+        ))
+        .is_some()
+    );
+    assert!(
+        wait_event(&events, |e| matches!(
+            e,
+            Event::Error { request_id: Some(request), error: CoreError::Conflict }
+                if *request == stale
+        ))
+        .is_some()
+    );
+    let retry = core.dispatch(Command::SetPlaylistRules {
+        id,
+        rules: smart_rules("Pop"),
+    });
+    assert!(
+        wait_event(&events, |e| matches!(
+            e,
+            Event::PlaylistUpdated { request_id, detail }
+                if *request_id == retry
+                    && detail.playlist.rules.as_ref() == Some(&smart_rules("Pop"))
+        ))
+        .is_some()
+    );
+
+    let plain = core.dispatch(Command::SetPlaylistRules {
+        id: Id::from(300),
+        rules: smart_rules("Pop"),
+    });
+    assert!(
+        wait_event(&events, |e| matches!(
+            e,
+            Event::Error { request_id: Some(request), error: CoreError::Validation(_) }
+                if *request == plain
+        ))
+        .is_some(),
+        "a plain playlist must not accept rules"
+    );
+
+    core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
 #[test]
 fn positional_edits_conflict_when_the_shown_entries_are_stale() -> Result<(), CoreError> {
     let (core, events, server, root) = signed_in_playlist_core()?;

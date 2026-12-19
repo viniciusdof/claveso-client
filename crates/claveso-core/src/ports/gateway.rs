@@ -7,7 +7,7 @@ use claveso_sdk::protocol::{
     Album, AlbumDetail, Artist, ArtistDetail, ArtistListQuery, CurrentUser, Favorite, FavoriteKind,
     HistoryEntry, HistoryReceipt, Id, ListQuery, Lyrics, NewHistoryEntry, Page, PageQuery,
     Playlist, PlaylistDetail, SearchQuery, SearchResults, ServerInfo, SessionCommand,
-    SignInResponse, Track, TrackListQuery, UserListenRule, Waveform,
+    SignInResponse, SmartRules, Track, TrackListQuery, UserListenRule, Waveform,
 };
 use tokio::sync::watch;
 
@@ -129,6 +129,21 @@ pub trait ServerGateway: Send + Sync {
     /// Creates a new playlist.
     async fn create_playlist(&self, name: &str, tracks: &[Id])
     -> Result<PlaylistDetail, CoreError>;
+
+    /// Creates a smart playlist whose entries are the tracks matching `rules`.
+    async fn create_smart_playlist(
+        &self,
+        name: &str,
+        rules: &SmartRules,
+    ) -> Result<PlaylistDetail, CoreError>;
+
+    /// Replaces the rules of a smart playlist still at `revision`.
+    async fn set_playlist_rules(
+        &self,
+        id: Id,
+        revision: i64,
+        rules: &SmartRules,
+    ) -> Result<PlaylistDetail, CoreError>;
 
     /// Renames a playlist still at `revision`.
     async fn rename_playlist(

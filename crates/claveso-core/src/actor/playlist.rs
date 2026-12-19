@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use claveso_sdk::protocol::{Id, PlaylistDetail, Track};
+use claveso_sdk::protocol::{Id, PlaylistDetail, SmartRules, Track};
 use tokio::sync::mpsc;
 
 use super::{Apply, QueryDone, Reply, reply};
@@ -38,6 +38,7 @@ impl PlaylistLane {
     async fn handle(&mut self, request_id: RequestId, command: Command) -> Apply {
         let edited_id = match &command {
             Command::RenamePlaylist { id, .. }
+            | Command::SetPlaylistRules { id, .. }
             | Command::AddToPlaylist { id, .. }
             | Command::RemoveFromPlaylist { id, .. }
             | Command::MoveInPlaylist { id, .. } => Some(*id),
@@ -78,7 +79,13 @@ impl PlaylistLane {
             Command::CreatePlaylist { name, tracks } => {
                 self.gateway.create_playlist(&name, &tracks).await
             }
+            Command::CreateSmartPlaylist { name, rules } => {
+                self.gateway.create_smart_playlist(&name, &rules).await
+            }
             Command::RenamePlaylist { id, name } => self.edit(id, PlaylistEdit::Rename(name)).await,
+            Command::SetPlaylistRules { id, rules } => {
+                self.edit(id, PlaylistEdit::Rules(rules)).await
+            }
             Command::AddToPlaylist { id, tracks } => self.edit(id, PlaylistEdit::Add(tracks)).await,
             Command::RemoveFromPlaylist { id, position } => {
                 self.edit(id, PlaylistEdit::Remove(position)).await
@@ -126,7 +133,7 @@ impl PlaylistLane {
         let gateway = &self.gateway;
         let revision = match (self.revisions.get(&id), &edit) {
             (Some(&revision), _) => revision,
-            (None, PlaylistEdit::Rename(_) | PlaylistEdit::Add(_)) => {
+            (None, PlaylistEdit::Rename(_) | PlaylistEdit::Rules(_) | PlaylistEdit::Add(_)) => {
                 gateway.playlist(id).await?.playlist.revision
             }
             (None, PlaylistEdit::Remove(_) | PlaylistEdit::Move { .. }) => {
@@ -135,6 +142,7 @@ impl PlaylistLane {
         };
         match edit {
             PlaylistEdit::Rename(name) => gateway.rename_playlist(id, revision, &name).await,
+            PlaylistEdit::Rules(rules) => gateway.set_playlist_rules(id, revision, &rules).await,
             PlaylistEdit::Add(tracks) => gateway.add_to_playlist(id, revision, &tracks).await,
             PlaylistEdit::Remove(position) => {
                 gateway.remove_from_playlist(id, revision, position).await
@@ -148,6 +156,7 @@ impl PlaylistLane {
 
 enum PlaylistEdit {
     Rename(String),
+    Rules(SmartRules),
     Add(Vec<Id>),
     Remove(usize),
     Move { from: usize, to: usize },
