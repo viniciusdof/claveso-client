@@ -4,11 +4,11 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use claveso_sdk::ConnectState;
 use claveso_sdk::protocol::{
-    Album, AlbumDetail, Artist, ArtistDetail, ArtistListQuery, CurrentUser, Favorite, FavoriteKind,
-    HistoryEntry, HistoryReceipt, Id, Invitation, Invitations, ListQuery, Lyrics, MemberRole,
-    NewHistoryEntry, Page, PageQuery, Playlist, PlaylistDetail, Related, RelatedQuery, SearchQuery,
-    SearchResults, ServerInfo, SessionCommand, SignInResponse, SmartRules, Track, TrackListQuery,
-    UserListenRule, Waveform,
+    Album, AlbumDetail, Artist, ArtistDetail, ArtistListQuery, AutoplayResult, AutoplaySeed,
+    CurrentUser, Favorite, FavoriteKind, HistoryEntry, HistoryReceipt, Id, Invitation, Invitations,
+    ListQuery, Lyrics, MemberRole, NewHistoryEntry, Page, PageQuery, Playlist, PlaylistDetail,
+    Related, RelatedQuery, SearchQuery, SearchResults, ServerInfo, SessionCommand, SignInResponse,
+    SmartRules, Track, TrackListQuery, UserListenRule, Waveform,
 };
 use tokio::sync::watch;
 
@@ -116,6 +116,13 @@ pub trait ServerGateway: Send + Sync {
         track_id: Id,
         query: &RelatedQuery,
     ) -> Result<Related<Track>, CoreError>;
+
+    /// Picks tracks for `seed` and appends them to the Connect queue on the server.
+    async fn autoplay(
+        &self,
+        seed: AutoplaySeed,
+        limit: Option<u32>,
+    ) -> Result<AutoplayResult, CoreError>;
 
     /// Fetches a page of albums.
     async fn albums(&self, query: &ListQuery) -> Result<Page<Album>, CoreError>;

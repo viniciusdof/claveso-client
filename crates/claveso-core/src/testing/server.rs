@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use bytes::Bytes;
 use claveso_sdk::ConnectState;
 use claveso_sdk::protocol::{
-    Album, AlbumDetail, Artist, ArtistDetail, ConnectDevice, EnabledConnector, Favorite,
-    FavoriteKind, HistoryEntry, Id, Invitations, ListenRule, Lyrics, NewHistoryEntry, Page,
-    PlaylistDetail, PlaylistEntry, Related, SearchResults, SessionCommand, SessionState, Track,
-    TranscodeProfile, UserListenRule, Waveform,
+    Album, AlbumDetail, Artist, ArtistDetail, AutoplaySeed, ConnectDevice, EnabledConnector,
+    Favorite, FavoriteKind, HistoryEntry, Id, Invitations, ListenRule, Lyrics, NewHistoryEntry,
+    Page, PlaylistDetail, PlaylistEntry, Related, SearchResults, SessionCommand, SessionState,
+    Track, TranscodeProfile, UserListenRule, Waveform,
 };
 
 use super::gateway::FakeGatewayFactory;
@@ -125,6 +125,10 @@ pub struct FakeServer {
     pub(super) similar_artists: Mutex<HashMap<Id, Vec<Option<Related<Artist>>>>>,
     pub(super) top_tracks: Mutex<HashMap<Id, Vec<Option<Related<Track>>>>>,
     pub(super) similar_tracks: Mutex<HashMap<Id, Vec<Option<Related<Track>>>>>,
+    /// `(seed, limit)` of every autoplay request.
+    pub autoplay_calls: Mutex<Vec<(AutoplaySeed, Option<u32>)>>,
+    pub(super) autoplay_tracks: Mutex<Vec<Track>>,
+    pub(super) autoplay_error: Mutex<Option<CoreError>>,
     /// Number of cover downloads served.
     pub cover_fetches: AtomicUsize,
     /// Favorite marks that were set or removed, in order.
@@ -199,6 +203,9 @@ impl FakeServer {
             similar_artists: Mutex::new(HashMap::new()),
             top_tracks: Mutex::new(HashMap::new()),
             similar_tracks: Mutex::new(HashMap::new()),
+            autoplay_calls: Mutex::new(Vec::new()),
+            autoplay_tracks: Mutex::new(Vec::new()),
+            autoplay_error: Mutex::new(None),
             cover_fetches: AtomicUsize::new(0),
             favorite_writes: Mutex::new(Vec::new()),
             track_fetches: AtomicUsize::new(0),
@@ -277,6 +284,33 @@ impl FakeServer {
         if let Ok(mut guard) = self.similar_tracks.lock() {
             guard.insert(track_id, responses);
         }
+    }
+
+    /// Sets the tracks autoplay returns and appends to the fake Connect queue.
+    pub fn set_autoplay_tracks(&self, tracks: Vec<Track>) {
+        if let Ok(mut guard) = self.autoplay_tracks.lock() {
+            *guard = tracks;
+        }
+    }
+
+    /// Makes autoplay fail with `error`, or succeed again with `None`.
+    pub fn fail_autoplay(&self, error: Option<CoreError>) {
+        if let Ok(mut guard) = self.autoplay_error.lock() {
+            *guard = error;
+        }
+    }
+
+    pub(super) fn autoplay_tracks(&self) -> Vec<Track> {
+        self.autoplay_tracks
+            .lock()
+            .map_or_else(|_| Vec::new(), |guard| guard.clone())
+    }
+
+    pub(super) fn autoplay_error(&self) -> Option<CoreError> {
+        self.autoplay_error
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
     }
 
     /// Replaces the transcode profiles advertised and accepted by the fake server.

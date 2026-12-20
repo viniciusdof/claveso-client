@@ -5,11 +5,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use bytes::Bytes;
 use claveso_sdk::protocol::{
-    Album, AlbumDetail, Artist, ArtistDetail, ArtistListQuery, CurrentUser, Favorite, FavoriteKind,
-    HistoryEntry, HistoryReceipt, Id, Invitation, Invitations, ListQuery, Lyrics, MemberRole,
-    NewHistoryEntry, Page, PageQuery, Playlist, PlaylistDetail, Related, RelatedQuery, SearchQuery,
-    SearchResults, ServerInfo, SessionCommand, SignInResponse, SmartRules, Track, TrackListQuery,
-    UserListenRule, Waveform,
+    Album, AlbumDetail, Artist, ArtistDetail, ArtistListQuery, AutoplayRequest, AutoplayResult,
+    AutoplaySeed, CurrentUser, Favorite, FavoriteKind, HistoryEntry, HistoryReceipt, Id,
+    Invitation, Invitations, ListQuery, Lyrics, MemberRole, NewHistoryEntry, Page, PageQuery,
+    Playlist, PlaylistDetail, Related, RelatedQuery, SearchQuery, SearchResults, ServerInfo,
+    SessionCommand, SignInResponse, SmartRules, Track, TrackListQuery, UserListenRule, Waveform,
 };
 use claveso_sdk::{Client, Connect, ConnectState, SdkError, TrackStream};
 use tokio::sync::{mpsc, watch};
@@ -263,6 +263,19 @@ impl ServerGateway for SdkGateway {
             .similar_tracks(track_id, query)
             .await
             .map_err(map_sdk_error)
+    }
+
+    #[instrument(skip(self), fields(seed_kind = seed.kind(), ?limit))]
+    async fn autoplay(
+        &self,
+        seed: AutoplaySeed,
+        limit: Option<u32>,
+    ) -> Result<AutoplayResult, CoreError> {
+        let request = AutoplayRequest { seed, limit };
+        self.client
+            .autoplay(&request)
+            .await
+            .map_err(map_autoplay_error)
     }
 
     #[instrument(skip(self))]
@@ -520,6 +533,19 @@ fn map_transcode_error(err: SdkError, profile: &str) -> CoreError {
     }
 }
 
+fn map_autoplay_error(err: SdkError) -> CoreError {
+    match err {
+        SdkError::Api { status: 409, error } if error.code == "not_connected" => {
+            CoreError::NotConnected
+        }
+        SdkError::Api { status: 409, error } if error.code == "queue_too_long" => {
+            CoreError::QueueFull
+        }
+        SdkError::Api { status: 403, .. } => CoreError::QueueForbidden,
+        other => map_sdk_error(other),
+    }
+}
+
 pub(crate) fn map_sdk_error(err: SdkError) -> CoreError {
     match err {
         SdkError::InvalidBaseUrl(msg) => CoreError::InvalidConfig(msg),
@@ -568,6 +594,38 @@ mod tests {
         assert!(matches!(
             map_sdk_error(api_error(403, "forbidden")),
             CoreError::Server(_)
+        ));
+    }
+
+    #[test]
+    fn autoplay_errors_map_to_localized_kinds() {
+        assert_eq!(
+            map_autoplay_error(api_error(409, "not_connected")),
+            CoreError::NotConnected
+        );
+        assert_eq!(
+            map_autoplay_error(api_error(409, "queue_too_long")),
+            CoreError::QueueFull
+        );
+        assert_eq!(
+            map_autoplay_error(api_error(403, "forbidden")),
+            CoreError::QueueForbidden
+        );
+        assert_eq!(
+            map_autoplay_error(SdkError::Validation(ApiError {
+                code: "validation_error".to_owned(),
+                message: "Must be 1 to 50".to_owned(),
+                details: Vec::new(),
+            })),
+            CoreError::Validation("Must be 1 to 50".to_owned())
+        );
+        assert!(matches!(
+            map_autoplay_error(SdkError::NotFound(ApiError {
+                code: "not_found".to_owned(),
+                message: "Track not found".to_owned(),
+                details: Vec::new(),
+            })),
+            CoreError::NotFound(_)
         ));
     }
 

@@ -82,6 +82,9 @@ impl CoreActor {
             | Command::LoadSimilarTracks { .. }) => {
                 self.handle_related_command(request_id, gateway, &command);
             }
+            Command::Autoplay { seed, limit } => {
+                self.handle_autoplay(request_id, gateway, seed, limit);
+            }
             Command::LoadPlaylists { .. }
             | Command::LoadPlaylist { .. }
             | Command::CreatePlaylist { .. }
@@ -98,6 +101,26 @@ impl CoreActor {
             }
             other => self.handle_catalog_command(request_id, gateway, other),
         }
+    }
+
+    fn handle_autoplay(
+        &self,
+        request_id: RequestId,
+        gateway: Arc<dyn ServerGateway>,
+        seed: claveso_sdk::protocol::AutoplaySeed,
+        limit: Option<u32>,
+    ) {
+        self.spawn_query(
+            request_id,
+            async move { gateway.autoplay(seed, limit).await },
+            move |actor, result| {
+                actor.cache_tracks(&result.tracks);
+                actor.shared.emit(&Event::AutoplayCompleted {
+                    request_id,
+                    tracks: result.tracks,
+                });
+            },
+        );
     }
 
     fn handle_related_command(

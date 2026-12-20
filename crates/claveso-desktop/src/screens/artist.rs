@@ -1,11 +1,11 @@
-use claveso_core::protocol::{Album, Artist, ArtistDetail, FavoriteKind, Id, Track};
+use claveso_core::protocol::{Album, Artist, ArtistDetail, AutoplaySeed, FavoriteKind, Id, Track};
 use rune::{El, col, row, text};
 
 use crate::state::{AppState, ArtistTab, Detail, RelatedSection, Route};
 use crate::theme::{MONO_SM, RADIUS, TYPE_BODY, TYPE_CAPTION, TYPE_HERO, size, space};
 use crate::widgets::{
-    CoverSize, MediaRow, TrackRow, cover, favorite_button, media_row, placeholder_text, tab,
-    tab_strip, track_row,
+    CoverSize, MediaRow, TrackRow, cover, favorite_button, media_row, placeholder_text,
+    secondary_button, tab, tab_strip, track_row,
 };
 use claveso_core::format as fmt;
 use claveso_core::{Command, protocol::EnabledConnector};
@@ -87,6 +87,7 @@ pub(crate) fn view(state: &AppState, id: Id) -> El {
 fn banner(state: &AppState, detail: &ArtistDetail) -> El {
     let p = state.palette();
     let l = state.locale();
+    let artist_id = detail.artist.id;
     row()
         .key("artist-hero-banner")
         .w_full()
@@ -111,13 +112,30 @@ fn banner(state: &AppState, detail: &ArtistDetail) -> El {
                     .color(p.soft),
                 ),
         )
-        .child(favorite_button(
-            "artist-favorite",
-            FavoriteKind::Artist,
-            detail.artist.id,
-            detail.artist.favorite,
-            state,
-        ))
+        .child(
+            row()
+                .gap(space::SM)
+                .center_y()
+                .child(secondary_button(
+                    "artist-autoplay-btn",
+                    l.t("common.autoplay"),
+                    None,
+                    p,
+                    move |s: &mut AppState| {
+                        s.dispatch(Command::Autoplay {
+                            seed: AutoplaySeed::Artist { id: artist_id },
+                            limit: None,
+                        });
+                    },
+                ))
+                .child(favorite_button(
+                    "artist-favorite",
+                    FavoriteKind::Artist,
+                    detail.artist.id,
+                    detail.artist.favorite,
+                    state,
+                )),
+        )
 }
 
 fn albums(state: &AppState, albums: &[Album]) -> El {

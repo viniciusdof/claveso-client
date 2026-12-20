@@ -337,6 +337,7 @@ impl AppState {
                     self.set_banner(Banner::Info(self.locale().t("common.signed_in").into()));
                 }
             }
+            Event::AutoplayCompleted { tracks, .. } => self.show_autoplay_outcome(&tracks),
             Event::Error { request_id, error } => self.handle_error(request_id, &error),
             Event::CoverReady { .. }
             | Event::AlbumsLoaded { .. }
@@ -349,6 +350,24 @@ impl AppState {
             | Event::TracksLoaded { .. }
             | Event::FavoritesLoaded { .. } => {}
         }
+    }
+
+    fn show_autoplay_outcome(&mut self, tracks: &[Track]) {
+        let l = self.locale();
+        let message: String = if tracks.is_empty() {
+            l.t("common.autoplay_empty").into()
+        } else {
+            l.t("common.autoplay_queued")
+                .arg(
+                    "tracks",
+                    l.count(
+                        "format.tracks",
+                        i64::try_from(tracks.len()).unwrap_or(i64::MAX),
+                    ),
+                )
+                .into()
+        };
+        self.set_banner(Banner::Info(message));
     }
 
     fn handle_error(&mut self, request_id: Option<RequestId>, error: &CoreError) {

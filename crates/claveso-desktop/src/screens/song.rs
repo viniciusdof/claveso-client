@@ -1,13 +1,13 @@
 use claveso_core::Command;
-use claveso_core::protocol::{Id, Track};
+use claveso_core::protocol::{AutoplaySeed, Id, Track};
 use rune::{El, col, row, text};
 
 use crate::icons;
 use crate::state::{AppState, RelatedSection, Route, SongTab};
 use crate::theme::{MONO_MD, RADIUS, TYPE_BODY_BOLD, TYPE_CAPTION, TYPE_HERO, space};
 use crate::widgets::{
-    CoverSize, PAGE_LYRICS, TrackRow, cover, lyrics_lines, placeholder_text, primary_button, tab,
-    tab_strip, track_row,
+    CoverSize, PAGE_LYRICS, TrackRow, cover, lyrics_lines, placeholder_text, primary_button,
+    secondary_button, tab, tab_strip, track_row,
 };
 use claveso_core::format as fmt;
 
@@ -131,18 +131,34 @@ fn hero(state: &AppState, track: &Track) -> El {
                 .gap(space::LG)
                 .child(text(track.title.clone()).font(TYPE_HERO).color(p.fg).wrap())
                 .child(text(meta).font(TYPE_CAPTION).color(p.soft).wrap())
-                .child(row().gap(space::MD).child(primary_button(
-                    "song-play",
-                    l.t("common.play"),
-                    Some(&icons::PLAY),
-                    p,
-                    move |s: &mut AppState| {
-                        s.dispatch(Command::PlayQueue {
-                            tracks: vec![id],
-                            start_index: 0,
-                        });
-                    },
-                )))
+                .child(
+                    row()
+                        .gap(space::MD)
+                        .child(primary_button(
+                            "song-play",
+                            l.t("common.play"),
+                            Some(&icons::PLAY),
+                            p,
+                            move |s: &mut AppState| {
+                                s.dispatch(Command::PlayQueue {
+                                    tracks: vec![id],
+                                    start_index: 0,
+                                });
+                            },
+                        ))
+                        .child(secondary_button(
+                            "song-autoplay-btn",
+                            l.t("common.autoplay"),
+                            None,
+                            p,
+                            move |s: &mut AppState| {
+                                s.dispatch(Command::Autoplay {
+                                    seed: AutoplaySeed::Track { id },
+                                    limit: None,
+                                });
+                            },
+                        )),
+                )
                 .child(credits_preview),
         )
 }

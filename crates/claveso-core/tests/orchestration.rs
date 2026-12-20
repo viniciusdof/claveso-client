@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 
 use claveso_core::i18n::Locale;
 use claveso_core::protocol::{
-    Favorite, FavoriteKind, Id, Invitation, Invitations, MemberRole, Playback, Related, Repeat,
-    ReplayGain, SessionCommand, SessionMember, SessionState, TranscodeProfile, Waveform,
+    AutoplaySeed, Favorite, FavoriteKind, Id, Invitation, Invitations, MemberRole, Playback,
+    Related, Repeat, ReplayGain, SessionCommand, SessionMember, SessionState, TranscodeProfile,
+    Waveform,
 };
 use claveso_core::testing::{
     FakeAudioBackend, FakeMediaControls, FakeServer, Fixtures, ManualClock, album, album_detail,
@@ -2476,6 +2477,100 @@ fn related_replies_are_cancelled_on_sign_out() -> Result<(), CoreError> {
             );
         }
     }
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn autoplay_appends_through_connect_and_maps_errors() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-autoplay-{}", Uuid::new_v4()));
+    let base = fixtures();
+    let extra = base.album_details[0].tracks[1].clone();
+    let server = FakeServer::new(base);
+    server.set_autoplay_tracks(vec![extra.clone()]);
+    let h = start_signed_in_core_on(&root, Arc::clone(&server), None)?;
+    let events = h.core.subscribe();
+    let seed = AutoplaySeed::Track { id: Id::from(101) };
+
+    let request = h.core.dispatch(Command::Autoplay {
+        seed,
+        limit: Some(10),
+    });
+    assert!(
+        wait_event(&events, |event| matches!(
+            event,
+            Event::AutoplayCompleted { request_id, tracks }
+                if *request_id == request
+                    && tracks.len() == 1
+                    && tracks[0].id == Id::from(102)
+        ))
+        .is_some()
+    );
+    assert!(wait_until(|| {
+        h.core
+            .snapshot()
+            .connect
+            .session
+            .queue
+            .contains(&Id::from(102))
+    }));
+    assert!(server.autoplay_calls.lock().is_ok_and(|calls| {
+        calls
+            .iter()
+            .any(|(called_seed, limit)| *called_seed == seed && *limit == Some(10))
+    }));
+    assert!(server.connect_commands.lock().is_ok_and(|commands| {
+        !commands.iter().any(|command| {
+            matches!(
+                command,
+                SessionCommand::Enqueue { .. } | SessionCommand::PlayQueue { .. }
+            )
+        })
+    }));
+
+    server.set_autoplay_tracks(Vec::new());
+    let before = h.core.snapshot().connect.session.queue.clone();
+    let empty = h.core.dispatch(Command::Autoplay {
+        seed: AutoplaySeed::Artist { id: Id::from(9) },
+        limit: None,
+    });
+    assert!(
+        wait_event(&events, |event| matches!(
+            event,
+            Event::AutoplayCompleted { request_id, tracks }
+                if *request_id == empty && tracks.is_empty()
+        ))
+        .is_some(),
+        "an empty autoplay result is a successful no-op"
+    );
+    assert_eq!(h.core.snapshot().connect.session.queue, before);
+
+    let errors = [
+        CoreError::NotConnected,
+        CoreError::QueueForbidden,
+        CoreError::QueueFull,
+        CoreError::NotFound("Track not found".to_owned()),
+        CoreError::Validation("Must be 1 to 50".to_owned()),
+    ];
+    for error in errors {
+        server.fail_autoplay(Some(error.clone()));
+        let request = h.core.dispatch(Command::Autoplay {
+            seed,
+            limit: Some(10),
+        });
+        assert!(
+            wait_event(&events, |event| matches!(
+                event,
+                Event::Error { request_id: Some(id), error: returned }
+                    if *id == request && *returned == error
+            ))
+            .is_some(),
+            "autoplay error must reach the requesting UI: {error:?}"
+        );
+    }
+    server.fail_autoplay(None);
+
     h.core.shutdown();
     let _ = fs::remove_dir_all(&root);
     Ok(())

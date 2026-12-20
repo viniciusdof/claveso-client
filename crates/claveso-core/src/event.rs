@@ -145,6 +145,13 @@ pub enum Event {
         /// Page of history entries.
         page: Page<HistoryEntry>,
     },
+    /// Autoplay completed and the server returned the tracks it appended to the queue.
+    AutoplayCompleted {
+        /// Correlated command request id.
+        request_id: RequestId,
+        /// Tracks appended to the Connect queue; empty when nothing matched.
+        tracks: Vec<Track>,
+    },
     /// A Jam command completed and the snapshot has the updated invitations.
     JamUpdated {
         /// Correlated request id.

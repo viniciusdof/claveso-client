@@ -1,7 +1,9 @@
 use claveso_core::Command;
 use claveso_core::format as fmt;
 use claveso_core::i18n::Locale;
-use claveso_core::protocol::{EnabledConnector, FavoriteKind, Id, Lyrics, LyricsText, Track};
+use claveso_core::protocol::{
+    AutoplaySeed, EnabledConnector, FavoriteKind, Id, Lyrics, LyricsText, Track,
+};
 
 use super::{Action, Row, ScreenView, Tabs, play_track, related_status_key};
 use crate::state::{AppState, RelatedSection, Route, SongTab};
@@ -39,6 +41,14 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
             .track(id)
             .favorite(FavoriteKind::Track, track.id, track.favorite),
     );
+    out.rows.push(Row::new(
+        format!("✦ {}", l.t("common.autoplay")),
+        "",
+        Action::command(Command::Autoplay {
+            seed: AutoplaySeed::Track { id },
+            limit: None,
+        }),
+    ));
     if let Some(album) = &track.album {
         out.rows.push(Row::new(
             format!("{}: {}", l.t("common.album"), album.title),

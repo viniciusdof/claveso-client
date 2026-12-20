@@ -81,6 +81,7 @@ fn apply_session_command(state: &mut ConnectState, command: SessionCommand, now_
             state.session.shuffle = enabled.then(|| (0..state.session.queue.len()).collect());
         }
         SessionCommand::SetRepeat { repeat } => state.session.repeat = repeat,
+        SessionCommand::Enqueue { tracks } => state.session.queue.extend(tracks),
         _ => {}
     }
 }

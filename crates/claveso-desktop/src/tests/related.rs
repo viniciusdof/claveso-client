@@ -79,7 +79,7 @@ fn related_sections_render_and_play_tracks() -> Result<(), String> {
     Ok(())
 }
 
-fn mount_sized(
+pub(super) fn mount_sized(
     server: Arc<FakeServer>,
     w: f32,
     h: f32,

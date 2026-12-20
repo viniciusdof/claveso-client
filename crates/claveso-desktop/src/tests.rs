@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+mod autoplay;
 mod favorites;
 mod favorites_page;
 mod filters;

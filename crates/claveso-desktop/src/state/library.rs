@@ -318,6 +318,7 @@ impl AppState {
                     self.modal = None;
                 }
             }
+            Event::AutoplayCompleted { tracks, .. } => self.show_autoplay_outcome(&tracks),
             Event::Error { request_id, error } => self.handle_error(request_id, &error),
             Event::AlbumsLoaded { .. }
             | Event::ArtistsLoaded { .. }
@@ -329,6 +330,24 @@ impl AppState {
             | Event::FavoritesLoaded { .. }
             | Event::HistoryLoaded { .. } => {}
         }
+    }
+
+    fn show_autoplay_outcome(&mut self, tracks: &[Track]) {
+        let l = self.locale();
+        let message: String = if tracks.is_empty() {
+            l.t("common.autoplay_empty").into()
+        } else {
+            l.t("common.autoplay_queued")
+                .arg(
+                    "tracks",
+                    l.count(
+                        "format.tracks",
+                        i64::try_from(tracks.len()).unwrap_or(i64::MAX),
+                    ),
+                )
+                .into()
+        };
+        self.banner = Some(Banner::Info(message));
     }
 
     fn handle_error(&mut self, request_id: Option<RequestId>, error: &CoreError) {

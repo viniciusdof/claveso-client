@@ -5,11 +5,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use claveso_sdk::protocol::{
-    Album, AlbumDetail, Artist, ArtistDetail, ArtistListQuery, CurrentUser, Favorite, FavoriteKind,
-    HistoryEntry, HistoryReceipt, Id, Invitation, Invitations, ListQuery, Lyrics, MemberRole,
-    NewHistoryEntry, Page, PageQuery, Playback, Playlist, PlaylistDetail, Related, RelatedQuery,
-    SearchQuery, SearchResults, ServerFeatures, ServerInfo, SessionMember, SignInResponse,
-    SmartRules, Track, TrackListQuery, UserListenRule, Waveform,
+    Album, AlbumDetail, Artist, ArtistDetail, ArtistListQuery, AutoplayResult, AutoplaySeed,
+    CurrentUser, Favorite, FavoriteKind, HistoryEntry, HistoryReceipt, Id, Invitation, Invitations,
+    ListQuery, Lyrics, MemberRole, NewHistoryEntry, Page, PageQuery, Playback, Playlist,
+    PlaylistDetail, Related, RelatedQuery, SearchQuery, SearchResults, ServerFeatures, ServerInfo,
+    SessionMember, SignInResponse, SmartRules, Track, TrackListQuery, UserListenRule, Waveform,
 };
 use claveso_sdk::{ConnectState, ConnectStatus as SdkConnectStatus};
 use tokio::sync::watch;
@@ -331,6 +331,32 @@ impl ServerGateway for FakeGateway {
             RelatedResponse::NotFound => Err(CoreError::NotFound(format!("track {track_id}"))),
             RelatedResponse::Missing => Ok(empty_related()),
         }
+    }
+
+    async fn autoplay(
+        &self,
+        seed: AutoplaySeed,
+        limit: Option<u32>,
+    ) -> Result<AutoplayResult, CoreError> {
+        if let Ok(mut guard) = self.0.autoplay_calls.lock() {
+            guard.push((seed, limit));
+        }
+        if let Some(error) = self.0.autoplay_error() {
+            return Err(error);
+        }
+        let tracks = self.0.autoplay_tracks();
+        if !tracks.is_empty() {
+            let ids: Vec<Id> = tracks.iter().map(|track| track.id).collect();
+            if let Ok(guard) = self.0.connect_tx.lock()
+                && let Some(tx) = guard.as_ref()
+            {
+                tx.send_modify(|state| {
+                    state.session.seq += 1;
+                    state.session.queue.extend(ids);
+                });
+            }
+        }
+        Ok(AutoplayResult { tracks })
     }
 
     async fn albums(&self, query: &ListQuery) -> Result<Page<Album>, CoreError> {

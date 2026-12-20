@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod autoplay;
 mod favorites;
 mod filters;
 mod flow;

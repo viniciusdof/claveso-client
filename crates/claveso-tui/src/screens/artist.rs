@@ -1,6 +1,9 @@
+use claveso_core::Command;
 use claveso_core::format as fmt;
 use claveso_core::i18n::Locale;
-use claveso_core::protocol::{Album, Artist, EnabledConnector, FavoriteKind, Id, Track};
+use claveso_core::protocol::{
+    Album, Artist, AutoplaySeed, EnabledConnector, FavoriteKind, Id, Track,
+};
 
 use super::{Action, Row, ScreenView, Tabs, play_track, related_status_key};
 use crate::state::{AppState, ArtistTab, Detail, RelatedSection, Route};
@@ -25,10 +28,20 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
             .position(|t| *t == state.artist_tab)
             .unwrap_or(0),
     });
+    out.rows.push(Row::new(
+        format!("✦ {}", l.t("common.autoplay")),
+        "",
+        Action::command(Command::Autoplay {
+            seed: AutoplaySeed::Artist {
+                id: detail.artist.id,
+            },
+            limit: None,
+        }),
+    ));
     match state.artist_tab {
         ArtistTab::Overview => {
             out.intro = Some(fmt::bio_preview(l, detail.bio.as_deref()));
-            out.rows = vec![favorite_row(l, &detail.artist)];
+            out.rows.push(favorite_row(l, &detail.artist));
             out.rows.extend(top_tracks_rows(
                 l,
                 &state.library.top_tracks,
@@ -42,7 +55,7 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
             out.rows.extend(albums(l, &detail.albums));
         }
         ArtistTab::Albums => {
-            out.rows = vec![favorite_row(l, &detail.artist)];
+            out.rows.push(favorite_row(l, &detail.artist));
             out.rows.extend(albums(l, &detail.albums));
         }
         ArtistTab::About => {

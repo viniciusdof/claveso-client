@@ -68,6 +68,18 @@ pub enum CoreError {
     #[error("no compatible audio format is available for this track")]
     NoCompatibleFormat,
 
+    /// Autoplay requires this device to join Connect first.
+    #[error("join Connect before requesting autoplay")]
+    NotConnected,
+
+    /// The Connect queue cannot hold more tracks.
+    #[error("the queue is full")]
+    QueueFull,
+
+    /// The caller's role in the session cannot change the queue.
+    #[error("your role in this session cannot change the queue")]
+    QueueForbidden,
+
     /// Server rate-limited the client.
     #[error("rate limited")]
     RateLimited {
@@ -115,6 +127,9 @@ impl CoreError {
             Self::PlaylistReadOnly => ("error.playlist_read_only", None),
             Self::ProfileUnavailable { profile } => ("error.profile_unavailable", Some(profile)),
             Self::NoCompatibleFormat => ("error.no_compatible_format", None),
+            Self::NotConnected => ("error.not_connected", None),
+            Self::QueueFull => ("error.queue_full", None),
+            Self::QueueForbidden => ("error.queue_forbidden", None),
             Self::RateLimited { .. } => ("error.rate_limited", None),
             Self::Server(detail) => ("error.server", Some(detail)),
             Self::Audio(detail) => ("error.audio", Some(detail)),
@@ -157,6 +172,9 @@ mod tests {
             CoreError::PlaylistReadOnly,
             CoreError::ProfileUnavailable { profile: detail() },
             CoreError::NoCompatibleFormat,
+            CoreError::NotConnected,
+            CoreError::QueueFull,
+            CoreError::QueueForbidden,
             CoreError::RateLimited { retry_after: None },
             CoreError::Server(detail()),
             CoreError::Audio(detail()),

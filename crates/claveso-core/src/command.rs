@@ -3,8 +3,8 @@
 use std::fmt;
 
 use claveso_sdk::protocol::{
-    ArtistListQuery, FavoriteKind, Id, ListQuery, MemberRole, PageQuery, Repeat, SearchQuery,
-    SmartRules, TrackListQuery,
+    ArtistListQuery, AutoplaySeed, FavoriteKind, Id, ListQuery, MemberRole, PageQuery, Repeat,
+    SearchQuery, SmartRules, TrackListQuery,
 };
 
 use crate::config::{AudioQuality, ProfileId, ReplayGainMode};
@@ -332,6 +332,13 @@ pub enum Command {
     },
     /// Cancels pending related-catalog requests after leaving their route.
     DiscardRelated,
+    /// Asks the server to pick tracks from `seed` and append them to the Connect queue.
+    Autoplay {
+        /// What guides the selection.
+        seed: AutoplaySeed,
+        /// Tracks to pick, 1 to 50; `None` uses the server default.
+        limit: Option<u32>,
+    },
     /// Searches artists, albums, and tracks.
     Search {
         /// Full-text search query.
