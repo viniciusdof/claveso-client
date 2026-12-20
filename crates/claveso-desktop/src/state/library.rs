@@ -9,8 +9,8 @@ use claveso_core::{
 };
 
 use super::{
-    AppState, Banner, COVER_LARGE, COVER_THUMB, Detail, Library, Modal, RelatedSection, Route,
-    SEARCH_LIMIT,
+    AppState, Banner, COVER_LARGE, COVER_THUMB, Detail, ImageOwner, Library, Modal, RelatedSection,
+    Route, SEARCH_LIMIT,
 };
 
 const HOME_ALBUM_COVERS: usize = 5;
@@ -235,7 +235,25 @@ impl AppState {
         }
     }
 
+    fn apply_image_event(&mut self, event: &Event) -> bool {
+        match event {
+            Event::CoverReady {
+                request_id, path, ..
+            }
+            | Event::ArtistImageReady {
+                request_id, path, ..
+            } => {
+                self.covers.ready(*request_id, path);
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn apply_ui_event(&mut self, event: Event) {
+        if self.apply_image_event(&event) {
+            return;
+        }
         let Some(event) = self.apply_related_event(event) else {
             return;
         };
@@ -256,6 +274,14 @@ impl AppState {
                 if self.pending.detail == Some(request_id)
                     && self.route == Route::ArtistDetail(detail.artist.id)
                 {
+                    if detail.artist.has_image {
+                        self.covers.request(
+                            self.core.as_ref(),
+                            ImageOwner::Artist,
+                            detail.artist.id,
+                            COVER_THUMB,
+                        );
+                    }
                     self.library.detail = Detail::Artist(detail);
                 }
             }
@@ -301,12 +327,6 @@ impl AppState {
                 self.library.genres = genres;
             }
             Event::JamUpdated { .. } => self.handle_jam_updated(),
-            Event::CoverReady {
-                request_id,
-                album_id,
-                size,
-                path,
-            } => self.covers.ready(request_id, album_id, size, &path),
             Event::SignedIn { request_id } => {
                 if self
                     .pending
@@ -325,15 +345,7 @@ impl AppState {
                 content,
             } => self.finish_playlist_export(request_id, id, &content),
             Event::Error { request_id, error } => self.handle_error(request_id, &error),
-            Event::AlbumsLoaded { .. }
-            | Event::ArtistsLoaded { .. }
-            | Event::SimilarArtistsLoaded { .. }
-            | Event::ArtistTopTracksLoaded { .. }
-            | Event::SimilarTracksLoaded { .. }
-            | Event::PlaylistsLoaded { .. }
-            | Event::TracksLoaded { .. }
-            | Event::FavoritesLoaded { .. }
-            | Event::HistoryLoaded { .. } => {}
+            _ => {}
         }
     }
 
@@ -660,7 +672,8 @@ impl AppState {
 
     fn ensure_album_cover(&mut self, album: &Album, size: u32) {
         if album.has_cover {
-            self.covers.request(self.core.as_ref(), album.id, size);
+            self.covers
+                .request(self.core.as_ref(), ImageOwner::Album, album.id, size);
         }
     }
 
@@ -680,7 +693,8 @@ impl AppState {
             .collect();
         for (id, has_cover) in covers {
             if has_cover {
-                self.covers.request(self.core.as_ref(), id, COVER_THUMB);
+                self.covers
+                    .request(self.core.as_ref(), ImageOwner::Album, id, COVER_THUMB);
             }
         }
     }
@@ -703,7 +717,8 @@ impl AppState {
         };
         for (id, has_cover) in covers {
             if has_cover {
-                self.covers.request(self.core.as_ref(), id, COVER_THUMB);
+                self.covers
+                    .request(self.core.as_ref(), ImageOwner::Album, id, COVER_THUMB);
             }
         }
     }
@@ -713,7 +728,8 @@ impl AppState {
             return;
         };
         if album_ref.has_cover {
-            self.covers.request(self.core.as_ref(), album_ref.id, size);
+            self.covers
+                .request(self.core.as_ref(), ImageOwner::Album, album_ref.id, size);
         }
     }
 }

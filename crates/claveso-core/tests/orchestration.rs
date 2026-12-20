@@ -597,6 +597,147 @@ fn cover_cache_deduplicates_and_offline_history_queues() -> Result<(), CoreError
 }
 
 #[test]
+fn artist_images_cache_revalidate_and_reload() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-artist-image-{}", Uuid::new_v4()));
+    let server = FakeServer::new(fixtures());
+    let tiny = claveso_core::testing::TINY_PNG;
+    server.set_artist_image(Id::from(10), "image/png", tiny, "\"v1\"");
+    let h = start_signed_in_core_on(&root, Arc::clone(&server), None)?;
+    let events = h.core.subscribe();
+
+    let request = h.core.dispatch(Command::LoadArtistImage {
+        artist_id: Id::from(10),
+        size: Some(256),
+    });
+    let Some(Event::ArtistImageReady {
+        request_id,
+        artist_id,
+        size,
+        path,
+    }) = wait_event(
+        &events,
+        |event| matches!(event, Event::ArtistImageReady { request_id, .. } if *request_id == request),
+    )
+    else {
+        return Err(CoreError::Storage("artist image reply missing".to_owned()));
+    };
+    assert_eq!(request_id, request);
+    assert_eq!(artist_id, Id::from(10));
+    assert_eq!(size, Some(256));
+    assert!(path.is_file());
+    assert!(
+        path.file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|name| name == "artist_10_256.png")
+    );
+    assert_eq!(server.artist_image_fetches.load(Ordering::SeqCst), 1);
+
+    let fresh = h.core.dispatch(Command::LoadArtistImage {
+        artist_id: Id::from(10),
+        size: Some(256),
+    });
+    assert!(matches!(
+        wait_event(&events, |event| matches!(
+            event,
+            Event::ArtistImageReady { request_id: id, path: cached, .. }
+                if *id == fresh && *cached == path
+        )),
+        Some(Event::ArtistImageReady { .. })
+    ));
+    assert_eq!(server.artist_image_fetches.load(Ordering::SeqCst), 1);
+
+    h.clock.advance(8 * 24 * 60 * 60 * 1_000);
+    let revalidated = h.core.dispatch(Command::LoadArtistImage {
+        artist_id: Id::from(10),
+        size: Some(256),
+    });
+    assert!(
+        matches!(
+            wait_event(&events, |event| matches!(
+                event,
+                Event::ArtistImageReady { request_id: id, path: cached, .. }
+                    if *id == revalidated && *cached == path
+            )),
+            Some(Event::ArtistImageReady { .. })
+        ),
+        "a matching ETag must keep the cached file"
+    );
+    assert_eq!(server.artist_image_fetches.load(Ordering::SeqCst), 1);
+
+    h.clock.advance(8 * 24 * 60 * 60 * 1_000);
+    server.set_artist_image(Id::from(10), "image/jpeg", tiny, "\"v2\"");
+    let changed = h.core.dispatch(Command::LoadArtistImage {
+        artist_id: Id::from(10),
+        size: Some(256),
+    });
+    let Some(Event::ArtistImageReady { path: new_path, .. }) = wait_event(
+        &events,
+        |event| matches!(event, Event::ArtistImageReady { request_id, .. } if *request_id == changed),
+    ) else {
+        return Err(CoreError::Storage(
+            "changed artist image missing".to_owned(),
+        ));
+    };
+    assert_ne!(new_path, path);
+    assert!(new_path.is_file());
+    assert!(
+        !path.exists(),
+        "replaced image format must remove the old file"
+    );
+    assert_eq!(server.artist_image_fetches.load(Ordering::SeqCst), 2);
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn artist_images_report_missing_and_drop_stale_replies() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-artist-image-{}", Uuid::new_v4()));
+    let server = FakeServer::new(fixtures());
+    let tiny = claveso_core::testing::TINY_PNG;
+    let h = start_signed_in_core_on(&root, Arc::clone(&server), None)?;
+    let events = h.core.subscribe();
+
+    let missing = h.core.dispatch(Command::LoadArtistImage {
+        artist_id: Id::from(11),
+        size: Some(256),
+    });
+    assert!(
+        wait_event(&events, |event| matches!(
+            event,
+            Event::Error { request_id: Some(id), error: CoreError::NotFound(_) }
+                if *id == missing
+        ))
+        .is_some(),
+        "an artist without an image must report NotFound"
+    );
+
+    server.set_artist_image(Id::from(12), "image/png", tiny, "\"hold\"");
+    server.hold_artist_image.store(true, Ordering::SeqCst);
+    let stale = h.core.dispatch(Command::LoadArtistImage {
+        artist_id: Id::from(12),
+        size: Some(256),
+    });
+    let _ = h.core.dispatch(Command::SignOut);
+    server.release_artist_image.add_permits(1);
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < deadline {
+        if let Some(event) = events.recv_timeout(Duration::from_millis(50)) {
+            assert!(
+                !matches!(event, Event::ArtistImageReady { request_id, .. } if request_id == stale),
+                "a reply from before sign-out must be dropped"
+            );
+        }
+    }
+    server.hold_artist_image.store(false, Ordering::SeqCst);
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn auto_restore_and_media_commands_work_across_restart() -> Result<(), CoreError> {
     let root = std::env::temp_dir().join(format!("claveso-core-restore-{}", Uuid::new_v4()));
     let h = start_signed_in_core(&root)?;

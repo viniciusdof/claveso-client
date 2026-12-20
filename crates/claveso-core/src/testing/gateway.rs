@@ -487,6 +487,35 @@ impl ServerGateway for FakeGateway {
         }))
     }
 
+    async fn artist_image(
+        &self,
+        artist_id: Id,
+        _size: Option<u32>,
+        if_none_match: Option<&str>,
+    ) -> Result<Option<CoverPayload>, CoreError> {
+        if self.0.hold_artist_image.load(Ordering::SeqCst) {
+            self.0
+                .release_artist_image
+                .acquire()
+                .await
+                .map_err(|_| CoreError::Shutdown)?
+                .forget();
+        }
+        let image = self
+            .0
+            .artist_image(artist_id)
+            .ok_or_else(|| CoreError::NotFound("artist image".to_owned()))?;
+        if if_none_match == Some(image.etag.as_str()) {
+            return Ok(None);
+        }
+        self.0.artist_image_fetches.fetch_add(1, Ordering::SeqCst);
+        Ok(Some(CoverPayload {
+            content_type: image.content_type,
+            bytes: image.bytes,
+            etag: Some(image.etag),
+        }))
+    }
+
     async fn set_favorite(
         &self,
         kind: FavoriteKind,

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+mod artist_images;
 mod autoplay;
 mod favorites;
 mod favorites_page;
@@ -136,7 +137,9 @@ fn signed_in_app_with(server: Arc<FakeServer>) -> Result<SignedInApp, String> {
                 && s.banner.is_none()
                 && !s.library.albums.is_empty()
                 && !s.library.playlists.is_empty()
-                && s.covers.image(Id::from(55), COVER_THUMB).is_some()
+                && s.covers
+                    .image(crate::state::ImageOwner::Album, Id::from(55), COVER_THUMB)
+                    .is_some()
         }),
         "expected Home to bootstrap albums, playlists, and decoded album cover after sign-in"
     );
@@ -148,7 +151,9 @@ fn open_album(rt: &mut Runtime<AppState>) -> Result<(), String> {
     assert_eq!(rt.state.route, Route::AlbumDetail(Id::from(55)));
     assert!(
         wait_state(rt, |s| {
-            matches!(s.library.detail, Detail::Album(_)) && s.covers.has(Id::from(55), COVER_LARGE)
+            matches!(s.library.detail, Detail::Album(_))
+                && s.covers
+                    .has(crate::state::ImageOwner::Album, Id::from(55), COVER_LARGE)
         }),
         "expected AlbumDetail and large cover to load"
     );

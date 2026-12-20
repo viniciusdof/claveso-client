@@ -98,6 +98,7 @@ pub(crate) mod size {
     pub(crate) const HERO_COVER_SM: f32 = 148.0;
     pub(crate) const HERO_COVER: f32 = 256.0;
     pub(crate) const ARTIST_BANNER: f32 = 180.0;
+    pub(crate) const ARTIST_IMAGE: f32 = 112.0;
     pub(crate) const SIDEBAR_W: f32 = 216.0;
     pub(crate) const COMPACT_W: f32 = 1220.0;
     pub(crate) const BAR_H: f32 = 44.0;

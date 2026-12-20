@@ -360,6 +360,25 @@ impl ServerGateway for SdkGateway {
         }))
     }
 
+    #[instrument(skip(self), fields(artist_id = %artist_id, ?size, ?if_none_match))]
+    async fn artist_image(
+        &self,
+        artist_id: Id,
+        size: Option<u32>,
+        if_none_match: Option<&str>,
+    ) -> Result<Option<CoverPayload>, CoreError> {
+        let image = self
+            .client
+            .artist_image(artist_id, size, if_none_match)
+            .await
+            .map_err(map_sdk_error)?;
+        Ok(image.map(|image| CoverPayload {
+            content_type: image.content_type,
+            bytes: image.bytes,
+            etag: image.etag,
+        }))
+    }
+
     #[instrument(skip(self))]
     async fn set_favorite(
         &self,

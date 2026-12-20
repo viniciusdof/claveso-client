@@ -18,6 +18,7 @@ use super::{Apply, CoreActor, QueryDone, Reply};
 use crate::playback::next_prefetch_track;
 use crate::ports::ServerGateway;
 use crate::snapshot::AuthState;
+use crate::storage::CoverOwner;
 use crate::{Command, CoreError, Event, RequestId};
 
 const MAX_CACHED_TRACKS: u32 = 20_000;
@@ -359,8 +360,8 @@ impl CoreActor {
                     });
                 },
             ),
-            Command::LoadCover { album_id, size } => {
-                self.handle_load_cover(request_id, gateway, album_id, size);
+            command @ (Command::LoadCover { .. } | Command::LoadArtistImage { .. }) => {
+                self.handle_image_command(request_id, gateway, &command);
             }
             Command::LoadLyrics { track_id } => self.spawn_query(
                 request_id,
@@ -460,18 +461,61 @@ impl CoreActor {
         );
     }
 
-    fn handle_load_cover(
+    fn handle_image_command(
         &self,
         request_id: RequestId,
         gateway: Arc<dyn ServerGateway>,
-        album_id: Id,
+        command: &Command,
+    ) {
+        match command {
+            Command::LoadCover { album_id, size } => {
+                self.handle_load_image(request_id, gateway, CoverOwner::Album, *album_id, *size);
+            }
+            Command::LoadArtistImage { artist_id, size } => {
+                self.handle_load_image(request_id, gateway, CoverOwner::Artist, *artist_id, *size);
+            }
+            _ => {}
+        }
+    }
+
+    fn emit_image_ready(
+        &self,
+        request_id: RequestId,
+        owner: CoverOwner,
+        id: Id,
+        size: Option<u32>,
+        path: std::path::PathBuf,
+    ) {
+        let event = match owner {
+            CoverOwner::Album => Event::CoverReady {
+                request_id,
+                album_id: id,
+                size,
+                path,
+            },
+            CoverOwner::Artist => Event::ArtistImageReady {
+                request_id,
+                artist_id: id,
+                size,
+                path,
+            },
+        };
+        self.shared.emit(&event);
+    }
+
+    fn handle_load_image(
+        &self,
+        request_id: RequestId,
+        gateway: Arc<dyn ServerGateway>,
+        owner: CoverOwner,
+        id: Id,
         size: Option<u32>,
     ) {
         let Some(profile) = &self.active_profile else {
             self.emit_error(Some(request_id), CoreError::AuthRequired);
             return;
         };
-        let cached = match self.store.get_cover(&profile.id, album_id, size) {
+        let cached = match self.store.get_cover(&profile.id, owner, id, size) {
             Ok(cached) => cached,
             Err(err) => {
                 self.emit_error(Some(request_id), err);
@@ -482,13 +526,8 @@ impl CoreActor {
         if let Some(cached) = &cached
             && now.saturating_sub(cached.last_accessed) < COVER_REVALIDATE_AFTER_MS
         {
-            let _ = self.store.touch_cover(&profile.id, album_id, size, now);
-            self.shared.emit(&Event::CoverReady {
-                request_id,
-                album_id,
-                size,
-                path: cached.path.clone(),
-            });
+            let _ = self.store.touch_cover(&profile.id, owner, id, size, now);
+            self.emit_image_ready(request_id, owner, id, size, cached.path.clone());
             return;
         }
 
@@ -499,8 +538,12 @@ impl CoreActor {
         self.spawn_query(
             request_id,
             async move {
-                match gateway.album_cover(album_id, size, etag.as_deref()).await {
-                    Ok(cover) => Ok(cover),
+                let fetched = match owner {
+                    CoverOwner::Album => gateway.album_cover(id, size, etag.as_deref()).await,
+                    CoverOwner::Artist => gateway.artist_image(id, size, etag.as_deref()).await,
+                };
+                match fetched {
+                    Ok(payload) => Ok(payload),
                     Err(_) if has_fallback => Ok(None),
                     Err(err) => Err(err),
                 }
@@ -509,7 +552,8 @@ impl CoreActor {
                 if let Some(payload) = payload {
                     let stored = actor.store.put_cover(
                         &profile_id,
-                        album_id,
+                        owner,
+                        id,
                         size,
                         &crate::storage::CoverImage {
                             content_type: &payload.content_type,
@@ -519,29 +563,23 @@ impl CoreActor {
                         actor.clock.now_ms(),
                     );
                     match stored {
-                        Ok(path) => actor.shared.emit(&Event::CoverReady {
-                            request_id,
-                            album_id,
-                            size,
-                            path,
-                        }),
+                        Ok(path) => actor.emit_image_ready(request_id, owner, id, size, path),
                         Err(err) => actor.emit_error(Some(request_id), err),
                     }
                     return;
                 }
                 let _ = actor
                     .store
-                    .touch_cover(&profile_id, album_id, size, actor.clock.now_ms());
+                    .touch_cover(&profile_id, owner, id, size, actor.clock.now_ms());
                 match fallback {
-                    Some(path) => actor.shared.emit(&Event::CoverReady {
-                        request_id,
-                        album_id,
-                        size,
-                        path,
-                    }),
-                    None => {
-                        actor.emit_error(Some(request_id), CoreError::NotFound("cover".to_owned()));
-                    }
+                    Some(path) => actor.emit_image_ready(request_id, owner, id, size, path),
+                    None => actor.emit_error(
+                        Some(request_id),
+                        CoreError::NotFound(match owner {
+                            CoverOwner::Album => "cover".to_owned(),
+                            CoverOwner::Artist => "artist image".to_owned(),
+                        }),
+                    ),
                 }
             },
         );

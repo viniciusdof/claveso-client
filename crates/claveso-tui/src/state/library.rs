@@ -250,6 +250,7 @@ impl AppState {
                 }
                 None
             }
+            Event::CoverReady { .. } | Event::ArtistImageReady { .. } => None,
             other => Some(other),
         }
     }
@@ -344,16 +345,7 @@ impl AppState {
                 content,
             } => self.finish_playlist_export(request_id, id, &content),
             Event::Error { request_id, error } => self.handle_error(request_id, &error),
-            Event::CoverReady { .. }
-            | Event::AlbumsLoaded { .. }
-            | Event::ArtistsLoaded { .. }
-            | Event::SimilarArtistsLoaded { .. }
-            | Event::ArtistTopTracksLoaded { .. }
-            | Event::SimilarTracksLoaded { .. }
-            | Event::PlaylistsLoaded { .. }
-            | Event::HistoryLoaded { .. }
-            | Event::TracksLoaded { .. }
-            | Event::FavoritesLoaded { .. } => {}
+            _ => {}
         }
     }
 

@@ -104,6 +104,13 @@ pub(super) enum RelatedResponse<T> {
     Ready(Related<T>),
 }
 
+#[derive(Clone)]
+pub(super) struct FakeArtistImage {
+    pub(super) content_type: String,
+    pub(super) bytes: Bytes,
+    pub(super) etag: String,
+}
+
 /// In-memory `claveso-server` with failure knobs and call recording.
 pub struct FakeServer {
     pub(super) clock: Mutex<Clock>,
@@ -138,6 +145,13 @@ pub struct FakeServer {
     pub(super) autoplay_error: Mutex<Option<CoreError>>,
     /// Number of cover downloads served.
     pub cover_fetches: AtomicUsize,
+    /// Number of artist image downloads served.
+    pub artist_image_fetches: AtomicUsize,
+    pub(super) artist_images: Mutex<HashMap<Id, FakeArtistImage>>,
+    /// Makes artist image requests wait for `release_artist_image`.
+    pub hold_artist_image: AtomicBool,
+    /// Permits for held artist image requests.
+    pub release_artist_image: tokio::sync::Semaphore,
     /// Favorite marks that were set or removed, in order.
     pub favorite_writes: Mutex<Vec<(FavoriteKind, Id, bool)>>,
     /// Number of single-track lookups served.
@@ -219,6 +233,10 @@ impl FakeServer {
             playlist_import_error: Mutex::new(None),
             playlist_export_error: Mutex::new(None),
             cover_fetches: AtomicUsize::new(0),
+            artist_image_fetches: AtomicUsize::new(0),
+            artist_images: Mutex::new(HashMap::new()),
+            hold_artist_image: AtomicBool::new(false),
+            release_artist_image: tokio::sync::Semaphore::new(0),
             favorite_writes: Mutex::new(Vec::new()),
             track_fetches: AtomicUsize::new(0),
             track_batch_fetches: AtomicUsize::new(0),
@@ -296,6 +314,40 @@ impl FakeServer {
         if let Ok(mut guard) = self.similar_tracks.lock() {
             guard.insert(track_id, responses);
         }
+    }
+
+    /// Sets the image bytes, content type, and `ETag` returned for `artist_id`.
+    pub fn set_artist_image(
+        &self,
+        artist_id: Id,
+        content_type: &str,
+        bytes: impl Into<Bytes>,
+        etag: &str,
+    ) {
+        if let Ok(mut guard) = self.artist_images.lock() {
+            guard.insert(
+                artist_id,
+                FakeArtistImage {
+                    content_type: content_type.to_owned(),
+                    bytes: bytes.into(),
+                    etag: etag.to_owned(),
+                },
+            );
+        }
+    }
+
+    /// Removes `artist_id`'s image so requests answer not found.
+    pub fn remove_artist_image(&self, artist_id: Id) {
+        if let Ok(mut guard) = self.artist_images.lock() {
+            guard.remove(&artist_id);
+        }
+    }
+
+    pub(super) fn artist_image(&self, artist_id: Id) -> Option<FakeArtistImage> {
+        self.artist_images
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(&artist_id).cloned())
     }
 
     /// Sets the M3U8 text returned by playlist export.

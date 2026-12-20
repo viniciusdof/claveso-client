@@ -11,6 +11,24 @@ use crate::config::ProfileId;
 /// Maximum size of a single cached cover image in bytes (10 MiB).
 pub(crate) const MAX_COVER_BYTES: usize = 10 * 1024 * 1024;
 
+/// Which kind of entity owns a cached image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CoverOwner {
+    /// Album cover.
+    Album,
+    /// Artist image.
+    Artist,
+}
+
+impl CoverOwner {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Album => "album",
+            Self::Artist => "artist",
+        }
+    }
+}
+
 /// Image bytes and validator to write into the cover cache.
 pub(crate) struct CoverImage<'a> {
     pub(crate) content_type: &'a str,
@@ -34,7 +52,8 @@ impl LocalStore {
     pub fn get_cover(
         &self,
         profile_id: &ProfileId,
-        album_id: Id,
+        owner: CoverOwner,
+        item_id: Id,
         size: Option<u32>,
     ) -> Result<Option<CachedCover>, CoreError> {
         let size_key = i64::from(size.unwrap_or(0));
@@ -42,8 +61,8 @@ impl LocalStore {
         let row: Option<(String, Option<String>, i64)> = conn
             .query_row(
                 "SELECT file_name, etag, last_accessed FROM cover_cache
-                 WHERE profile_id = ?1 AND album_id = ?2 AND size = ?3",
-                params![profile_id.as_str(), album_id.get(), size_key],
+                 WHERE profile_id = ?1 AND owner = ?2 AND item_id = ?3 AND size = ?4",
+                params![profile_id.as_str(), owner.as_str(), item_id.get(), size_key],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
@@ -54,8 +73,9 @@ impl LocalStore {
         let path = self.profile_cover_dir(profile_id).join(&file_name);
         if !path.is_file() {
             let _ = conn.execute(
-                "DELETE FROM cover_cache WHERE profile_id = ?1 AND album_id = ?2 AND size = ?3",
-                params![profile_id.as_str(), album_id.get(), size_key],
+                "DELETE FROM cover_cache
+                 WHERE profile_id = ?1 AND owner = ?2 AND item_id = ?3 AND size = ?4",
+                params![profile_id.as_str(), owner.as_str(), item_id.get(), size_key],
             );
             return Ok(None);
         }
@@ -74,17 +94,19 @@ impl LocalStore {
     pub fn touch_cover(
         &self,
         profile_id: &ProfileId,
-        album_id: Id,
+        owner: CoverOwner,
+        item_id: Id,
         size: Option<u32>,
         now_ms: i64,
     ) -> Result<(), CoreError> {
         let conn = self.lock()?;
         conn.execute(
-            "UPDATE cover_cache SET last_accessed = ?4
-             WHERE profile_id = ?1 AND album_id = ?2 AND size = ?3",
+            "UPDATE cover_cache SET last_accessed = ?5
+             WHERE profile_id = ?1 AND owner = ?2 AND item_id = ?3 AND size = ?4",
             params![
                 profile_id.as_str(),
-                album_id.get(),
+                owner.as_str(),
+                item_id.get(),
                 i64::from(size.unwrap_or(0)),
                 now_ms
             ],
@@ -101,7 +123,8 @@ impl LocalStore {
     pub fn put_cover(
         &self,
         profile_id: &ProfileId,
-        album_id: Id,
+        owner: CoverOwner,
+        item_id: Id,
         size: Option<u32>,
         image: &CoverImage<'_>,
         now_ms: i64,
@@ -118,7 +141,7 @@ impl LocalStore {
         fs::create_dir_all(&dir).map_err(storage_err)?;
         let size_key = size.unwrap_or(0);
         let ext = cover_extension(content_type)?;
-        let file_name = format!("{}_{size_key}.{ext}", album_id.get());
+        let file_name = format!("{}_{}_{size_key}.{ext}", owner.as_str(), item_id.get());
         let final_path = dir.join(&file_name);
         crate::file::write_atomic(&final_path, bytes)?;
 
@@ -128,23 +151,29 @@ impl LocalStore {
         let previous_file: Option<String> = tx
             .query_row(
                 "SELECT file_name FROM cover_cache
-                 WHERE profile_id = ?1 AND album_id = ?2 AND size = ?3",
-                params![profile_id.as_str(), album_id.get(), i64::from(size_key)],
+                 WHERE profile_id = ?1 AND owner = ?2 AND item_id = ?3 AND size = ?4",
+                params![
+                    profile_id.as_str(),
+                    owner.as_str(),
+                    item_id.get(),
+                    i64::from(size_key)
+                ],
                 |row| row.get(0),
             )
             .optional()
             .map_err(storage_err)?;
         tx.execute(
-            "INSERT INTO cover_cache (profile_id, album_id, size, file_name, byte_len, last_accessed, etag)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(profile_id, album_id, size) DO UPDATE SET
+            "INSERT INTO cover_cache (profile_id, owner, item_id, size, file_name, byte_len, last_accessed, etag)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(profile_id, owner, item_id, size) DO UPDATE SET
                 file_name = excluded.file_name,
                 byte_len = excluded.byte_len,
                 last_accessed = excluded.last_accessed,
                 etag = excluded.etag",
             params![
                 profile_id.as_str(),
-                album_id.get(),
+                owner.as_str(),
+                item_id.get(),
                 i64::from(size_key),
                 file_name,
                 byte_len,
@@ -162,7 +191,7 @@ impl LocalStore {
         }
         self.evict_excess_covers(
             &tx,
-            Some((profile_id, album_id, size_key)),
+            Some((profile_id, owner, item_id, size_key)),
             &mut evicted_paths,
         )?;
         tx.commit().map_err(storage_err)?;
@@ -191,7 +220,7 @@ impl LocalStore {
     fn evict_excess_covers(
         &self,
         tx: &rusqlite::Transaction<'_>,
-        keep: Option<(&ProfileId, Id, u32)>,
+        keep: Option<(&ProfileId, CoverOwner, Id, u32)>,
         evicted_paths: &mut Vec<PathBuf>,
     ) -> Result<(), CoreError> {
         let total: i64 = tx
@@ -208,19 +237,20 @@ impl LocalStore {
 
         let mut stmt = tx
             .prepare(
-                "SELECT profile_id, album_id, size, file_name, byte_len
+                "SELECT profile_id, owner, item_id, size, file_name, byte_len
                  FROM cover_cache
                  ORDER BY last_accessed ASC",
             )
             .map_err(storage_err)?;
-        let candidates: Vec<(String, i64, i64, String, u64)> = stmt
+        let candidates: Vec<(String, String, i64, i64, String, u64)> = stmt
             .query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(1)?,
                     row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                    u64::try_from(row.get::<_, i64>(4)?).unwrap_or(0),
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, String>(4)?,
+                    u64::try_from(row.get::<_, i64>(5)?).unwrap_or(0),
                 ))
             })
             .map_err(storage_err)?
@@ -228,21 +258,22 @@ impl LocalStore {
             .map_err(storage_err)?;
         drop(stmt);
 
-        for (evict_profile, evict_album, evict_size, evict_file, len) in candidates {
+        for (evict_profile, evict_owner, evict_item, evict_size, evict_file, len) in candidates {
             if total <= self.max_cover_cache_bytes {
                 break;
             }
-            if keep.is_some_and(|(profile, album, size)| {
+            if keep.is_some_and(|(profile, owner, item, size)| {
                 evict_profile == profile.as_str()
-                    && evict_album == album.get()
+                    && evict_owner == owner.as_str()
+                    && evict_item == item.get()
                     && evict_size == i64::from(size)
             }) {
                 continue;
             }
             tx.execute(
                 "DELETE FROM cover_cache
-                 WHERE profile_id = ?1 AND album_id = ?2 AND size = ?3",
-                params![evict_profile, evict_album, evict_size],
+                 WHERE profile_id = ?1 AND owner = ?2 AND item_id = ?3 AND size = ?4",
+                params![evict_profile, evict_owner, evict_item, evict_size],
             )
             .map_err(storage_err)?;
             total = total.saturating_sub(len);

@@ -360,6 +360,13 @@ pub enum Command {
         /// Optional longest side in pixels (`256`, `512`, or original when `None`).
         size: Option<u32>,
     },
+    /// Ensures an artist image is cached on disk and emits [`crate::Event::ArtistImageReady`].
+    LoadArtistImage {
+        /// Artist identifier.
+        artist_id: Id,
+        /// Optional longest side in pixels (`256`, `512`, or original when `None`).
+        size: Option<u32>,
+    },
     /// Loads lyrics for a track.
     LoadLyrics {
         /// Track identifier.

@@ -10,7 +10,7 @@ use crate::protocol::HistoryKind;
 use crate::testing::temp_root;
 use crate::{
     CoreError,
-    storage::covers::{CoverImage, MAX_COVER_BYTES},
+    storage::covers::{CoverImage, CoverOwner, MAX_COVER_BYTES},
 };
 
 #[test]
@@ -115,6 +115,7 @@ fn clear_cache_keeps_profiles_and_pending_history() -> Result<(), CoreError> {
     assert_eq!(store.cache_used_bytes()?, 0);
     let cover = store.put_cover(
         &prod,
+        CoverOwner::Album,
         Id::from(1),
         Some(256),
         &CoverImage {
@@ -166,6 +167,7 @@ fn a_smaller_budget_evicts_old_covers_without_a_new_insert() -> Result<(), CoreE
     let prod = ProfileId::new("prod")?;
     let old = store.put_cover(
         &prod,
+        CoverOwner::Album,
         Id::from(1),
         Some(256),
         &CoverImage {
@@ -177,6 +179,7 @@ fn a_smaller_budget_evicts_old_covers_without_a_new_insert() -> Result<(), CoreE
     )?;
     let new = store.put_cover(
         &prod,
+        CoverOwner::Album,
         Id::from(2),
         Some(256),
         &CoverImage {
@@ -191,7 +194,11 @@ fn a_smaller_budget_evicts_old_covers_without_a_new_insert() -> Result<(), CoreE
     store.enforce_cover_budget()?;
     assert!(!old.exists());
     assert!(new.is_file());
-    assert!(store.get_cover(&prod, Id::from(1), Some(256))?.is_none());
+    assert!(
+        store
+            .get_cover(&prod, CoverOwner::Album, Id::from(1), Some(256))?
+            .is_none()
+    );
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())
@@ -204,6 +211,7 @@ fn cover_etag_is_stored_and_touch_does_not_rewrite_the_file() -> Result<(), Core
     let prod = ProfileId::new("prod")?;
     let path = store.put_cover(
         &prod,
+        CoverOwner::Album,
         Id::from(1),
         Some(256),
         &CoverImage {
@@ -215,15 +223,15 @@ fn cover_etag_is_stored_and_touch_does_not_rewrite_the_file() -> Result<(), Core
     )?;
 
     let cached = store
-        .get_cover(&prod, Id::from(1), Some(256))?
+        .get_cover(&prod, CoverOwner::Album, Id::from(1), Some(256))?
         .ok_or_else(|| CoreError::Storage("cover missing".to_owned()))?;
     assert_eq!(cached.etag.as_deref(), Some("\"v1\""));
     assert_eq!(cached.last_accessed, 100);
     assert_eq!(cached.path, path);
 
-    store.touch_cover(&prod, Id::from(1), Some(256), 900)?;
+    store.touch_cover(&prod, CoverOwner::Album, Id::from(1), Some(256), 900)?;
     let cached = store
-        .get_cover(&prod, Id::from(1), Some(256))?
+        .get_cover(&prod, CoverOwner::Album, Id::from(1), Some(256))?
         .ok_or_else(|| CoreError::Storage("cover missing".to_owned()))?;
     assert_eq!(cached.last_accessed, 900);
     assert_eq!(cached.path, path);
@@ -242,6 +250,7 @@ fn cover_cache_evicts_least_recently_used_and_enforces_size_limit() -> Result<()
 
     let first = store.put_cover(
         &prod,
+        CoverOwner::Album,
         Id::from(1),
         Some(256),
         &CoverImage {
@@ -254,6 +263,7 @@ fn cover_cache_evicts_least_recently_used_and_enforces_size_limit() -> Result<()
     assert!(first.is_file());
     let second = store.put_cover(
         &prod,
+        CoverOwner::Album,
         Id::from(2),
         Some(256),
         &CoverImage {
@@ -268,10 +278,14 @@ fn cover_cache_evicts_least_recently_used_and_enforces_size_limit() -> Result<()
         !first.exists(),
         "oldest cover should be evicted under budget"
     );
-    assert!(store.get_cover(&prod, Id::from(1), Some(256))?.is_none());
+    assert!(
+        store
+            .get_cover(&prod, CoverOwner::Album, Id::from(1), Some(256))?
+            .is_none()
+    );
     assert_eq!(
         store
-            .get_cover(&prod, Id::from(2), Some(256))?
+            .get_cover(&prod, CoverOwner::Album, Id::from(2), Some(256))?
             .map(|cover| cover.path),
         Some(second)
     );
@@ -280,6 +294,7 @@ fn cover_cache_evicts_least_recently_used_and_enforces_size_limit() -> Result<()
     assert!(matches!(
         store.put_cover(
             &prod,
+            CoverOwner::Album,
             Id::from(3),
             None,
             &CoverImage {
@@ -294,6 +309,7 @@ fn cover_cache_evicts_least_recently_used_and_enforces_size_limit() -> Result<()
 
     let jpg_path = store.put_cover(
         &prod,
+        CoverOwner::Album,
         Id::from(4),
         Some(256),
         &CoverImage {
@@ -306,6 +322,7 @@ fn cover_cache_evicts_least_recently_used_and_enforces_size_limit() -> Result<()
     assert!(jpg_path.is_file());
     let png_path = store.put_cover(
         &prod,
+        CoverOwner::Album,
         Id::from(4),
         Some(256),
         &CoverImage {
@@ -390,6 +407,7 @@ fn unsupported_cover_content_type_is_rejected() -> Result<(), CoreError> {
     let prod = ProfileId::new("prod")?;
     let result = store.put_cover(
         &prod,
+        CoverOwner::Album,
         Id::from(1),
         Some(256),
         &CoverImage {
@@ -401,10 +419,15 @@ fn unsupported_cover_content_type_is_rejected() -> Result<(), CoreError> {
     );
     assert!(matches!(result, Err(CoreError::Storage(_))));
     assert_eq!(store.cache_used_bytes()?, 0);
-    assert!(store.get_cover(&prod, Id::from(1), Some(256))?.is_none());
+    assert!(
+        store
+            .get_cover(&prod, CoverOwner::Album, Id::from(1), Some(256))?
+            .is_none()
+    );
 
     let with_params = store.put_cover(
         &prod,
+        CoverOwner::Album,
         Id::from(2),
         Some(256),
         &CoverImage {
@@ -417,6 +440,123 @@ fn unsupported_cover_content_type_is_rejected() -> Result<(), CoreError> {
     assert_eq!(
         with_params.extension().and_then(std::ffi::OsStr::to_str),
         Some("webp")
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn album_and_artist_images_with_the_same_id_do_not_collide() -> Result<(), CoreError> {
+    let dir = temp_root("store-owner");
+    let mut store = LocalStore::open_in_memory(&dir)?;
+    store.set_max_cover_cache_bytes(6);
+    let prod = ProfileId::new("prod")?;
+    let artist = store.put_cover(
+        &prod,
+        CoverOwner::Artist,
+        Id::from(1),
+        Some(256),
+        &CoverImage {
+            content_type: "image/png",
+            bytes: &[1; 4],
+            etag: Some("\"artist\""),
+        },
+        100,
+    )?;
+    let album = store.put_cover(
+        &prod,
+        CoverOwner::Album,
+        Id::from(1),
+        Some(256),
+        &CoverImage {
+            content_type: "image/jpeg",
+            bytes: &[2; 4],
+            etag: Some("\"album\""),
+        },
+        200,
+    )?;
+    assert_ne!(artist, album);
+    assert!(
+        artist
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|name| name.starts_with("artist_1_256"))
+    );
+    assert!(
+        album
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|name| name.starts_with("album_1_256"))
+    );
+    assert!(!artist.exists(), "oldest artist image must be evicted");
+    assert!(album.is_file());
+    assert!(
+        store
+            .get_cover(&prod, CoverOwner::Artist, Id::from(1), Some(256))?
+            .is_none()
+    );
+    let cached = store
+        .get_cover(&prod, CoverOwner::Album, Id::from(1), Some(256))?
+        .ok_or_else(|| CoreError::Storage("album image missing".to_owned()))?;
+    assert_eq!(cached.path, album);
+    assert_eq!(cached.etag.as_deref(), Some("\"album\""));
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn legacy_cover_cache_schema_is_reset_and_accepts_artist_images() -> Result<(), CoreError> {
+    let dir = temp_root("store-legacy-cache");
+    let data = dir.join("data");
+    let cache = dir.join("cache");
+    fs::create_dir_all(&data).map_err(|err| CoreError::Storage(err.to_string()))?;
+    fs::create_dir_all(cache.join("covers").join("prod"))
+        .map_err(|err| CoreError::Storage(err.to_string()))?;
+    let old_file = cache.join("covers").join("prod").join("1_256.jpg");
+    fs::write(&old_file, [1_u8, 2, 3]).map_err(|err| CoreError::Storage(err.to_string()))?;
+    {
+        let conn = rusqlite::Connection::open(data.join("claveso.db"))
+            .map_err(|err| CoreError::Storage(err.to_string()))?;
+        conn.execute_batch(
+            "CREATE TABLE cover_cache (
+                profile_id TEXT NOT NULL,
+                album_id INTEGER NOT NULL,
+                size INTEGER NOT NULL,
+                file_name TEXT NOT NULL,
+                byte_len INTEGER NOT NULL,
+                last_accessed INTEGER NOT NULL,
+                etag TEXT,
+                PRIMARY KEY (profile_id, album_id, size)
+            ) STRICT;",
+        )
+        .map_err(|err| CoreError::Storage(err.to_string()))?;
+    }
+    let store = LocalStore::open(&data, &cache)?;
+    assert!(!old_file.exists(), "legacy cover files must be removed");
+    let prod = ProfileId::new("prod")?;
+    let path = store.put_cover(
+        &prod,
+        CoverOwner::Artist,
+        Id::from(1),
+        Some(256),
+        &CoverImage {
+            content_type: "image/png",
+            bytes: &[4; 4],
+            etag: Some("\"artist\""),
+        },
+        100,
+    )?;
+    assert!(path.is_file());
+    let cached = store
+        .get_cover(&prod, CoverOwner::Artist, Id::from(1), Some(256))?
+        .ok_or_else(|| CoreError::Storage("artist image missing".to_owned()))?;
+    assert_eq!(cached.path, path);
+    assert!(
+        store
+            .get_cover(&prod, CoverOwner::Album, Id::from(1), Some(256))?
+            .is_none()
     );
 
     let _ = fs::remove_dir_all(&dir);

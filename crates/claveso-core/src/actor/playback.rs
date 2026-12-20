@@ -489,12 +489,18 @@ impl CoreActor {
             let cover_path = track.album.as_ref().and_then(|album| {
                 self.active_profile.as_ref().and_then(|profile| {
                     self.store
-                        .get_cover(&profile.id, album.id, Some(256))
+                        .get_cover(
+                            &profile.id,
+                            crate::storage::CoverOwner::Album,
+                            album.id,
+                            Some(256),
+                        )
                         .ok()
                         .flatten()
                         .map(|cached| {
                             let _ = self.store.touch_cover(
                                 &profile.id,
+                                crate::storage::CoverOwner::Album,
                                 album.id,
                                 Some(256),
                                 self.clock.now_ms(),

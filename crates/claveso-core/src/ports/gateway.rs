@@ -15,7 +15,7 @@ use tokio::sync::watch;
 use super::AudioSource;
 use crate::CoreError;
 
-/// Album cover image payload returned by [`ServerGateway::album_cover`].
+/// Image payload returned by album cover and artist image calls.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoverPayload {
     /// MIME content type.
@@ -169,6 +169,14 @@ pub trait ServerGateway: Send + Sync {
     async fn album_cover(
         &self,
         album_id: Id,
+        size: Option<u32>,
+        if_none_match: Option<&str>,
+    ) -> Result<Option<CoverPayload>, CoreError>;
+
+    /// Fetches an artist image, or `None` when unchanged (`304`) or the artist has no image.
+    async fn artist_image(
+        &self,
+        artist_id: Id,
         size: Option<u32>,
         if_none_match: Option<&str>,
     ) -> Result<Option<CoverPayload>, CoreError>;

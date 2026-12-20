@@ -21,7 +21,7 @@ use claveso_core::{
 use claveso_platform::DesktopMediaControls;
 use rune::{Drag, Phase, TextEdit, Waker};
 
-pub(crate) use self::covers::{COVER_LARGE, COVER_THUMB, Covers};
+pub(crate) use self::covers::{COVER_LARGE, COVER_THUMB, Covers, ImageOwner};
 pub(crate) use self::forms::SignInForm;
 pub(crate) use self::nav::{ArtistTab, HomeFilter, Route, SongTab};
 pub(crate) use self::smart::SmartEditor;

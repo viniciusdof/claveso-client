@@ -188,6 +188,17 @@ pub enum Event {
         /// Path to the cached image file.
         path: PathBuf,
     },
+    /// Artist image cached on disk and ready to display.
+    ArtistImageReady {
+        /// Correlated command request id.
+        request_id: RequestId,
+        /// Artist identifier.
+        artist_id: Id,
+        /// Requested longest side in pixels, or original when `None`.
+        size: Option<u32>,
+        /// Path to the cached image file.
+        path: PathBuf,
+    },
     /// Lyrics returned for a track (`None` when the track has no lyrics).
     LyricsLoaded {
         /// Correlated command request id.

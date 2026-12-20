@@ -17,7 +17,7 @@ use tracing::debug;
 use crate::CoreError;
 use crate::config::ProfileId;
 
-pub(crate) use self::covers::CoverImage;
+pub(crate) use self::covers::{CoverImage, CoverOwner};
 pub(crate) use self::history::PendingHistoryRow;
 
 /// Default total cover cache budget in bytes (200 MiB).
@@ -48,13 +48,14 @@ CREATE INDEX IF NOT EXISTS idx_pending_history_due
 
 CREATE TABLE IF NOT EXISTS cover_cache (
     profile_id TEXT NOT NULL,
-    album_id INTEGER NOT NULL,
+    owner TEXT NOT NULL,
+    item_id INTEGER NOT NULL,
     size INTEGER NOT NULL,
     file_name TEXT NOT NULL,
     byte_len INTEGER NOT NULL,
     last_accessed INTEGER NOT NULL,
     etag TEXT,
-    PRIMARY KEY (profile_id, album_id, size)
+    PRIMARY KEY (profile_id, owner, item_id, size)
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS idx_cover_cache_lru
@@ -144,6 +145,23 @@ impl LocalStore {
                 .map_err(storage_err)?;
             db.pragma_update(None, "busy_timeout", 5_000)
                 .map_err(storage_err)?;
+        }
+        let legacy_cache: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('cover_cache') WHERE name = 'album_id')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(storage_err)?;
+        if legacy_cache {
+            conn.execute_batch("DROP TABLE cover_cache;")
+                .map_err(storage_err)?;
+            match fs::remove_dir_all(cache_dir.join("covers")) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(storage_err(err));
+                }
+                _ => {}
+            }
         }
         conn.execute_batch(SCHEMA).map_err(storage_err)?;
         metadata.execute_batch(CACHE_SCHEMA).map_err(storage_err)?;

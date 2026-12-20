@@ -11,7 +11,8 @@ pub(crate) use self::button::{
 };
 pub(crate) use self::lyrics::{PAGE_LYRICS, POPOVER_LYRICS, lyrics_lines};
 pub(crate) use self::media::{
-    CoverSize, MediaRow, album_card, artist_card, cover, genre_tags, media_row, person_row,
+    CoverSize, MediaRow, album_card, artist_card, artist_image, cover, genre_tags, media_row,
+    person_row,
 };
 pub(crate) use self::overlay::{
     modal_frame, popover_frame, popover_header, popover_list, progress_slider, ratio_to_u64,

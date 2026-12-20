@@ -4,8 +4,8 @@ use rune::{El, col, row, text};
 use crate::state::{AppState, ArtistTab, Detail, RelatedSection, Route};
 use crate::theme::{MONO_SM, RADIUS, TYPE_BODY, TYPE_CAPTION, TYPE_HERO, size, space};
 use crate::widgets::{
-    CoverSize, MediaRow, TrackRow, cover, favorite_button, media_row, placeholder_text,
-    secondary_button, tab, tab_strip, track_row,
+    CoverSize, MediaRow, TrackRow, artist_image, cover, favorite_button, media_row,
+    placeholder_text, secondary_button, tab, tab_strip, track_row,
 };
 use claveso_core::format as fmt;
 use claveso_core::{Command, protocol::EnabledConnector};
@@ -98,18 +98,24 @@ fn banner(state: &AppState, detail: &ArtistDetail) -> El {
         .padding(space::X3)
         .justify_between()
         .child(
-            col()
-                .justify_end()
-                .gap(space::SM)
-                .child(text(detail.artist.name.clone()).font(TYPE_HERO).color(p.fg))
+            row()
+                .gap(space::LG)
+                .center_y()
+                .child(artist_image(state, &detail.artist, &detail.artist.name))
                 .child(
-                    text(
-                        l.t("common.in_your_library")
-                            .arg("count", l.count("format.albums", detail.albums.len()))
-                            .to_string(),
-                    )
-                    .font(MONO_SM)
-                    .color(p.soft),
+                    col()
+                        .justify_end()
+                        .gap(space::SM)
+                        .child(text(detail.artist.name.clone()).font(TYPE_HERO).color(p.fg))
+                        .child(
+                            text(
+                                l.t("common.in_your_library")
+                                    .arg("count", l.count("format.albums", detail.albums.len()))
+                                    .to_string(),
+                            )
+                            .font(MONO_SM)
+                            .color(p.soft),
+                        ),
                 ),
         )
         .child(

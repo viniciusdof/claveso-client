@@ -3,7 +3,7 @@ use claveso_core::protocol::{Album, Artist, Id};
 use rune::{El, SurfaceFit, col, el, row, text};
 
 use super::text::truncated_text;
-use crate::state::{AppState, COVER_LARGE, COVER_THUMB, Route};
+use crate::state::{AppState, COVER_LARGE, COVER_THUMB, ImageOwner, Route};
 use crate::theme::{
     MONO_SM, Palette, RADIUS, TYPE_BODY, TYPE_BODY_BOLD, TYPE_CAPTION, size, space,
 };
@@ -41,7 +41,11 @@ pub(crate) fn cover(
     .radius(RADIUS)
     .border(size::HAIRLINE, p.line);
 
-    if let Some(img) = album_id.and_then(|id| state.covers.image(id, cover_size.pixels())) {
+    if let Some(img) = album_id.and_then(|id| {
+        state
+            .covers
+            .image(ImageOwner::Album, id, cover_size.pixels())
+    }) {
         return frame.pixels_fit(img.pixels(), SurfaceFit::Fill);
     }
     let font = match cover_size {
@@ -54,6 +58,27 @@ pub(crate) fn cover(
         .border_dash(3.0, 3.0)
         .border(size::HAIRLINE, p.faint)
         .child(text(fmt::initials(label)).font(font).color(p.faint))
+}
+
+pub(crate) fn artist_image(state: &AppState, artist: &Artist, label: &str) -> El {
+    let p = state.palette();
+    let frame = el()
+        .key("artist-image")
+        .size(size::ARTIST_IMAGE, size::ARTIST_IMAGE)
+        .radius(RADIUS)
+        .border(size::HAIRLINE, p.line);
+    if let Some(img) = state
+        .covers
+        .image(ImageOwner::Artist, artist.id, COVER_THUMB)
+    {
+        return frame.pixels_fit(img.pixels(), SurfaceFit::Fill);
+    }
+    frame
+        .center()
+        .fill(p.well)
+        .border_dash(3.0, 3.0)
+        .border(size::HAIRLINE, p.faint)
+        .child(text(fmt::initials(label)).font(TYPE_CAPTION).color(p.faint))
 }
 
 pub(crate) fn avatar(name: &str, diameter: f32, p: Palette) -> El {
