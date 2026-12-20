@@ -1,7 +1,5 @@
 use claveso_core::protocol::Id;
-use claveso_core::{
-    Command, RequestId, album_query, artist_query, is_page_complete, page_query, tracks_query,
-};
+use claveso_core::{Command, RequestId, album_query, artist_query, page_query, tracks_query};
 use rune::TextEdit;
 
 use super::AppState;
@@ -92,11 +90,10 @@ impl AppState {
         }
     }
 
-    /// Leaves a playlist detail whose playlist disappeared on the server.
-    pub(super) fn leave_missing_playlist(&mut self, id: Id) {
-        self.history_stack
-            .retain(|r| *r != Route::PlaylistDetail(id));
-        self.enter_route(Route::Playlists);
+    /// Leaves a detail whose item disappeared on the server.
+    pub(super) fn leave_missing_detail(&mut self, gone: Route, fallback: Route) {
+        self.history_stack.retain(|r| *r != gone);
+        self.enter_route(fallback);
         self.load_route();
     }
 
@@ -129,6 +126,7 @@ impl AppState {
     }
 
     pub(super) fn load_route(&mut self) {
+        self.reset_list_cursors_for_route();
         let detail = match self.route {
             Route::Home => {
                 self.load_library_lists();
@@ -174,9 +172,31 @@ impl AppState {
         };
         if matches!(
             self.route,
-            Route::AlbumDetail(_) | Route::ArtistDetail(_) | Route::PlaylistDetail(_)
+            Route::AlbumDetail(_)
+                | Route::ArtistDetail(_)
+                | Route::PlaylistDetail(_)
+                | Route::SongDetail(_)
         ) {
             self.pending.detail = detail;
+        }
+    }
+
+    fn reset_list_cursors_for_route(&mut self) {
+        match self.route {
+            Route::Home => {
+                self.library.albums_cursor = 0;
+                self.library.artists_cursor = 0;
+                self.library.playlists_cursor = 0;
+                self.library.tracks_cursor = 0;
+                self.library.favorites_cursor = 0;
+            }
+            Route::Albums => self.library.albums_cursor = 0,
+            Route::Artists => self.library.artists_cursor = 0,
+            Route::Tracks => self.library.tracks_cursor = 0,
+            Route::Playlists => self.library.playlists_cursor = 0,
+            Route::Favorites => self.library.favorites_cursor = 0,
+            Route::History => self.library.history_cursor = 0,
+            _ => {}
         }
     }
 
@@ -189,27 +209,18 @@ impl AppState {
     }
 
     fn request_albums(&self) -> Option<RequestId> {
-        if is_page_complete(self.library.albums_total, self.library.albums_cursor) {
-            return None;
-        }
         self.request(Command::LoadAlbums {
             query: album_query(&self.library.filter, None),
         })
     }
 
     fn request_artists(&self) -> Option<RequestId> {
-        if is_page_complete(self.library.artists_total, self.library.artists_cursor) {
-            return None;
-        }
         self.request(Command::LoadArtists {
             query: artist_query(&self.library.filter, None),
         })
     }
 
     pub(super) fn request_tracks(&self) -> Option<RequestId> {
-        if is_page_complete(self.library.tracks_total, self.library.tracks_cursor) {
-            return None;
-        }
         self.request(Command::LoadTracks {
             query: tracks_query(&self.library.filter, None),
         })
@@ -222,9 +233,6 @@ impl AppState {
     }
 
     fn request_playlists(&self) -> Option<RequestId> {
-        if is_page_complete(self.library.playlists_total, self.library.playlists_cursor) {
-            return None;
-        }
         self.request(Command::LoadPlaylists {
             query: page_query(None),
         })

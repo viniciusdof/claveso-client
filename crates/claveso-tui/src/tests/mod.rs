@@ -197,7 +197,7 @@ fn core_wakeups_keep_focus_on_the_active_sign_in_field() -> Result<(), CoreError
     let _ = wait_frame(&app, Duration::from_secs(2), |s| {
         s.contains("Add / Sign In")
     });
-    for _ in 0..3 {
+    for _ in 0..4 {
         app.press("j");
     }
     app.press("enter");

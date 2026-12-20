@@ -253,6 +253,13 @@ pub fn transcode_profile(profile: &TranscodeProfile) -> String {
     )
 }
 
+/// Builds the server account page URL from a profile base URL.
+#[must_use]
+pub fn account_url(base_url: &str) -> Option<String> {
+    let base = base_url.trim_end_matches('/');
+    (!base.is_empty()).then(|| format!("{base}/account"))
+}
+
 /// Formats the selected stream quality, e.g. `Original` or `OPUS-128`.
 #[must_use]
 pub fn audio_quality(locale: Locale, quality: &AudioQuality) -> String {
@@ -396,7 +403,10 @@ mod tests {
         let connectors = [EnabledConnector {
             id: "lastfm".to_owned(),
             name: "Last.fm".to_owned(),
-            capabilities: Vec::new(),
+            capabilities: vec![
+                claveso_sdk::protocol::ConnectorCapability::ArtistArtwork,
+                claveso_sdk::protocol::ConnectorCapability::Similarity,
+            ],
         }];
         assert_eq!(
             related_sources(Locale::En, &["lastfm".to_owned()], &connectors).as_deref(),
@@ -411,6 +421,20 @@ mod tests {
             Some("Sugerido por serviços conectados")
         );
         assert_eq!(related_sources(Locale::En, &[], &connectors), None);
+    }
+
+    #[test]
+    fn account_url_trims_trailing_slash_and_rejects_empty_base() {
+        assert_eq!(
+            account_url("https://music.example.com/"),
+            Some("https://music.example.com/account".to_owned())
+        );
+        assert_eq!(
+            account_url("http://127.0.0.1:3000"),
+            Some("http://127.0.0.1:3000/account".to_owned())
+        );
+        assert_eq!(account_url(""), None);
+        assert_eq!(account_url("/"), None);
     }
 
     #[test]

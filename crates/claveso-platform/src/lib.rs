@@ -1,11 +1,14 @@
 //! Desktop and TUI platform adapters for `claveso-core`.
 
+/// System browser launcher.
+pub mod browser;
 pub mod desktop;
 mod logging;
 pub mod media;
 pub mod paths;
 pub mod secrets;
 
+pub use browser::open_browser;
 pub use desktop::{DesktopSetup, desktop_setup, desktop_setup_with_media};
 pub use logging::{LOG_ENV, init_file_logging};
 pub use media::DesktopMediaControls;

@@ -159,6 +159,12 @@ pub struct FakeServer {
     pub release_artist_image: tokio::sync::Semaphore,
     /// Favorite marks that were set or removed, in order.
     pub favorite_writes: Mutex<Vec<(FavoriteKind, Id, bool)>>,
+    /// Number of album page lookups served.
+    pub album_fetches: AtomicUsize,
+    /// Number of artist page lookups served.
+    pub artist_fetches: AtomicUsize,
+    /// Number of track page lookups served.
+    pub track_page_fetches: AtomicUsize,
     /// Number of single-track lookups served.
     pub track_fetches: AtomicUsize,
     /// Number of batch track lookups served.
@@ -248,6 +254,9 @@ impl FakeServer {
             hold_artist_image: AtomicBool::new(false),
             release_artist_image: tokio::sync::Semaphore::new(0),
             favorite_writes: Mutex::new(Vec::new()),
+            album_fetches: AtomicUsize::new(0),
+            artist_fetches: AtomicUsize::new(0),
+            track_page_fetches: AtomicUsize::new(0),
             track_fetches: AtomicUsize::new(0),
             track_batch_fetches: AtomicUsize::new(0),
             waveform_fetches: AtomicUsize::new(0),

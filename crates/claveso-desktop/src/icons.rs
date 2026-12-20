@@ -20,6 +20,7 @@ pub(crate) static CARET_RIGHT: Icon = Icon::svg("ph-caret-right", regular::CARET
 pub(crate) static SUN: Icon = Icon::svg("ph-sun", regular::SUN);
 pub(crate) static MOON: Icon = Icon::svg("ph-moon", regular::MOON);
 pub(crate) static GEAR: Icon = Icon::svg("ph-gear-six", regular::GEAR_SIX);
+pub(crate) static EXTERNAL_LINK: Icon = Icon::svg("ph-arrow-square-out", regular::ARROW_SQUARE_OUT);
 pub(crate) static BROADCAST: Icon = Icon::svg("ph-broadcast", regular::BROADCAST);
 
 pub(crate) static PLAY: Icon = Icon::svg("ph-play-fill", fill::PLAY);

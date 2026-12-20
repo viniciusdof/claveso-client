@@ -285,6 +285,7 @@ impl ServerGateway for FakeGateway {
     }
 
     async fn artists(&self, query: &ArtistListQuery) -> Result<Page<Artist>, CoreError> {
+        self.0.artist_fetches.fetch_add(1, Ordering::SeqCst);
         Ok(page(&self.0, query.offset, self.0.fixtures.artists.clone()))
     }
 
@@ -361,6 +362,7 @@ impl ServerGateway for FakeGateway {
     }
 
     async fn albums(&self, query: &ListQuery) -> Result<Page<Album>, CoreError> {
+        self.0.album_fetches.fetch_add(1, Ordering::SeqCst);
         Ok(page(&self.0, query.offset, self.0.fixtures.albums.clone()))
     }
 
@@ -383,6 +385,7 @@ impl ServerGateway for FakeGateway {
     }
 
     async fn tracks_page(&self, query: &TrackListQuery) -> Result<Page<Track>, CoreError> {
+        self.0.track_page_fetches.fetch_add(1, Ordering::SeqCst);
         let mut tracks: Vec<Track> = self.0.fixtures.tracks.clone();
         for detail in &self.0.fixtures.album_details {
             tracks.extend(detail.tracks.iter().cloned());

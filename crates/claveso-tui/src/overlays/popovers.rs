@@ -338,22 +338,33 @@ pub(super) fn volume(state: &AppState) -> OverlayView {
 pub(super) fn profile(state: &AppState) -> OverlayView {
     let snap = &state.snapshot;
     let l = snap.ui.locale();
-    let (user, server, active) = match &snap.auth {
+    let (user, server, account, active) = match &snap.auth {
         AuthState::SignedIn {
             profile_id, user, ..
         } => {
-            let url = snap
+            let base_url = snap
                 .profiles
                 .iter()
                 .find(|p| &p.id == profile_id)
-                .map_or_else(
-                    || l.t("format.connect.connected").to_string(),
-                    |p| p.base_url.clone(),
-                );
-            (user.username.clone(), url, Some(profile_id))
+                .map(|p| p.base_url.clone());
+            let server = base_url
+                .clone()
+                .unwrap_or_else(|| l.t("format.connect.connected").to_string());
+            let account = base_url.as_deref().and_then(fmt::account_url);
+            (user.username.clone(), server, account, Some(profile_id))
         }
-        AuthState::SigningIn { .. } => (l.t("common.signing_in").to_string(), String::new(), None),
-        AuthState::SignedOut => (l.t("common.not_signed_in").to_string(), String::new(), None),
+        AuthState::SigningIn { .. } => (
+            l.t("common.signing_in").to_string(),
+            String::new(),
+            None,
+            None,
+        ),
+        AuthState::SignedOut => (
+            l.t("common.not_signed_in").to_string(),
+            String::new(),
+            None,
+            None,
+        ),
     };
     let mut rows = vec![
         Row::new(
@@ -368,6 +379,9 @@ pub(super) fn profile(state: &AppState) -> OverlayView {
             Action::Modal(Modal::Help),
         ),
     ];
+    if let Some(url) = account {
+        rows.push(Row::new(l.t("common.account_settings"), url, Action::None));
+    }
     if snap.profiles.len() > 1 {
         rows.extend(snap.profiles.iter().map(|profile| {
             Row::new(

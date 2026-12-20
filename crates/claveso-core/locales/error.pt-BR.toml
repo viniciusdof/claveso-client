@@ -14,6 +14,7 @@ playlist_read_only = "esta playlist é sincronizada de um arquivo da biblioteca 
 profile_unavailable = "o perfil de transcode \"%{detail}\" não é mais oferecido; usando Original"
 no_compatible_format = "nenhum formato de áudio compatível está disponível para esta faixa"
 auto_unavailable = "a qualidade automática não é oferecida pelo servidor"
+platform = "erro da plataforma: %{detail}"
 not_connected = "entre no Connect antes de pedir autoplay"
 queue_full = "a fila está cheia"
 queue_forbidden = "seu papel nesta sessão não permite alterar a fila"

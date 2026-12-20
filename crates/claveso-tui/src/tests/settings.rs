@@ -170,3 +170,20 @@ fn devices_popover_lists_local_outputs_except_in_remote_mode_and_settings_lists_
     }
     Ok(())
 }
+
+#[test]
+fn profile_popover_displays_the_account_url() -> Result<(), CoreError> {
+    let (app, core, _server, root) = mount_test_tui(false)?;
+    let _ = sign_in(&app);
+    app.press("shift+p");
+    let profile = wait_frame(&app, Duration::from_secs(2), |s| {
+        s.contains("Account settings")
+    });
+    assert!(
+        profile.contains("http://127.0.0.1:3000/account"),
+        "expected account URL in profile popover:\n{profile}"
+    );
+    core.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}

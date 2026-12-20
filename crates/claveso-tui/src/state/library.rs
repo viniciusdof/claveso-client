@@ -431,15 +431,14 @@ impl AppState {
         if request_id.is_some() && request_id == self.pending.sign_in {
             self.pending.sign_in = None;
         }
-        if let (Some(request), Route::PlaylistDetail(id)) = (request_id, self.route)
+        if let Some(request) = request_id
             && self.pending.detail == Some(request)
             && matches!(error, CoreError::NotFound(_))
+            && let Some((fallback, key)) = missing_detail_target(self.route)
         {
             self.pending.detail = None;
-            self.leave_missing_playlist(id);
-            self.set_banner(Banner::Error(
-                self.locale().t("common.playlist_missing").into(),
-            ));
+            self.leave_missing_detail(self.route, fallback);
+            self.set_banner(Banner::Error(self.locale().t(key).into()));
             return;
         }
         self.set_banner(Banner::Error(error.message(self.locale())));
@@ -669,5 +668,15 @@ fn favorite_key(item: &Favorite) -> (&'static str, Id) {
         Favorite::Track { track } => (FavoriteKind::Track.as_str(), track.id),
         Favorite::Album { album } => (FavoriteKind::Album.as_str(), album.id),
         Favorite::Artist { artist } => (FavoriteKind::Artist.as_str(), artist.id),
+    }
+}
+
+fn missing_detail_target(route: Route) -> Option<(Route, &'static str)> {
+    match route {
+        Route::AlbumDetail(_) => Some((Route::Albums, "common.album_missing")),
+        Route::ArtistDetail(_) => Some((Route::Artists, "common.artist_missing")),
+        Route::PlaylistDetail(_) => Some((Route::Playlists, "common.playlist_missing")),
+        Route::SongDetail(_) => Some((Route::Tracks, "common.track_missing")),
+        _ => None,
     }
 }

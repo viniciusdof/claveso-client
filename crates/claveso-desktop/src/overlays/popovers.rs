@@ -5,7 +5,7 @@ use claveso_core::{AuthState, Command, OutputKind, ProfileId};
 use rune::{Align, Drag, El, Icon, Side, col, el, icon, row, text};
 
 use crate::icons;
-use crate::state::{AppState, Modal, Route, Scrub};
+use crate::state::{AppState, Banner, Modal, Route, Scrub};
 use crate::theme::{
     MONO_SM, Palette, RADIUS, TYPE_BODY_BOLD, TYPE_CAPTION, ThemeVariant, size, space,
 };
@@ -20,23 +20,39 @@ const UNMUTE_VOLUME: u8 = 80;
 pub(super) fn profile(state: &AppState) -> El {
     let p = state.palette();
     let l = state.locale();
-    let (user_name, server_url, active_id) = match &state.snapshot.auth {
+    let (user_name, server_url, account_url, active_id) = match &state.snapshot.auth {
         AuthState::SignedIn {
             profile_id, user, ..
         } => {
-            let url = state
+            let base_url = state
                 .snapshot
                 .profiles
                 .iter()
                 .find(|pr| &pr.id == profile_id)
-                .map_or_else(
-                    || l.t("format.connect.connected").to_string(),
-                    |pr| pr.base_url.clone(),
-                );
-            (user.username.clone(), url, Some(profile_id))
+                .map(|pr| pr.base_url.clone());
+            let server_url = base_url
+                .clone()
+                .unwrap_or_else(|| l.t("format.connect.connected").to_string());
+            let account_url = base_url.as_deref().and_then(fmt::account_url);
+            (
+                user.username.clone(),
+                server_url,
+                account_url,
+                Some(profile_id),
+            )
         }
-        AuthState::SigningIn { .. } => (l.t("common.signing_in").to_string(), String::new(), None),
-        AuthState::SignedOut => (l.t("common.not_signed_in").to_string(), String::new(), None),
+        AuthState::SigningIn { .. } => (
+            l.t("common.signing_in").to_string(),
+            String::new(),
+            None,
+            None,
+        ),
+        AuthState::SignedOut => (
+            l.t("common.not_signed_in").to_string(),
+            String::new(),
+            None,
+            None,
+        ),
     };
 
     let mut card = popover_frame(
@@ -60,10 +76,14 @@ pub(super) fn profile(state: &AppState) -> El {
             .child(profile_switcher(state, active_id))
             .child(divider(p));
     }
-    card.child(profile_actions(state, active_id.is_some()))
+    card.child(profile_actions(
+        state,
+        active_id.is_some(),
+        account_url.as_deref(),
+    ))
 }
 
-fn profile_actions(state: &AppState, signed_in: bool) -> El {
+fn profile_actions(state: &AppState, signed_in: bool, account_url: Option<&str>) -> El {
     let p = state.palette();
     let l = state.locale();
     let item = |key, label: Text, glyph| MenuItem {
@@ -98,7 +118,30 @@ fn profile_actions(state: &AppState, signed_in: bool) -> El {
             },
             p,
             |s: &mut AppState| s.navigate(Route::Settings),
+        ));
+    let actions = if let Some(url) = account_url {
+        let url = url.to_owned();
+        actions.child(menu_row(
+            MenuItem {
+                trailing: Some("↗".to_owned()),
+                ..item(
+                    "profile-account-btn",
+                    l.t("common.account_settings"),
+                    &icons::EXTERNAL_LINK,
+                )
+            },
+            p,
+            move |s: &mut AppState| {
+                if let Err(err) = claveso_platform::open_browser(&url) {
+                    s.banner = Some(Banner::Error(err.message(s.locale())));
+                }
+                s.popover = None;
+            },
         ))
+    } else {
+        actions
+    };
+    let actions = actions
         .child(menu_row(
             MenuItem {
                 trailing: Some("?".to_owned()),

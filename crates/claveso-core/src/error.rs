@@ -72,6 +72,10 @@ pub enum CoreError {
     #[error("automatic audio quality is not offered by the server")]
     AutoUnavailable,
 
+    /// Platform integration failed.
+    #[error("platform error: {0}")]
+    Platform(String),
+
     /// Autoplay requires this device to join Connect first.
     #[error("join Connect before requesting autoplay")]
     NotConnected,
@@ -132,6 +136,7 @@ impl CoreError {
             Self::ProfileUnavailable { profile } => ("error.profile_unavailable", Some(profile)),
             Self::NoCompatibleFormat => ("error.no_compatible_format", None),
             Self::AutoUnavailable => ("error.auto_unavailable", None),
+            Self::Platform(detail) => ("error.platform", Some(detail)),
             Self::NotConnected => ("error.not_connected", None),
             Self::QueueFull => ("error.queue_full", None),
             Self::QueueForbidden => ("error.queue_forbidden", None),
@@ -178,6 +183,7 @@ mod tests {
             CoreError::ProfileUnavailable { profile: detail() },
             CoreError::NoCompatibleFormat,
             CoreError::AutoUnavailable,
+            CoreError::Platform(detail()),
             CoreError::NotConnected,
             CoreError::QueueFull,
             CoreError::QueueForbidden,

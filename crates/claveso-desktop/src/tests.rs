@@ -17,12 +17,12 @@ mod tracks;
 
 use claveso_core::protocol::{Id, SessionCommand};
 use claveso_core::testing::FakeServer;
-use claveso_core::{Command, CoreError, CoreHandle, page_query};
+use claveso_core::{Command, CoreError, CoreHandle, Event, page_query};
 use rune::{ChromeInsets, Env, Runtime, TextEdit};
 
 use crate::fixtures::{fixtures, start_fake_core, start_fake_core_with_audio};
 use crate::shell;
-use crate::state::{AppState, COVER_LARGE, COVER_THUMB, Detail, Modal, Popover, Route};
+use crate::state::{AppState, Banner, COVER_LARGE, COVER_THUMB, Detail, Modal, Popover, Route};
 use crate::theme::ThemeVariant;
 
 fn mount_headless_app_with(
@@ -218,6 +218,7 @@ fn headless_rune_desktop_sign_in_browse_play_song_and_transfer() -> Result<(), S
     assert_eq!(rt.state.popover, Some(Popover::Profile));
     assert!(rt.find("profile-popover").is_some());
     assert!(rt.find("profile-add-btn").is_some());
+    assert!(rt.find("profile-account-btn").is_some());
     assert!(rt.find("profile-signout-btn").is_some());
 
     tap(&mut rt, "profile-theme-btn")?;
@@ -1151,5 +1152,88 @@ fn devices_popover_and_storage_settings_fit_and_drive_core_across_window_sizes()
         core.shutdown();
         let _ = std::fs::remove_dir_all(&root);
     }
+    Ok(())
+}
+
+#[test]
+fn route_entry_reloads_lists_and_missing_details_return_with_errors() -> Result<(), String> {
+    let (mut rt, core, server, root) = signed_in_app()?;
+    assert!(wait_state(&mut rt, |s| !s.library.albums.is_empty()
+        && !s.library.artists.is_empty()
+        && !s.library.tracks.is_empty()));
+    let albums_before = server.album_fetches.load(Ordering::SeqCst);
+    let artists_before = server.artist_fetches.load(Ordering::SeqCst);
+    let tracks_before = server.track_page_fetches.load(Ordering::SeqCst);
+
+    rt.state.navigate(Route::Albums);
+    assert!(
+        wait_state(&mut rt, |s| {
+            s.route == Route::Albums && !s.library.albums.is_empty()
+        }),
+        "expected Albums route"
+    );
+    assert!(
+        wait_state(&mut rt, |_| {
+            server.album_fetches.load(Ordering::SeqCst) > albums_before
+        }),
+        "re-entering Albums must reload the list"
+    );
+
+    rt.state.navigate(Route::Home);
+    assert!(
+        wait_state(&mut rt, |_| {
+            server.album_fetches.load(Ordering::SeqCst) > albums_before + 1
+                && server.artist_fetches.load(Ordering::SeqCst) > artists_before
+                && server.track_page_fetches.load(Ordering::SeqCst) > tracks_before
+        }),
+        "returning Home must reload the library lists"
+    );
+
+    for (route, fallback, key) in [
+        (
+            Route::AlbumDetail(Id::from(55)),
+            Route::Albums,
+            "common.album_missing",
+        ),
+        (
+            Route::ArtistDetail(Id::from(10)),
+            Route::Artists,
+            "common.artist_missing",
+        ),
+        (
+            Route::PlaylistDetail(Id::from(300)),
+            Route::Playlists,
+            "common.playlist_missing",
+        ),
+        (
+            Route::SongDetail(Id::from(101)),
+            Route::Tracks,
+            "common.track_missing",
+        ),
+    ] {
+        rt.state.navigate(route);
+        rt.invalidate();
+        let request = rt
+            .state
+            .pending
+            .detail
+            .ok_or_else(|| format!("missing detail request for {route:?}"))?;
+        rt.state.apply_event(Event::Error {
+            request_id: Some(request),
+            error: CoreError::NotFound("gone".to_owned()),
+        });
+        rt.invalidate();
+        let expected = rt.state.locale().t(key).to_string();
+        assert_eq!(rt.state.route, fallback);
+        assert!(
+            matches!(&rt.state.banner, Some(Banner::Error(text)) if *text == expected),
+            "missing detail must show {key}: {:?}",
+            rt.state.banner
+        );
+        assert!(matches!(rt.state.library.detail, Detail::None));
+    }
+
+    core.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }

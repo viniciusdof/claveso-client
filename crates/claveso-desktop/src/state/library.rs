@@ -442,15 +442,14 @@ impl AppState {
         if request_id.is_some() && request_id == self.pending.sign_in {
             self.pending.sign_in = None;
         }
-        if let (Some(request), Route::PlaylistDetail(id)) = (request_id, self.route)
+        if let Some(request) = request_id
             && self.pending.detail == Some(request)
             && matches!(error, CoreError::NotFound(_))
+            && let Some((fallback, key)) = missing_detail_target(self.route)
         {
             self.pending.detail = None;
-            self.leave_missing_playlist(id);
-            self.banner = Some(Banner::Error(
-                self.locale().t("common.playlist_missing").into(),
-            ));
+            self.leave_missing_detail(self.route, fallback);
+            self.banner = Some(Banner::Error(self.locale().t(key).into()));
             return;
         }
         self.banner = Some(Banner::Error(error.message(self.locale())));
@@ -851,6 +850,16 @@ impl AppState {
             self.covers
                 .request(self.core.as_ref(), ImageOwner::Album, album_ref.id, size);
         }
+    }
+}
+
+fn missing_detail_target(route: Route) -> Option<(Route, &'static str)> {
+    match route {
+        Route::AlbumDetail(_) => Some((Route::Albums, "common.album_missing")),
+        Route::ArtistDetail(_) => Some((Route::Artists, "common.artist_missing")),
+        Route::PlaylistDetail(_) => Some((Route::Playlists, "common.playlist_missing")),
+        Route::SongDetail(_) => Some((Route::Tracks, "common.track_missing")),
+        _ => None,
     }
 }
 

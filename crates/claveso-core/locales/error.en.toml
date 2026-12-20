@@ -14,6 +14,7 @@ playlist_read_only = "this playlist is synced from a library file and is read-on
 profile_unavailable = "transcode profile \"%{detail}\" is no longer offered; using Original"
 no_compatible_format = "no compatible audio format is available for this track"
 auto_unavailable = "automatic audio quality is not offered by the server"
+platform = "platform error: %{detail}"
 not_connected = "join Connect before requesting autoplay"
 queue_full = "the queue is full"
 queue_forbidden = "your role in this session cannot change the queue"
