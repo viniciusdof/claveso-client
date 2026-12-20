@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use claveso_core::i18n::Locale;
 use claveso_core::protocol::{
     Favorite, FavoriteKind, Id, Invitation, Invitations, MemberRole, Playback, Repeat, ReplayGain,
-    SessionCommand, SessionMember, SessionState, Waveform,
+    SessionCommand, SessionMember, SessionState, TranscodeProfile, Waveform,
 };
 use claveso_core::testing::{
     FakeAudioBackend, FakeMediaControls, FakeServer, Fixtures, ManualClock, album, album_detail,
@@ -19,8 +19,8 @@ use claveso_core::theme::ThemeVariant;
 use claveso_core::{
     AudioBackend, AudioEvent, AudioQuality, AuthState, ClientFlavor, Command, ConnectStatus, Core,
     CoreConfig, CoreError, CoreHandle, Event, InMemorySecretStore, LibraryFilter, MAX_PREAMP_DB,
-    MediaCommand, MediaControls, OutputDevice, OutputKind, PlatformAdapters, ProfileId,
-    ReplayGainMode, SecretKey, SecretStore, SecretString, page_query, tracks_query,
+    MediaCommand, MediaControls, OutputDevice, OutputKind, PlatformAdapters, PlaylistExt,
+    ProfileId, ReplayGainMode, SecretKey, SecretStore, SecretString, page_query, tracks_query,
 };
 use uuid::Uuid;
 
@@ -1455,8 +1455,11 @@ type PlaylistHarness = (
 );
 
 fn signed_in_playlist_core() -> Result<PlaylistHarness, CoreError> {
+    signed_in_playlist_core_on(FakeServer::new(playlist_fixtures()))
+}
+
+fn signed_in_playlist_core_on(server: Arc<FakeServer>) -> Result<PlaylistHarness, CoreError> {
     let root = std::env::temp_dir().join(format!("claveso-core-playlist-{}", Uuid::new_v4()));
-    let server = FakeServer::new(playlist_fixtures());
     let config =
         CoreConfig::builder(ClientFlavor::Tui, root.join("data"), root.join("cache")).build()?;
     let adapters = PlatformAdapters::builder(Arc::new(InMemorySecretStore::default()))
@@ -1477,6 +1480,77 @@ fn signed_in_playlist_core() -> Result<PlaylistHarness, CoreError> {
         core.snapshot().connect.status == ConnectStatus::Connected
     }));
     Ok((core, events, server, root))
+}
+
+#[test]
+fn synced_playlist_is_read_only_and_reloads_library_changes() -> Result<(), CoreError> {
+    let base = playlist_fixtures();
+    let tracks = base.album_details[0].tracks.clone();
+    let mut synced = playlist(301, "Road Trip", &tracks);
+    synced.playlist.library_id = Some(Id::from(1));
+    synced.playlist.source_path = Some("road.m3u".to_owned());
+    let server = FakeServer::new(Fixtures {
+        playlists: vec![synced.clone()],
+        ..base
+    });
+    let (core, events, server, root) = signed_in_playlist_core_on(server)?;
+    let id = Id::from(301);
+
+    let load = core.dispatch(Command::LoadPlaylist { id });
+    let loaded = wait_event(
+        &events,
+        |e| matches!(e, Event::PlaylistLoaded { request_id, .. } if *request_id == load),
+    );
+    assert!(
+        matches!(loaded, Some(Event::PlaylistLoaded { detail, .. }) if detail.playlist.is_read_only())
+    );
+
+    for command in [
+        Command::RenamePlaylist {
+            id,
+            name: "Renamed".to_owned(),
+        },
+        Command::DeletePlaylist { id },
+        Command::AddToPlaylist {
+            id,
+            tracks: vec![Id::from(101)],
+        },
+    ] {
+        let request = core.dispatch(command);
+        assert!(
+            wait_event(&events, |e| matches!(
+                e,
+                Event::Error { request_id: Some(r), error: CoreError::PlaylistReadOnly }
+                    if *r == request
+            ))
+            .is_some()
+        );
+    }
+
+    synced.playlist.name = "Road Trip 2".to_owned();
+    server.replace_playlist(synced);
+    let reload = core.dispatch(Command::LoadPlaylist { id });
+    let reloaded = wait_event(
+        &events,
+        |e| matches!(e, Event::PlaylistLoaded { request_id, .. } if *request_id == reload),
+    );
+    assert!(
+        matches!(reloaded, Some(Event::PlaylistLoaded { detail, .. }) if detail.playlist.name == "Road Trip 2")
+    );
+
+    server.remove_playlist(id);
+    let gone = core.dispatch(Command::LoadPlaylist { id });
+    assert!(
+        wait_event(&events, |e| matches!(
+            e,
+            Event::Error { request_id: Some(r), error: CoreError::NotFound(_) } if *r == gone
+        ))
+        .is_some()
+    );
+
+    core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
 }
 
 #[test]
@@ -1908,6 +1982,138 @@ fn unavailable_transcode_profile_is_reset_after_sign_in() -> Result<(), CoreErro
 }
 
 #[test]
+fn removed_transcode_profile_refreshes_server_info_and_falls_back_to_original()
+-> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-profile-drop-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+    let events = h.core.subscribe();
+    let _ = h.core.dispatch(Command::SetAudioQuality {
+        quality: AudioQuality::Transcode {
+            profile: "opus-128".to_owned(),
+        },
+    });
+    assert!(wait_until(|| matches!(
+        h.core.snapshot().playback.audio_quality,
+        AudioQuality::Transcode { .. }
+    )));
+
+    h.server.set_transcode_profiles(vec![TranscodeProfile {
+        id: "aac-256".to_owned(),
+        codec: "aac".to_owned(),
+        container: "adts".to_owned(),
+        bitrate_kbps: 256,
+    }]);
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 0,
+    });
+    assert!(
+        wait_until(|| h.audio.loaded_tracks() == vec![Id::from(101)]),
+        "the fallback direct stream must start playing"
+    );
+    assert_eq!(
+        h.core.snapshot().playback.audio_quality,
+        AudioQuality::Original
+    );
+    assert!(
+        matches!(
+            &h.core.snapshot().auth,
+            AuthState::SignedIn { server_info, .. }
+                if server_info.transcode_profiles.len() == 1
+                    && server_info.transcode_profiles[0].id == "aac-256"
+        ),
+        "the refreshed profile list must reach the snapshot"
+    );
+    assert!(h.server.transcode_calls.lock().is_ok_and(|calls| {
+        calls
+            .iter()
+            .any(|(id, profile, _)| *id == Id::from(101) && profile == "opus-128")
+    }));
+    assert!(
+        wait_event(&events, |event| matches!(
+            event,
+            Event::Error { request_id: None, error: CoreError::ProfileUnavailable { profile } }
+                if profile == "opus-128"
+        ))
+        .is_some(),
+        "the reset must emit the localized profile notice"
+    );
+
+    let request = h.core.dispatch(Command::SetAudioQuality {
+        quality: AudioQuality::Transcode {
+            profile: "opus-128".to_owned(),
+        },
+    });
+    assert!(
+        wait_event(&events, |event| matches!(
+            event,
+            Event::Error { request_id: Some(id), error: CoreError::InvalidConfig(_) }
+                if *id == request
+        ))
+        .is_some(),
+        "the removed profile must stay unselectable after the refresh"
+    );
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn profile_fallback_still_seeks_and_resets_when_info_refresh_fails() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-profile-seek-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+    let events = h.core.subscribe();
+    let _ = h.core.dispatch(Command::SetAudioQuality {
+        quality: AudioQuality::Transcode {
+            profile: "opus-128".to_owned(),
+        },
+    });
+    assert!(wait_until(|| matches!(
+        h.core.snapshot().playback.audio_quality,
+        AudioQuality::Transcode { .. }
+    )));
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 0,
+    });
+    assert!(wait_until(|| h.audio.loaded_tracks() == vec![Id::from(101)]));
+
+    h.server.set_transcode_profiles(Vec::new());
+    h.server.fail_info.store(true, Ordering::SeqCst);
+    h.listen_for(25);
+    let _ = h.core.dispatch(Command::Seek {
+        position_ms: 45_000,
+    });
+    assert!(
+        wait_until(|| h.audio.seeks().contains(&(Id::from(101), 45_000))),
+        "the direct fallback must seek to the requested position"
+    );
+    assert_eq!(
+        h.core.snapshot().playback.audio_quality,
+        AudioQuality::Original
+    );
+    assert!(
+        wait_event(&events, |event| matches!(
+            event,
+            Event::Error { request_id: None, error: CoreError::ProfileUnavailable { profile } }
+                if profile == "opus-128"
+        ))
+        .is_some(),
+        "the reset must be reported even when refreshing server info fails"
+    );
+    assert!(h.server.transcode_calls.lock().is_ok_and(|calls| {
+        calls
+            .iter()
+            .any(|(id, profile, ms)| *id == Id::from(101) && profile == "opus-128" && *ms == 45_000)
+    }));
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn relative_preamp_and_theme_commands_compound() -> Result<(), CoreError> {
     let root = std::env::temp_dir().join(format!("claveso-core-relative-{}", Uuid::new_v4()));
     let h = start_signed_in_core(&root)?;
@@ -2107,6 +2313,76 @@ fn jam_commands_update_invitations_and_roles() -> Result<(), CoreError> {
             .iter()
             .any(|call| call.starts_with("invite:carol:"))
     );
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn invite_accepts_unknown_usernames_and_reports_rate_limits() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-jam-rate-{}", Uuid::new_v4()));
+    let server = FakeServer::new(jam_fixtures());
+    let h = start_signed_in_core_on(&root, Arc::clone(&server), None)?;
+    let events = h.core.subscribe();
+
+    let invite = h.core.dispatch(Command::InviteToSession {
+        username: "nobody-by-that-name".to_owned(),
+        role: MemberRole::Contributor,
+    });
+    assert!(
+        wait_event(&events, |event| matches!(
+            event,
+            Event::JamUpdated { request_id } if *request_id == invite
+        ))
+        .is_some(),
+        "an unknown username must succeed with the synthetic invitation"
+    );
+    assert!(
+        h.core
+            .snapshot()
+            .connect
+            .invitations
+            .sent
+            .iter()
+            .any(|invitation| invitation.to == "nobody-by-that-name")
+    );
+    assert!(server.jam_calls.lock().is_ok_and(|calls| {
+        calls
+            .iter()
+            .any(|call| call == "invite:nobody-by-that-name:Contributor")
+    }));
+
+    server.rate_limit_invites.store(true, Ordering::SeqCst);
+    let limited = h.core.dispatch(Command::InviteToSession {
+        username: "another-user".to_owned(),
+        role: MemberRole::Contributor,
+    });
+    assert!(
+        wait_event(&events, |event| matches!(
+            event,
+            Event::Error {
+                request_id: Some(id),
+                error: CoreError::RateLimited { retry_after: Some(wait) },
+            } if *id == limited && *wait == Duration::from_secs(60)
+        ))
+        .is_some(),
+        "a 429 must surface as RateLimited with its retry-after"
+    );
+    assert!(
+        h.core
+            .snapshot()
+            .connect
+            .invitations
+            .sent
+            .iter()
+            .all(|invitation| invitation.to != "another-user")
+    );
+    assert!(server.jam_calls.lock().is_ok_and(|calls| {
+        !calls
+            .iter()
+            .any(|call| call.starts_with("invite:another-user"))
+    }));
+
     h.core.shutdown();
     let _ = fs::remove_dir_all(&root);
     Ok(())

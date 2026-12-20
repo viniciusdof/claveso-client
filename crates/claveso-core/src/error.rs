@@ -53,6 +53,21 @@ pub enum CoreError {
     #[error("changed elsewhere; reloaded the latest version")]
     Conflict,
 
+    /// Playlist is synced read-only from a library file.
+    #[error("this playlist is synced from a library file and is read-only")]
+    PlaylistReadOnly,
+
+    /// Selected transcode profile is no longer offered by the server.
+    #[error("transcode profile \"{profile}\" is no longer offered; using Original")]
+    ProfileUnavailable {
+        /// Profile identifier the server rejected.
+        profile: String,
+    },
+
+    /// No compatible direct format or transcode profile is available for the track.
+    #[error("no compatible audio format is available for this track")]
+    NoCompatibleFormat,
+
     /// Server rate-limited the client.
     #[error("rate limited")]
     RateLimited {
@@ -97,6 +112,9 @@ impl CoreError {
             Self::SignInIncomplete => ("error.sign_in_incomplete", None),
             Self::EntryUnavailable => ("error.entry_unavailable", None),
             Self::Conflict => ("error.conflict", None),
+            Self::PlaylistReadOnly => ("error.playlist_read_only", None),
+            Self::ProfileUnavailable { profile } => ("error.profile_unavailable", Some(profile)),
+            Self::NoCompatibleFormat => ("error.no_compatible_format", None),
             Self::RateLimited { .. } => ("error.rate_limited", None),
             Self::Server(detail) => ("error.server", Some(detail)),
             Self::Audio(detail) => ("error.audio", Some(detail)),
@@ -136,6 +154,9 @@ mod tests {
             CoreError::SignInIncomplete,
             CoreError::EntryUnavailable,
             CoreError::Conflict,
+            CoreError::PlaylistReadOnly,
+            CoreError::ProfileUnavailable { profile: detail() },
+            CoreError::NoCompatibleFormat,
             CoreError::RateLimited { retry_after: None },
             CoreError::Server(detail()),
             CoreError::Audio(detail()),

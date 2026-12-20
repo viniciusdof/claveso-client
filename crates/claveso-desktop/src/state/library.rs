@@ -237,19 +237,7 @@ impl AppState {
                     self.modal = None;
                 }
             }
-            Event::Error { request_id, error } => {
-                self.tracks_loading = false;
-                if request_id.is_some_and(|id| self.covers.take_failed(id)) {
-                    return;
-                }
-                if self.fail_smart_request(request_id, &error) {
-                    return;
-                }
-                if request_id.is_some() && request_id == self.pending.sign_in {
-                    self.pending.sign_in = None;
-                }
-                self.banner = Some(Banner::Error(error.message(self.locale())));
-            }
+            Event::Error { request_id, error } => self.handle_error(request_id, &error),
             Event::AlbumsLoaded { .. }
             | Event::ArtistsLoaded { .. }
             | Event::PlaylistsLoaded { .. }
@@ -257,6 +245,31 @@ impl AppState {
             | Event::FavoritesLoaded { .. }
             | Event::HistoryLoaded { .. } => {}
         }
+    }
+
+    fn handle_error(&mut self, request_id: Option<RequestId>, error: &CoreError) {
+        self.tracks_loading = false;
+        if request_id.is_some_and(|id| self.covers.take_failed(id)) {
+            return;
+        }
+        if self.fail_smart_request(request_id, error) {
+            return;
+        }
+        if request_id.is_some() && request_id == self.pending.sign_in {
+            self.pending.sign_in = None;
+        }
+        if let (Some(request), Route::PlaylistDetail(id)) = (request_id, self.route)
+            && self.pending.detail == Some(request)
+            && matches!(error, CoreError::NotFound(_))
+        {
+            self.pending.detail = None;
+            self.leave_missing_playlist(id);
+            self.banner = Some(Banner::Error(
+                self.locale().t("common.playlist_missing").into(),
+            ));
+            return;
+        }
+        self.banner = Some(Banner::Error(error.message(self.locale())));
     }
 
     fn handle_jam_updated(&mut self) {

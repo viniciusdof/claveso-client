@@ -468,8 +468,19 @@ impl ServerGateway for SdkGateway {
             .client
             .transcode(track_id, profile, start_ms)
             .await
-            .map_err(map_sdk_error)?;
+            .map_err(|err| map_transcode_error(err, profile))?;
         Ok(spawn_stream_reader(track_id, start_ms, stream))
+    }
+}
+
+fn map_transcode_error(err: SdkError, profile: &str) -> CoreError {
+    match err {
+        SdkError::Api { status: 400, error } if error.code == "invalid_profile" => {
+            CoreError::ProfileUnavailable {
+                profile: profile.to_owned(),
+            }
+        }
+        other => map_sdk_error(other),
     }
 }
 
@@ -485,8 +496,78 @@ pub(crate) fn map_sdk_error(err: SdkError) -> CoreError {
             CoreError::Disconnected(err.to_string())
         }
         SdkError::Api { status: 409, .. } => CoreError::Conflict,
+        SdkError::Api { status: 403, error } if error.code == "read_only" => {
+            CoreError::PlaylistReadOnly
+        }
+        SdkError::Api { status: 406, .. } => CoreError::NoCompatibleFormat,
         SdkError::Api { status, error } => {
             CoreError::Server(format!("HTTP {status}: {}", error.message))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use claveso_sdk::protocol::ApiError;
+
+    use super::*;
+
+    fn api_error(status: u16, code: &str) -> SdkError {
+        SdkError::Api {
+            status,
+            error: ApiError {
+                code: code.to_owned(),
+                message: "detail".to_owned(),
+                details: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn read_only_playlist_error_maps_to_localized_kind() {
+        assert_eq!(
+            map_sdk_error(api_error(403, "read_only")),
+            CoreError::PlaylistReadOnly
+        );
+        assert!(matches!(
+            map_sdk_error(api_error(403, "forbidden")),
+            CoreError::Server(_)
+        ));
+    }
+
+    #[test]
+    fn rate_limited_error_keeps_retry_after() {
+        let error = SdkError::RateLimited {
+            error: ApiError {
+                code: "rate_limited".to_owned(),
+                message: "too many invitations".to_owned(),
+                details: Vec::new(),
+            },
+            retry_after: Some(std::time::Duration::from_secs(30)),
+        };
+        assert_eq!(
+            map_sdk_error(error),
+            CoreError::RateLimited {
+                retry_after: Some(std::time::Duration::from_secs(30)),
+            }
+        );
+    }
+
+    #[test]
+    fn stream_errors_map_to_distinct_kinds() {
+        assert_eq!(
+            map_transcode_error(api_error(400, "invalid_profile"), "opus-128"),
+            CoreError::ProfileUnavailable {
+                profile: "opus-128".to_owned(),
+            }
+        );
+        assert_eq!(
+            map_sdk_error(api_error(406, "no_compatible_format")),
+            CoreError::NoCompatibleFormat
+        );
+        assert!(matches!(
+            map_sdk_error(api_error(503, "transcode_unavailable")),
+            CoreError::Server(_)
+        ));
     }
 }

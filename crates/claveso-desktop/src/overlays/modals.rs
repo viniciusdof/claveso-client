@@ -1,3 +1,4 @@
+use claveso_core::PlaylistExt;
 use claveso_core::format as fmt;
 use claveso_core::protocol::Id;
 use rune::{El, col, el, icon, row, text};
@@ -293,7 +294,7 @@ pub(super) fn add_to_playlist(state: &AppState) -> El {
         .library
         .playlists
         .iter()
-        .filter(|pl| pl.rules.is_none())
+        .filter(|pl| pl.rules.is_none() && !pl.is_read_only())
         .fold(col().gap(space::XS).child(new_row), |acc, pl| {
             let pl_id = pl.id;
             acc.child(

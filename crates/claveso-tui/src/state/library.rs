@@ -4,8 +4,8 @@ use claveso_core::protocol::{
     Favorite, FavoriteKind, Id, Page, PlaylistDetail, SearchQuery, Track,
 };
 use claveso_core::{
-    AuthState, Command, Event, absorb_page, absorb_search, album_query, artist_query,
-    next_page_offset, next_search_offset, page_query,
+    AuthState, Command, CoreError, Event, RequestId, absorb_page, absorb_search, album_query,
+    artist_query, next_page_offset, next_search_offset, page_query,
 };
 
 use super::{AppState, Banner, Detail, Library, Modal, Pending, Route, SEARCH_LIMIT};
@@ -261,16 +261,7 @@ impl AppState {
                     self.set_banner(Banner::Info(self.locale().t("common.signed_in").into()));
                 }
             }
-            Event::Error { request_id, error } => {
-                self.tracks_loading = false;
-                if self.fail_smart_request(request_id, &error) {
-                    return;
-                }
-                if request_id.is_some() && request_id == self.pending.sign_in {
-                    self.pending.sign_in = None;
-                }
-                self.set_banner(Banner::Error(error.message(self.locale())));
-            }
+            Event::Error { request_id, error } => self.handle_error(request_id, &error),
             Event::CoverReady { .. }
             | Event::AlbumsLoaded { .. }
             | Event::ArtistsLoaded { .. }
@@ -279,6 +270,28 @@ impl AppState {
             | Event::TracksLoaded { .. }
             | Event::FavoritesLoaded { .. } => {}
         }
+    }
+
+    fn handle_error(&mut self, request_id: Option<RequestId>, error: &CoreError) {
+        self.tracks_loading = false;
+        if self.fail_smart_request(request_id, error) {
+            return;
+        }
+        if request_id.is_some() && request_id == self.pending.sign_in {
+            self.pending.sign_in = None;
+        }
+        if let (Some(request), Route::PlaylistDetail(id)) = (request_id, self.route)
+            && self.pending.detail == Some(request)
+            && matches!(error, CoreError::NotFound(_))
+        {
+            self.pending.detail = None;
+            self.leave_missing_playlist(id);
+            self.set_banner(Banner::Error(
+                self.locale().t("common.playlist_missing").into(),
+            ));
+            return;
+        }
+        self.set_banner(Banner::Error(error.message(self.locale())));
     }
 
     fn apply_favorite(&mut self, kind: FavoriteKind, id: Id, favorite: bool) {

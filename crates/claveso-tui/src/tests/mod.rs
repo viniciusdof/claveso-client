@@ -10,6 +10,7 @@ mod requests;
 mod settings;
 mod smart;
 mod snapshot;
+mod synced;
 mod tracks;
 mod waveform;
 
@@ -49,8 +50,14 @@ fn wait_frame(app: &TestApp, timeout: Duration, mut pred: impl FnMut(&str) -> bo
 fn mount_test_tui(
     remote_mode: bool,
 ) -> Result<(TestApp, CoreHandle, Arc<FakeServer>, PathBuf), CoreError> {
+    mount_test_tui_with(FakeServer::new(fixtures()), remote_mode)
+}
+
+fn mount_test_tui_with(
+    server: Arc<FakeServer>,
+    remote_mode: bool,
+) -> Result<(TestApp, CoreHandle, Arc<FakeServer>, PathBuf), CoreError> {
     let app = TestApp::new(120, 36);
-    let server = FakeServer::new(fixtures());
     let (wakeup, pending) = app::build_wakeup(app.proxy());
     let (core, root) = start_fake_core(&server, remote_mode, wakeup)?;
     let _tui = app::mount(&app, core.clone(), pending, remote_mode, ThemeVariant::Dark);

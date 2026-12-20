@@ -179,7 +179,7 @@ impl CoreActor {
             }
             if position_ms > 0
                 && matches!(
-                    snapshot.playback.audio_quality,
+                    self.shared.snapshot_arc().playback.audio_quality,
                     crate::AudioQuality::Original
                 )
             {
@@ -225,6 +225,22 @@ impl CoreActor {
     }
 
     async fn open_stream(
+        &mut self,
+        gateway: &Arc<dyn ServerGateway>,
+        track_id: Id,
+        start_ms: u64,
+    ) -> Result<AudioSource, CoreError> {
+        match self.open_stream_planned(gateway, track_id, start_ms).await {
+            Err(CoreError::ProfileUnavailable { profile }) => {
+                let _ = self.refresh_server_info().await;
+                self.reset_quality_to_original(profile);
+                self.open_stream_planned(gateway, track_id, start_ms).await
+            }
+            other => other,
+        }
+    }
+
+    async fn open_stream_planned(
         &self,
         gateway: &Arc<dyn ServerGateway>,
         track_id: Id,

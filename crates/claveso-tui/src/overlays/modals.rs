@@ -1,3 +1,4 @@
+use claveso_core::PlaylistExt;
 use claveso_core::format as fmt;
 use claveso_core::protocol::Id;
 
@@ -144,7 +145,7 @@ pub(super) fn add_to_playlist(state: &AppState) -> OverlayView {
             .library
             .playlists
             .iter()
-            .filter(|pl| pl.rules.is_none())
+            .filter(|pl| pl.rules.is_none() && !pl.is_read_only())
             .map(|pl| {
                 Row::new(
                     pl.name.clone(),

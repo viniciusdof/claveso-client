@@ -140,6 +140,14 @@ impl AppState {
         }
     }
 
+    /// Leaves a playlist detail whose playlist disappeared on the server.
+    pub(super) fn leave_missing_playlist(&mut self, id: Id) {
+        self.history_stack
+            .retain(|(r, _)| *r != Route::PlaylistDetail(id));
+        self.enter_route(Route::Playlists, 0);
+        self.load_route();
+    }
+
     fn enter_route(&mut self, route: Route, selected: usize) {
         self.route = route;
         self.selected = selected;
@@ -161,7 +169,9 @@ impl AppState {
             Route::AlbumDetail(id) => Some(self.request(Command::LoadAlbum { id })),
             Route::Artists => self.request_artists(),
             Route::ArtistDetail(id) => Some(self.request(Command::LoadArtist { id })),
-            Route::Playlists => self.request_playlists(),
+            Route::Playlists => Some(self.request(Command::LoadPlaylists {
+                query: page_query(None),
+            })),
             Route::PlaylistDetail(id) => Some(self.request(Command::LoadPlaylist { id })),
             Route::SongDetail(id) => {
                 self.dispatch(Command::LoadLyrics { track_id: id });

@@ -78,6 +78,7 @@ pub fn artist(id: i64, name: &str) -> Artist {
         name: name.to_owned(),
         sort_name: None,
         musicbrainz_id: None,
+        has_image: false,
         favorite: false,
     }
 }
@@ -163,6 +164,8 @@ pub fn playlist(id: i64, name: &str, tracks: &[Track]) -> PlaylistDetail {
             created_at: 1,
             updated_at: 1,
             rules: None,
+            library_id: None,
+            source_path: None,
         },
         entries: tracks
             .iter()

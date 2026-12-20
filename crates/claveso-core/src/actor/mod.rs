@@ -31,7 +31,7 @@ use crate::ports::{
 };
 use crate::settings::SettingsStore;
 use crate::storage::LocalStore;
-use crate::{Command, CoreError, Event, RequestId};
+use crate::{AuthState, Command, CoreError, Event, RequestId};
 
 const HISTORY_FLUSH_INTERVAL: Duration = Duration::from_secs(30);
 const INTERNAL_CHANNEL_CAPACITY: usize = 64;
@@ -323,6 +323,10 @@ impl CoreActor {
         let AudioQuality::Transcode { profile } = quality else {
             return;
         };
+        self.reset_quality_to_original(profile);
+    }
+
+    fn reset_quality_to_original(&mut self, profile: String) {
         if let Err(err) = self
             .settings
             .update(|settings| settings.set_quality(&AudioQuality::Original))
@@ -333,12 +337,21 @@ impl CoreActor {
         self.shared.update_snapshot(|snapshot| {
             snapshot.playback.audio_quality = AudioQuality::Original;
         });
-        self.emit_error(
-            None,
-            CoreError::InvalidConfig(format!(
-                "transcode profile \"{profile}\" is no longer offered; using Original"
-            )),
-        );
+        self.emit_error(None, CoreError::ProfileUnavailable { profile });
+    }
+
+    async fn refresh_server_info(&mut self) -> Result<(), CoreError> {
+        let Some(gateway) = self.active_gateway.clone() else {
+            return Err(CoreError::Disconnected("not signed in".to_owned()));
+        };
+        let info = gateway.info().await?;
+        self.server_info = Some(info.clone());
+        self.shared.update_snapshot(|snapshot| {
+            if let AuthState::SignedIn { server_info, .. } = &mut snapshot.auth {
+                **server_info = info;
+            }
+        });
+        Ok(())
     }
 
     fn teardown(&mut self) {

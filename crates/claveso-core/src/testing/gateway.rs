@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -8,7 +9,7 @@ use claveso_sdk::protocol::{
     HistoryEntry, HistoryReceipt, Id, Invitation, Invitations, ListQuery, Lyrics, MemberRole,
     NewHistoryEntry, Page, PageQuery, Playback, Playlist, PlaylistDetail, SearchQuery,
     SearchResults, ServerFeatures, ServerInfo, SessionMember, SignInResponse, SmartRules, Track,
-    TrackListQuery, TranscodeProfile, UserListenRule, Waveform,
+    TrackListQuery, UserListenRule, Waveform,
 };
 use claveso_sdk::{ConnectState, ConnectStatus as SdkConnectStatus};
 use tokio::sync::watch;
@@ -19,7 +20,7 @@ use super::{FAKE_COVER_ETAG, FAKE_TOKEN, playlist, renumber};
 use crate::ports::{
     AudioStreamReader, CoverPayload, GatewayConnect, GatewayFactory, ServerGateway,
 };
-use crate::{AudioSource, CoreError};
+use crate::{AudioSource, CoreError, PlaylistExt};
 
 pub(super) struct FakeGatewayFactory(pub(super) Arc<FakeServer>);
 
@@ -38,17 +39,15 @@ struct FakeGateway(Arc<FakeServer>);
 #[async_trait]
 impl ServerGateway for FakeGateway {
     async fn info(&self) -> Result<ServerInfo, CoreError> {
+        if self.0.fail_info.load(Ordering::SeqCst) {
+            return Err(CoreError::Disconnected("fake info unavailable".to_owned()));
+        }
         Ok(ServerInfo {
             name: "claveso".to_owned(),
             version: "0.1.0".to_owned(),
             api_version: "v1".to_owned(),
             connect_protocol_version: 1,
-            transcode_profiles: vec![TranscodeProfile {
-                id: "opus-128".to_owned(),
-                codec: "opus".to_owned(),
-                container: "ogg".to_owned(),
-                bitrate_kbps: 128,
-            }],
+            transcode_profiles: self.0.transcode_profiles(),
             cover_sizes: vec![256, 512],
             connectors: Vec::new(),
             features: ServerFeatures {
@@ -127,6 +126,11 @@ impl ServerGateway for FakeGateway {
     }
 
     async fn invite(&self, username: &str, role: MemberRole) -> Result<Invitation, CoreError> {
+        if self.0.rate_limit_invites.load(Ordering::SeqCst) {
+            return Err(CoreError::RateLimited {
+                retry_after: Some(Duration::from_secs(60)),
+            });
+        }
         let id = Id::from(self.0.next_invitation_id.fetch_add(1, Ordering::SeqCst));
         let session_id = self
             .0
@@ -508,7 +512,15 @@ impl ServerGateway for FakeGateway {
     }
 
     async fn delete_playlist(&self, id: Id) -> Result<(), CoreError> {
-        self.0.playlists()?.retain(|d| d.playlist.id != id);
+        let mut guard = self.0.playlists()?;
+        if guard
+            .iter()
+            .find(|d| d.playlist.id == id)
+            .is_some_and(|d| d.playlist.is_read_only())
+        {
+            return Err(CoreError::PlaylistReadOnly);
+        }
+        guard.retain(|d| d.playlist.id != id);
         Ok(())
     }
 
@@ -606,6 +618,16 @@ impl ServerGateway for FakeGateway {
     ) -> Result<AudioSource, CoreError> {
         if let Ok(mut guard) = self.0.transcode_calls.lock() {
             guard.push((track_id, profile.to_owned(), start_ms));
+        }
+        if !self
+            .0
+            .transcode_profiles()
+            .iter()
+            .any(|candidate| candidate.id == profile)
+        {
+            return Err(CoreError::ProfileUnavailable {
+                profile: profile.to_owned(),
+            });
         }
         Ok(AudioSource {
             track_id,

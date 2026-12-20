@@ -28,6 +28,19 @@ pub mod waveform;
 rust_i18n::i18n!("locales", fallback = "en");
 
 pub use claveso_sdk::protocol;
+
+/// Playlist helpers shared by frontends and fakes.
+pub trait PlaylistExt {
+    /// Whether the playlist is synced read-only from a library file.
+    fn is_read_only(&self) -> bool;
+}
+
+impl PlaylistExt for protocol::Playlist {
+    fn is_read_only(&self) -> bool {
+        self.source_path.is_some()
+    }
+}
+
 pub use command::{Command, RequestId, SecretString};
 pub use config::{
     AudioQuality, ClientFlavor, CoreConfig, CoreConfigBuilder, MAX_PREAMP_DB, MIN_PREAMP_DB,

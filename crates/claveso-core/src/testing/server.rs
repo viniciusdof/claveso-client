@@ -7,14 +7,14 @@ use claveso_sdk::ConnectState;
 use claveso_sdk::protocol::{
     Album, AlbumDetail, Artist, ArtistDetail, ConnectDevice, Favorite, FavoriteKind, HistoryEntry,
     Id, Invitations, ListenRule, Lyrics, NewHistoryEntry, Page, PlaylistDetail, PlaylistEntry,
-    SearchResults, SessionCommand, SessionState, Track, UserListenRule, Waveform,
+    SearchResults, SessionCommand, SessionState, Track, TranscodeProfile, UserListenRule, Waveform,
 };
 
 use super::gateway::FakeGatewayFactory;
 use super::{ManualClock, TINY_PNG, renumber};
-use crate::CoreError;
 use crate::clock::Clock;
 use crate::ports::GatewayFactory;
+use crate::{CoreError, PlaylistExt};
 
 /// Catalog and Connect state served by [`FakeServer`].
 #[derive(Clone)]
@@ -111,6 +111,7 @@ pub struct FakeServer {
     pub recorded_history: Mutex<Vec<NewHistoryEntry>>,
     /// `(track_id, profile, start_ms)` of every transcode request.
     pub transcode_calls: Mutex<Vec<(Id, String, u64)>>,
+    pub(super) transcode_profiles: Mutex<Vec<TranscodeProfile>>,
     /// Number of cover downloads served.
     pub cover_fetches: AtomicUsize,
     /// Favorite marks that were set or removed, in order.
@@ -129,6 +130,10 @@ pub struct FakeServer {
     pub fail_history: AtomicBool,
     /// Makes the pending invitations request fail.
     pub fail_invitations: AtomicBool,
+    /// Makes server info requests fail.
+    pub fail_info: AtomicBool,
+    /// Makes invitations answer with HTTP 429 rate limiting.
+    pub rate_limit_invites: AtomicBool,
     /// Tracks that make `record_history` reject the whole batch as invalid.
     pub rejected_history_tracks: Mutex<Vec<Id>>,
     /// Makes `tracks` fail as if the batch endpoint is unavailable.
@@ -172,6 +177,12 @@ impl FakeServer {
             connect_commands: Arc::new(Mutex::new(Vec::new())),
             recorded_history: Mutex::new(Vec::new()),
             transcode_calls: Mutex::new(Vec::new()),
+            transcode_profiles: Mutex::new(vec![TranscodeProfile {
+                id: "opus-128".to_owned(),
+                codec: "opus".to_owned(),
+                container: "ogg".to_owned(),
+                bitrate_kbps: 128,
+            }]),
             cover_fetches: AtomicUsize::new(0),
             favorite_writes: Mutex::new(Vec::new()),
             track_fetches: AtomicUsize::new(0),
@@ -181,6 +192,8 @@ impl FakeServer {
             signed_out: AtomicBool::new(false),
             fail_history: AtomicBool::new(false),
             fail_invitations: AtomicBool::new(false),
+            fail_info: AtomicBool::new(false),
+            rate_limit_invites: AtomicBool::new(false),
             rejected_history_tracks: Mutex::new(Vec::new()),
             fail_track_batch: AtomicBool::new(false),
             hold_album: AtomicBool::new(false),
@@ -229,6 +242,40 @@ impl FakeServer {
         }
     }
 
+    /// Replaces the transcode profiles advertised and accepted by the fake server.
+    pub fn set_transcode_profiles(&self, profiles: Vec<TranscodeProfile>) {
+        if let Ok(mut guard) = self.transcode_profiles.lock() {
+            *guard = profiles;
+        }
+    }
+
+    pub(super) fn transcode_profiles(&self) -> Vec<TranscodeProfile> {
+        self.transcode_profiles
+            .lock()
+            .map_or_else(|_| Vec::new(), |guard| guard.clone())
+    }
+
+    /// Replaces playlist `detail.playlist.id`, or adds it when absent.
+    pub fn replace_playlist(&self, detail: PlaylistDetail) {
+        if let Ok(mut guard) = self.playlists() {
+            if let Some(existing) = guard
+                .iter_mut()
+                .find(|p| p.playlist.id == detail.playlist.id)
+            {
+                *existing = detail;
+            } else {
+                guard.push(detail);
+            }
+        }
+    }
+
+    /// Removes playlist `id`, as a scan can when its file disappears.
+    pub fn remove_playlist(&self, id: Id) {
+        if let Ok(mut guard) = self.playlists() {
+            guard.retain(|p| p.playlist.id != id);
+        }
+    }
+
     pub(super) fn find_track(&self, id: Id) -> Option<Track> {
         self.fixtures
             .album_details
@@ -256,6 +303,9 @@ impl FakeServer {
             .iter_mut()
             .find(|p| p.playlist.id == id)
             .ok_or_else(|| CoreError::NotFound("playlist".to_owned()))?;
+        if detail.playlist.is_read_only() {
+            return Err(CoreError::PlaylistReadOnly);
+        }
         if detail.playlist.revision != revision {
             return Err(CoreError::Conflict);
         }

@@ -1,12 +1,12 @@
-use claveso_core::Command;
 use claveso_core::protocol::Id;
+use claveso_core::{Command, PlaylistExt};
 use opentui::prelude::*;
 
 use super::TuiApp;
 use crate::input::KeyAction;
 use crate::screens::{self, Action};
 use crate::shell::sidebar;
-use crate::state::{ArtistTab, Focus, HomeFilter, Modal, Overlay, Popover, Route, SongTab};
+use crate::state::{ArtistTab, Detail, Focus, HomeFilter, Modal, Overlay, Popover, Route, SongTab};
 
 impl TuiApp {
     pub(super) fn activate(&self, action: Action) {
@@ -193,12 +193,22 @@ impl TuiApp {
 
     fn selected_playlist(&self) -> Option<Id> {
         let row = self.selected_main_row();
-        row.as_ref()
+        let id = row
+            .as_ref()
             .and_then(|r| r.playlist.or(r.entry.map(|e| e.playlist_id)))
             .or_else(|| match self.state.borrow().route {
                 Route::PlaylistDetail(id) => Some(id),
                 _ => None,
-            })
+            })?;
+        let state = self.state.borrow();
+        let read_only = state
+            .library
+            .playlists
+            .iter()
+            .any(|p| p.id == id && p.is_read_only())
+            || matches!(&state.library.detail, Detail::Playlist(detail)
+                if detail.playlist.id == id && detail.playlist.is_read_only());
+        (!read_only).then_some(id)
     }
 
     fn delete_selected(&self) {
@@ -212,7 +222,9 @@ impl TuiApp {
                     position: slot.position,
                 });
             });
-        } else if let Some(id) = row.playlist {
+        } else if let Some(id) = row.playlist
+            && self.selected_playlist() == Some(id)
+        {
             self.activate(Action::Modal(Modal::ConfirmDeletePlaylist(id)));
         }
     }

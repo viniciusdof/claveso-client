@@ -21,9 +21,9 @@ use crate::shell;
 use crate::state::{AppState, COVER_LARGE, COVER_THUMB, Detail, Modal, Popover, Route};
 use crate::theme::ThemeVariant;
 
-fn mount_headless_app()
--> Result<(Runtime<AppState>, CoreHandle, Arc<FakeServer>, PathBuf), CoreError> {
-    let server = FakeServer::new(fixtures());
+fn mount_headless_app_with(
+    server: Arc<FakeServer>,
+) -> Result<(Runtime<AppState>, CoreHandle, Arc<FakeServer>, PathBuf), CoreError> {
     let (core, root) = start_fake_core(&server)?;
     let mut state = AppState::default();
     state.attach_image_cache(Arc::new(|| {}));
@@ -114,7 +114,12 @@ pub(crate) fn fill_smart_condition(
 type SignedInApp = (Runtime<AppState>, CoreHandle, Arc<FakeServer>, PathBuf);
 
 fn signed_in_app() -> Result<SignedInApp, String> {
-    let (mut rt, core, server, root) = mount_headless_app().map_err(|e| e.to_string())?;
+    signed_in_app_with(FakeServer::new(fixtures()))
+}
+
+fn signed_in_app_with(server: Arc<FakeServer>) -> Result<SignedInApp, String> {
+    let (mut rt, core, server, root) =
+        mount_headless_app_with(server).map_err(|e| e.to_string())?;
     assert_eq!(rt.state.modal, Some(Modal::SignIn));
     assert!(rt.find("signin-modal").is_some());
 
@@ -384,6 +389,106 @@ fn waveform_progress_draws_peaks_and_falls_back_to_the_slider() -> Result<(), St
     rt.frame(1.0 / 60.0);
     assert!(rect(&rt, "progress-bar-0").is_ok());
 
+    core.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+fn synced_playlist_fixtures() -> claveso_core::testing::Fixtures {
+    let mut base = fixtures();
+    let tracks = base.album_details[0].tracks.clone();
+    let mut synced = claveso_core::testing::playlist(310, "Library Mix", &tracks[..1]);
+    synced.playlist.library_id = Some(Id::from(1));
+    synced.playlist.source_path = Some("mix.m3u".to_owned());
+    base.playlists.push(synced);
+    base
+}
+
+#[test]
+fn synced_playlist_is_read_only_and_hidden_from_add_to_playlist() -> Result<(), String> {
+    for (w, h) in [(960.0, 640.0), (1220.0, 760.0), (1440.0, 900.0)] {
+        let server = FakeServer::new(synced_playlist_fixtures());
+        let (core, root) = start_fake_core(&server).map_err(|e| e.to_string())?;
+        let mut state = AppState::default();
+        state.attach_image_cache(Arc::new(|| {}));
+        state.attach_core(core.clone());
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(state, shell::view, (w, h), env);
+        rt.frame(0.0);
+        rt.state.sign_in.user = TextEdit::new("vinicius");
+        rt.state.sign_in.pass = TextEdit::new("secret");
+        rt.invalidate();
+        tap(&mut rt, "signin-submit")?;
+        assert!(
+            wait_state(&mut rt, |s| s.modal.is_none()
+                && s.library.playlists.iter().any(|p| p.id == Id::from(310))),
+            "expected the synced playlist after sign-in at {w}x{h}"
+        );
+
+        rt.state.navigate(Route::PlaylistDetail(Id::from(310)));
+        assert!(
+            wait_state(&mut rt, |s| matches!(
+                &s.library.detail,
+                Detail::Playlist(detail) if detail.playlist.id == Id::from(310)
+            )),
+            "expected synced playlist detail at {w}x{h}"
+        );
+        for _ in 0..4 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(
+            rt.find("playlist-play-btn").is_some(),
+            "play must stay available at {w}x{h}"
+        );
+        for key in [
+            "playlist-rename-btn",
+            "playlist-delete-btn",
+            "playlist-edit-rules-btn",
+        ] {
+            assert!(
+                rt.find(key).is_none(),
+                "read-only playlist must not show {key} at {w}x{h}"
+            );
+        }
+
+        rt.state.start_add_to_playlist(vec![Id::from(101)]);
+        rt.invalidate();
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("add-to-playlist-300").is_some());
+        assert!(
+            rt.find("add-to-playlist-310").is_none(),
+            "synced playlist must not be an add destination at {w}x{h}"
+        );
+
+        core.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    Ok(())
+}
+
+#[test]
+fn disappeared_playlist_detail_returns_to_the_list_with_an_error() -> Result<(), String> {
+    let (mut rt, core, server, root) = signed_in_app()?;
+    rt.state.navigate(Route::PlaylistDetail(Id::from(300)));
+    assert!(wait_state(&mut rt, |s| matches!(
+        &s.library.detail,
+        Detail::Playlist(detail) if detail.playlist.id == Id::from(300)
+    )));
+    server.remove_playlist(Id::from(300));
+    rt.state.navigate(Route::PlaylistDetail(Id::from(300)));
+    assert!(
+        wait_state(&mut rt, |s| {
+            let expected = s.locale().t("common.playlist_missing").to_string();
+            s.route == Route::Playlists
+                && matches!(&s.banner, Some(crate::state::Banner::Error(text)) if *text == expected)
+        }),
+        "a vanished playlist must leave its detail with a localized error"
+    );
+    assert!(matches!(rt.state.library.detail, Detail::None));
     core.shutdown();
     let _ = std::fs::remove_dir_all(&root);
     Ok(())

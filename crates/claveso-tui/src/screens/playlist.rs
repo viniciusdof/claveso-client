@@ -1,6 +1,6 @@
-use claveso_core::Command;
 use claveso_core::format as fmt;
 use claveso_core::protocol::{FavoriteKind, Id};
+use claveso_core::{Command, PlaylistExt};
 
 use super::{Action, PlaylistSlot, Row, ScreenView};
 use crate::state::{AppState, Detail, Modal};
@@ -20,43 +20,46 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
         })
     };
     let smart = detail.playlist.rules.is_some();
-    let subtitle = if smart {
-        format!(
-            "{} · {} · {}",
-            l.t("common.smart"),
-            l.count("format.tracks", detail.entries.len()),
-            fmt::duration_i64(detail.playlist.duration_ms.unwrap_or(0))
-        )
-    } else {
-        format!(
-            "{} · {}",
-            l.count("format.tracks", detail.entries.len()),
-            fmt::duration_i64(detail.playlist.duration_ms.unwrap_or(0))
-        )
-    };
+    let read_only = detail.playlist.is_read_only();
+    let mut parts = vec![
+        l.count("format.tracks", detail.entries.len()).to_string(),
+        fmt::duration_i64(detail.playlist.duration_ms.unwrap_or(0)),
+    ];
+    if smart {
+        parts.insert(0, l.t("common.smart").to_string());
+    }
+    if read_only {
+        parts.push(l.t("common.read_only").to_string());
+        if let Some(path) = &detail.playlist.source_path {
+            parts.push(path.clone());
+        }
+    }
+    let subtitle = parts.join(" · ");
     let mut out = ScreenView::new(detail.playlist.name.clone(), subtitle);
     out.rows = vec![Row::new(format!("▶ {}", l.t("common.play")), "", play(0))];
-    if smart {
+    if smart && !read_only {
         out.rows.push(Row::new(
             format!("✎ {}", l.t("common.smart_edit")),
             "",
             Action::Smart(crate::state::SmartAction::Edit(id)),
         ));
     }
-    out.rows.extend([
-        Row::new(
-            format!("✎ {}", l.t("common.rename")),
-            "",
-            Action::RenamePlaylist(id),
-        )
-        .playlist(id),
-        Row::new(
-            format!("✕ {}", l.t("common.delete")),
-            "",
-            Action::Modal(Modal::ConfirmDeletePlaylist(id)),
-        )
-        .playlist(id),
-    ]);
+    if !read_only {
+        out.rows.extend([
+            Row::new(
+                format!("✎ {}", l.t("common.rename")),
+                "",
+                Action::RenamePlaylist(id),
+            )
+            .playlist(id),
+            Row::new(
+                format!("✕ {}", l.t("common.delete")),
+                "",
+                Action::Modal(Modal::ConfirmDeletePlaylist(id)),
+            )
+            .playlist(id),
+        ]);
+    }
     let len = detail.entries.len();
     out.rows
         .extend(detail.entries.iter().enumerate().map(|(idx, entry)| {
@@ -77,7 +80,11 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
                 )
                 .track(track.id)
                 .favorite(FavoriteKind::Track, track.id, track.favorite);
-                if smart { row } else { row.entry(slot) }
+                if smart || read_only {
+                    row
+                } else {
+                    row.entry(slot)
+                }
             } else {
                 let row = Row::new(
                     format!(
@@ -88,7 +95,11 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
                     l.t("common.unavailable"),
                     Action::None,
                 );
-                if smart { row } else { row.entry(slot) }
+                if smart || read_only {
+                    row
+                } else {
+                    row.entry(slot)
+                }
             }
         }));
     out
