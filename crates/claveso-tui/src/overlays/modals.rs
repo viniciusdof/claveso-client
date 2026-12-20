@@ -78,6 +78,27 @@ pub(super) fn smart_prompt(state: &AppState) -> OverlayView {
     }
 }
 
+pub(super) fn playlist_path(state: &AppState, export: bool) -> OverlayView {
+    let l = state.snapshot.ui.locale();
+    let title = if export {
+        l.t("common.export_playlist")
+    } else {
+        l.t("common.import_playlist")
+    };
+    OverlayView {
+        title: format!(" {title} "),
+        hint: format!(
+            "[Enter] {}  [Esc] {}",
+            l.t("common.save"),
+            l.t("common.cancel")
+        ),
+        body: OverlayBody::Prompt {
+            label: l.t("common.playlist_path").to_string(),
+            value: String::new(),
+        },
+    }
+}
+
 pub(super) fn jam_invite(state: &AppState) -> OverlayView {
     let l = state.snapshot.ui.locale();
     let role = fmt::member_role(l, state.invite_role);

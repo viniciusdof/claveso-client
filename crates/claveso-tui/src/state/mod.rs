@@ -4,6 +4,7 @@ mod nav;
 pub(crate) mod smart;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -44,6 +45,8 @@ pub(crate) enum Modal {
     Genres,
     SmartRules,
     SmartPrompt,
+    ImportPlaylist,
+    ExportPlaylist(Id),
     Invite,
     Help,
 }
@@ -172,6 +175,7 @@ pub(crate) struct AppState {
     pub(crate) search_offset: i64,
     pub(crate) search_next: Option<i64>,
     pub(crate) page_filter: String,
+    pub(crate) export_target: Option<(RequestId, Id, PathBuf)>,
     pub(crate) pending_tracks: Vec<Id>,
     pub(crate) bootstrapped_profile: Option<ProfileId>,
     pub(crate) smart: SmartEditor,
@@ -323,6 +327,7 @@ impl AppState {
             search_offset: 0,
             search_next: None,
             page_filter: String::new(),
+            export_target: None,
             pending_tracks: Vec::new(),
             bootstrapped_profile: None,
             smart: SmartEditor::default(),

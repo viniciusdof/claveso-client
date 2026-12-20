@@ -5,7 +5,7 @@ use claveso_core::page_query;
 use claveso_core::protocol::FavoriteKind;
 
 use super::{Action, Row, ScreenView, play_track};
-use crate::state::{AppState, Route};
+use crate::state::{AppState, Modal, Route};
 
 pub(crate) fn empty(mut view: ScreenView, placeholder: &str) -> ScreenView {
     if view.rows.is_empty() {
@@ -150,6 +150,11 @@ pub(crate) fn playlists(state: &AppState) -> ScreenView {
     );
     let mut out = empty(out, &l.t("tui.empty.playlists").to_string());
     out.rows.push(new_smart);
+    out.rows.push(Row::new(
+        format!("⇪ {}", l.t("common.import_playlist")),
+        "",
+        Action::Modal(Modal::ImportPlaylist),
+    ));
     out
 }
 

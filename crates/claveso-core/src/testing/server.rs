@@ -127,6 +127,13 @@ pub struct FakeServer {
     pub(super) similar_tracks: Mutex<HashMap<Id, Vec<Option<Related<Track>>>>>,
     /// `(seed, limit)` of every autoplay request.
     pub autoplay_calls: Mutex<Vec<(AutoplaySeed, Option<u32>)>>,
+    /// `(name, content)` of every playlist import.
+    pub playlist_imports: Mutex<Vec<(Option<String>, String)>>,
+    /// Playlist ids exported through the fake server.
+    pub playlist_exports: Mutex<Vec<Id>>,
+    pub(super) playlist_export_text: Mutex<String>,
+    pub(super) playlist_import_error: Mutex<Option<CoreError>>,
+    pub(super) playlist_export_error: Mutex<Option<CoreError>>,
     pub(super) autoplay_tracks: Mutex<Vec<Track>>,
     pub(super) autoplay_error: Mutex<Option<CoreError>>,
     /// Number of cover downloads served.
@@ -206,6 +213,11 @@ impl FakeServer {
             autoplay_calls: Mutex::new(Vec::new()),
             autoplay_tracks: Mutex::new(Vec::new()),
             autoplay_error: Mutex::new(None),
+            playlist_imports: Mutex::new(Vec::new()),
+            playlist_exports: Mutex::new(Vec::new()),
+            playlist_export_text: Mutex::new("#EXTM3U\n".to_owned()),
+            playlist_import_error: Mutex::new(None),
+            playlist_export_error: Mutex::new(None),
             cover_fetches: AtomicUsize::new(0),
             favorite_writes: Mutex::new(Vec::new()),
             track_fetches: AtomicUsize::new(0),
@@ -284,6 +296,47 @@ impl FakeServer {
         if let Ok(mut guard) = self.similar_tracks.lock() {
             guard.insert(track_id, responses);
         }
+    }
+
+    /// Sets the M3U8 text returned by playlist export.
+    pub fn set_playlist_export_text(&self, text: &str) {
+        if let Ok(mut guard) = self.playlist_export_text.lock() {
+            text.clone_into(&mut guard);
+        }
+    }
+
+    /// Makes playlist import fail with `error`, or succeed again with `None`.
+    pub fn fail_playlist_import(&self, error: Option<CoreError>) {
+        if let Ok(mut guard) = self.playlist_import_error.lock() {
+            *guard = error;
+        }
+    }
+
+    /// Makes playlist export fail with `error`, or succeed again with `None`.
+    pub fn fail_playlist_export(&self, error: Option<CoreError>) {
+        if let Ok(mut guard) = self.playlist_export_error.lock() {
+            *guard = error;
+        }
+    }
+
+    pub(super) fn playlist_export_text(&self) -> String {
+        self.playlist_export_text
+            .lock()
+            .map_or_else(|_| String::new(), |guard| guard.clone())
+    }
+
+    pub(super) fn playlist_import_error(&self) -> Option<CoreError> {
+        self.playlist_import_error
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
+    pub(super) fn playlist_export_error(&self) -> Option<CoreError> {
+        self.playlist_export_error
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
     }
 
     /// Sets the tracks autoplay returns and appends to the fake Connect queue.

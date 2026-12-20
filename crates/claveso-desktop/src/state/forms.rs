@@ -1,5 +1,7 @@
 use claveso_core::protocol::{Id, MemberRole, SearchQuery};
 use claveso_core::{Command, LibraryFilter, SecretString};
+use std::path::{Path, PathBuf};
+
 use rune::TextEdit;
 
 use super::{AppState, Banner, Modal, Route, SEARCH_LIMIT};
@@ -169,5 +171,64 @@ impl AppState {
             }
             Err(err) => self.banner = Some(Banner::Error(err.message(self.locale()))),
         }
+    }
+}
+
+fn read_m3u(path: &Path) -> Result<String, &'static str> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).map_err(|_| "common.import_unreadable")?;
+    let limit = claveso_core::protocol::limits::MAX_M3U_BYTES;
+    let mut buffer = Vec::new();
+    file.take(u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1))
+        .read_to_end(&mut buffer)
+        .map_err(|_| "common.import_unreadable")?;
+    if buffer.len() > limit {
+        return Err("common.import_too_large");
+    }
+    String::from_utf8(buffer).map_err(|_| "common.import_not_utf8")
+}
+
+impl AppState {
+    pub(crate) fn start_import_playlist(&mut self) {
+        self.playlist_path = TextEdit::default();
+        self.open_modal(Modal::ImportPlaylist);
+    }
+
+    pub(crate) fn start_export_playlist(&mut self, id: Id) {
+        self.playlist_path = TextEdit::default();
+        self.open_modal(Modal::ExportPlaylist(id));
+    }
+
+    pub(crate) fn submit_playlist_path(&mut self) {
+        let path = self.playlist_path.text.trim().to_owned();
+        if path.is_empty() {
+            self.banner = Some(Banner::Error(
+                self.locale().t("common.playlist_path_required").into(),
+            ));
+            return;
+        }
+        match self.modal {
+            Some(Modal::ImportPlaylist) => match read_m3u(Path::new(&path)) {
+                Ok(content) => {
+                    self.dispatch(Command::ImportPlaylist {
+                        name: None,
+                        content,
+                    });
+                    self.modal = None;
+                }
+                Err(key) => {
+                    self.banner = Some(Banner::Error(self.locale().t(key).into()));
+                    self.modal = Some(Modal::ImportPlaylist);
+                }
+            },
+            Some(Modal::ExportPlaylist(id)) => {
+                if let Some(request_id) = self.request(Command::ExportPlaylist { id }) {
+                    self.export_target = Some((request_id, id, PathBuf::from(path)));
+                }
+                self.modal = None;
+            }
+            _ => {}
+        }
+        self.playlist_path = TextEdit::default();
     }
 }

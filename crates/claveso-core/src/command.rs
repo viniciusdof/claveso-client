@@ -404,6 +404,18 @@ pub enum Command {
         /// New playlist name.
         name: String,
     },
+    /// Imports an M3U/M3U8 playlist from `content`, optionally naming it.
+    ImportPlaylist {
+        /// Optional playlist name; the server picks a default when absent.
+        name: Option<String>,
+        /// M3U/M3U8 text, at most 2 MiB.
+        content: String,
+    },
+    /// Exports a playlist as M3U8 text.
+    ExportPlaylist {
+        /// Playlist identifier.
+        id: Id,
+    },
     /// Deletes a playlist.
     DeletePlaylist {
         /// Playlist identifier.

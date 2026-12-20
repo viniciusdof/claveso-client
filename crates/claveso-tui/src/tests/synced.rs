@@ -52,6 +52,10 @@ fn synced_playlist_is_read_only_and_hidden_from_add_to_playlist() -> Result<(), 
             .iter()
             .any(|row| matches!(row.action, Action::Commands(_)))
     );
+    assert!(view.rows.iter().any(|row| matches!(
+        row.action,
+        Action::Modal(Modal::ExportPlaylist(id)) if id == Id::from(310)
+    )));
 
     state.start_add_to_playlist(vec![Id::from(101)]);
     let overlay = crate::overlays::view(&state)

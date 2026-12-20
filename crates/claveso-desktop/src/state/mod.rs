@@ -6,6 +6,7 @@ mod nav;
 pub(crate) mod smart;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use claveso_core::i18n::Locale;
@@ -45,6 +46,8 @@ pub(crate) enum Modal {
     Filters,
     Genres,
     SmartRules,
+    ImportPlaylist,
+    ExportPlaylist(Id),
     Invite,
     Help,
 }
@@ -167,6 +170,8 @@ pub(crate) struct AppState {
     pub(crate) search_input: TextEdit,
     pub(crate) page_filter: TextEdit,
     pub(crate) playlist_name: TextEdit,
+    pub(crate) playlist_path: TextEdit,
+    pub(crate) export_target: Option<(RequestId, Id, PathBuf)>,
     pub(crate) filter_input: TextEdit,
     pub(crate) pending_tracks: Vec<Id>,
     pub(crate) sign_in: SignInForm,
@@ -203,6 +208,8 @@ impl Default for AppState {
             search_input: TextEdit::default(),
             page_filter: TextEdit::default(),
             playlist_name: TextEdit::default(),
+            playlist_path: TextEdit::default(),
+            export_target: None,
             filter_input: TextEdit::default(),
             pending_tracks: Vec::new(),
             sign_in: SignInForm::default(),

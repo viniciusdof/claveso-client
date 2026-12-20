@@ -1,4 +1,6 @@
 use claveso_core::protocol::{Id, MemberRole, SearchQuery};
+use std::path::{Path, PathBuf};
+
 use claveso_core::{Command, SecretString};
 
 use super::{AppState, Banner, Focus, Modal, Route, SEARCH_LIMIT};
@@ -130,5 +132,56 @@ impl AppState {
                 false
             }
         }
+    }
+}
+
+fn read_m3u(path: &Path) -> Result<String, &'static str> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).map_err(|_| "common.import_unreadable")?;
+    let limit = claveso_core::protocol::limits::MAX_M3U_BYTES;
+    let mut buffer = Vec::new();
+    file.take(u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1))
+        .read_to_end(&mut buffer)
+        .map_err(|_| "common.import_unreadable")?;
+    if buffer.len() > limit {
+        return Err("common.import_too_large");
+    }
+    String::from_utf8(buffer).map_err(|_| "common.import_not_utf8")
+}
+
+impl AppState {
+    pub(crate) fn submit_import_path(&mut self, raw: &str) {
+        let path = raw.trim();
+        if path.is_empty() {
+            self.set_banner(Banner::Error(
+                self.locale().t("common.playlist_path_required").into(),
+            ));
+            return;
+        }
+        match read_m3u(Path::new(path)) {
+            Ok(content) => {
+                self.dispatch(Command::ImportPlaylist {
+                    name: None,
+                    content,
+                });
+                self.modal = None;
+            }
+            Err(key) => {
+                self.set_banner(Banner::Error(self.locale().t(key).into()));
+            }
+        }
+    }
+
+    pub(crate) fn submit_export_path(&mut self, id: Id, raw: &str) {
+        let path = raw.trim();
+        if path.is_empty() {
+            self.set_banner(Banner::Error(
+                self.locale().t("common.playlist_path_required").into(),
+            ));
+            return;
+        }
+        let request_id = self.request(Command::ExportPlaylist { id });
+        self.export_target = Some((request_id, id, PathBuf::from(path)));
+        self.modal = None;
     }
 }

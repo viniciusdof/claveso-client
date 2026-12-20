@@ -440,6 +440,23 @@ impl ServerGateway for SdkGateway {
         self.client.delete_playlist(id).await.map_err(map_sdk_error)
     }
 
+    #[instrument(skip(self, content), fields(has_name = name.is_some()))]
+    async fn import_playlist(
+        &self,
+        name: Option<&str>,
+        content: &str,
+    ) -> Result<PlaylistDetail, CoreError> {
+        self.client
+            .import_playlist(name, content)
+            .await
+            .map_err(map_sdk_error)
+    }
+
+    #[instrument(skip(self), fields(playlist_id = %id))]
+    async fn export_playlist(&self, id: Id) -> Result<String, CoreError> {
+        self.client.export_playlist(id).await.map_err(map_sdk_error)
+    }
+
     #[instrument(skip(self, tracks), fields(playlist_id = %id, track_count = tracks.len()))]
     async fn add_to_playlist(
         &self,

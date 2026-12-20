@@ -1,4 +1,5 @@
 use claveso_core::format as fmt;
+use claveso_core::i18n::Locale;
 use claveso_core::protocol::{FavoriteKind, Id};
 use claveso_core::{Command, PlaylistExt};
 
@@ -36,7 +37,10 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
     }
     let subtitle = parts.join(" · ");
     let mut out = ScreenView::new(detail.playlist.name.clone(), subtitle);
-    out.rows = vec![Row::new(format!("▶ {}", l.t("common.play")), "", play(0))];
+    out.rows = vec![
+        Row::new(format!("▶ {}", l.t("common.play")), "", play(0)),
+        export_row(l, id),
+    ];
     if smart && !read_only {
         out.rows.push(Row::new(
             format!("✎ {}", l.t("common.smart_edit")),
@@ -103,4 +107,12 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
             }
         }));
     out
+}
+
+fn export_row(l: Locale, id: Id) -> Row {
+    Row::new(
+        format!("⇩ {}", l.t("common.export_playlist")),
+        "",
+        Action::Modal(Modal::ExportPlaylist(id)),
+    )
 }

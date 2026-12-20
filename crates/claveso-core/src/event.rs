@@ -131,6 +131,15 @@ pub enum Event {
         /// Updated playlist and entries.
         detail: Box<PlaylistDetail>,
     },
+    /// M3U8 text returned for [`crate::Command::ExportPlaylist`].
+    PlaylistExported {
+        /// Correlated command request id.
+        request_id: RequestId,
+        /// Exported playlist identifier.
+        id: Id,
+        /// M3U8 contents.
+        content: String,
+    },
     /// Confirmation that a playlist was deleted.
     PlaylistDeleted {
         /// Correlated command request id.

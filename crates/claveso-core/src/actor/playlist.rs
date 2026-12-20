@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use claveso_sdk::protocol::limits::MAX_M3U_BYTES;
 use claveso_sdk::protocol::{Id, PlaylistDetail, SmartRules, Track};
 use tokio::sync::mpsc;
 
@@ -81,6 +82,17 @@ impl PlaylistLane {
             }
             Command::CreateSmartPlaylist { name, rules } => {
                 self.gateway.create_smart_playlist(&name, &rules).await
+            }
+            Command::ImportPlaylist { name, content } => {
+                if content.len() > MAX_M3U_BYTES {
+                    Err(CoreError::Validation(format!(
+                        "M3U playlist exceeds the {MAX_M3U_BYTES} byte limit"
+                    )))
+                } else {
+                    self.gateway
+                        .import_playlist(name.as_deref(), &content)
+                        .await
+                }
             }
             Command::RenamePlaylist { id, name } => self.edit(id, PlaylistEdit::Rename(name)).await,
             Command::SetPlaylistRules { id, rules } => {

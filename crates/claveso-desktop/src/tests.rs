@@ -9,6 +9,7 @@ mod favorites_page;
 mod filters;
 mod genres;
 mod jam;
+mod m3u;
 mod related;
 mod smart;
 mod tracks;
@@ -444,6 +445,10 @@ fn synced_playlist_is_read_only_and_hidden_from_add_to_playlist() -> Result<(), 
         assert!(
             rt.find("playlist-play-btn").is_some(),
             "play must stay available at {w}x{h}"
+        );
+        assert!(
+            rt.find("playlist-export-btn").is_some(),
+            "synced playlists must stay exportable at {w}x{h}"
         );
         for key in [
             "playlist-rename-btn",

@@ -319,6 +319,11 @@ impl AppState {
                 }
             }
             Event::AutoplayCompleted { tracks, .. } => self.show_autoplay_outcome(&tracks),
+            Event::PlaylistExported {
+                request_id,
+                id,
+                content,
+            } => self.finish_playlist_export(request_id, id, &content),
             Event::Error { request_id, error } => self.handle_error(request_id, &error),
             Event::AlbumsLoaded { .. }
             | Event::ArtistsLoaded { .. }
@@ -330,6 +335,27 @@ impl AppState {
             | Event::FavoritesLoaded { .. }
             | Event::HistoryLoaded { .. } => {}
         }
+    }
+
+    fn finish_playlist_export(&mut self, request_id: RequestId, id: Id, content: &str) {
+        let Some((_, _, path)) = self
+            .export_target
+            .take_if(|(target_request, target_id, _)| {
+                *target_request == request_id && *target_id == id
+            })
+        else {
+            return;
+        };
+        let l = self.locale();
+        let display = path.display().to_string();
+        self.banner = Some(match std::fs::write(&path, content) {
+            Ok(()) => Banner::Info(l.t("common.playlist_exported").arg("path", display).into()),
+            Err(_) => Banner::Error(
+                l.t("common.playlist_export_failed")
+                    .arg("path", display)
+                    .into(),
+            ),
+        });
     }
 
     fn show_autoplay_outcome(&mut self, tracks: &[Track]) {
@@ -353,6 +379,13 @@ impl AppState {
     fn handle_error(&mut self, request_id: Option<RequestId>, error: &CoreError) {
         self.tracks_loading = false;
         if let Some(request) = request_id {
+            if self
+                .export_target
+                .as_ref()
+                .is_some_and(|(target, _, _)| *target == request)
+            {
+                self.export_target = None;
+            }
             if let Some(index) = self
                 .pending
                 .discarded_related
@@ -545,6 +578,7 @@ impl AppState {
             sign_in: self.pending.sign_in.take(),
             ..super::Pending::default()
         };
+        self.export_target = None;
         self.covers.clear();
         self.history_stack.clear();
         self.route = Route::Home;

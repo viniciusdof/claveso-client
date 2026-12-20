@@ -63,6 +63,39 @@ pub(super) fn playlist_name(state: &AppState, rename: bool) -> El {
         ))
 }
 
+pub(super) fn playlist_path(state: &AppState, export: bool) -> El {
+    let p = state.palette();
+    let l = state.locale();
+    let title = if export {
+        l.t("common.export_playlist")
+    } else {
+        l.t("common.import_playlist")
+    };
+    modal_frame("playlist-path-modal", title, p)
+        .child(
+            text_field(
+                &state.playlist_path,
+                "playlist-path-input",
+                l.t("common.playlist_path"),
+                "/path/to/playlist.m3u8",
+                p,
+            )
+            .on_edit(|s: &mut AppState| &mut s.playlist_path)
+            .on_submit(|s: &mut AppState, _| s.submit_playlist_path()),
+        )
+        .child(modal_actions(
+            "playlist-path-cancel",
+            primary_button(
+                "playlist-path-submit",
+                l.t("common.save"),
+                None,
+                p,
+                AppState::submit_playlist_path,
+            ),
+            state,
+        ))
+}
+
 pub(super) fn jam_invite(state: &AppState) -> El {
     let p = state.palette();
     let l = state.locale();

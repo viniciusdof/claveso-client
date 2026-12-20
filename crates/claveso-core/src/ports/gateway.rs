@@ -209,6 +209,16 @@ pub trait ServerGateway: Send + Sync {
     /// Deletes a playlist.
     async fn delete_playlist(&self, id: Id) -> Result<(), CoreError>;
 
+    /// Imports an M3U/M3U8 playlist.
+    async fn import_playlist(
+        &self,
+        name: Option<&str>,
+        content: &str,
+    ) -> Result<PlaylistDetail, CoreError>;
+
+    /// Exports a playlist as M3U8 text.
+    async fn export_playlist(&self, id: Id) -> Result<String, CoreError>;
+
     /// Appends tracks to a playlist still at `revision`.
     async fn add_to_playlist(
         &self,

@@ -80,6 +80,10 @@ pub(super) fn wire(tui: &Rc<TuiApp>) {
                 s.submit_smart_prompt(value);
             } else if s.modal == Some(crate::state::Modal::Invite) {
                 s.submit_invite(value);
+            } else if s.modal == Some(crate::state::Modal::ImportPlaylist) {
+                s.submit_import_path(value);
+            } else if let Some(crate::state::Modal::ExportPlaylist(id)) = s.modal {
+                s.submit_export_path(id, value);
             } else {
                 s.submit_playlist_name(value);
             }

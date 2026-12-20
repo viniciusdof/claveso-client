@@ -7,6 +7,7 @@ mod favorites;
 mod filters;
 mod flow;
 mod jam;
+mod m3u;
 mod related;
 mod requests;
 mod settings;

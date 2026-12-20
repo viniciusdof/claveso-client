@@ -1555,6 +1555,112 @@ fn synced_playlist_is_read_only_and_reloads_library_changes() -> Result<(), Core
 }
 
 #[test]
+fn playlist_import_and_export_handle_bounds_and_errors() -> Result<(), CoreError> {
+    let (core, events, server, root) = signed_in_playlist_core()?;
+    let content = "#EXTM3U\n#EXTINF:1,Artist - Title\nsong.flac\n";
+    let request = core.dispatch(Command::ImportPlaylist {
+        name: Some("Imported Mix".to_owned()),
+        content: content.to_owned(),
+    });
+    let updated = wait_event(
+        &events,
+        |event| matches!(event, Event::PlaylistUpdated { request_id, .. } if *request_id == request),
+    );
+    assert!(matches!(
+        updated,
+        Some(Event::PlaylistUpdated { detail, .. }) if detail.playlist.name == "Imported Mix"
+    ));
+    assert!(server.playlist_imports.lock().is_ok_and(|imports| {
+        imports
+            .iter()
+            .any(|(name, body)| name.as_deref() == Some("Imported Mix") && body == content)
+    }));
+
+    let too_large = "x".repeat(claveso_core::protocol::limits::MAX_M3U_BYTES + 1);
+    let imports_before = server
+        .playlist_imports
+        .lock()
+        .map_or_else(|_| usize::MAX, |imports| imports.len());
+    let oversized = core.dispatch(Command::ImportPlaylist {
+        name: None,
+        content: too_large,
+    });
+    assert!(
+        wait_event(&events, |event| matches!(
+            event,
+            Event::Error { request_id: Some(id), error: CoreError::Validation(_) }
+                if *id == oversized
+        ))
+        .is_some(),
+        "content over the 2 MiB limit must be rejected before reaching the gateway"
+    );
+    assert_eq!(
+        server
+            .playlist_imports
+            .lock()
+            .map_or_else(|_| usize::MAX, |imports| imports.len()),
+        imports_before
+    );
+
+    for error in [
+        CoreError::Validation("invalid M3U".to_owned()),
+        CoreError::Server("HTTP 503: smart playlist timeout".to_owned()),
+    ] {
+        server.fail_playlist_import(Some(error.clone()));
+        let request = core.dispatch(Command::ImportPlaylist {
+            name: None,
+            content: content.to_owned(),
+        });
+        assert!(
+            wait_event(&events, |event| matches!(
+                event,
+                Event::Error { request_id: Some(id), error: returned }
+                    if *id == request && *returned == error
+            ))
+            .is_some(),
+            "import errors must reach the requesting UI"
+        );
+    }
+    server.fail_playlist_import(None);
+
+    let text = "#EXTM3U\n#PLAYLIST:Exported\n";
+    server.set_playlist_export_text(text);
+    let export = core.dispatch(Command::ExportPlaylist { id: Id::from(300) });
+    let exported = wait_event(
+        &events,
+        |event| matches!(event, Event::PlaylistExported { request_id, .. } if *request_id == export),
+    );
+    assert!(matches!(
+        exported,
+        Some(Event::PlaylistExported { id, content, .. })
+            if id == Id::from(300) && content == text
+    ));
+    assert!(
+        server
+            .playlist_exports
+            .lock()
+            .is_ok_and(|ids| ids.contains(&Id::from(300)))
+    );
+
+    server.fail_playlist_export(Some(CoreError::NotFound("playlist".to_owned())));
+    let failed = core.dispatch(Command::ExportPlaylist { id: Id::from(999) });
+    assert!(
+        wait_event(&events, |event| matches!(
+            event,
+            Event::Error { request_id: Some(id), error: CoreError::NotFound(_) }
+                if *id == failed
+        ))
+        .is_some(),
+        "export failures must reach the requesting UI"
+    );
+    server.fail_playlist_export(None);
+
+    core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn back_to_back_playlist_edits_both_apply() -> Result<(), CoreError> {
     let (core, events, _server, root) = signed_in_playlist_core()?;
     let playlist_id = Id::from(300);

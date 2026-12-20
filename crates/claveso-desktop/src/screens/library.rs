@@ -257,34 +257,42 @@ pub(crate) fn playlists(state: &AppState) -> El {
     let p = state.palette();
     let l = state.locale();
     let title = l.t("common.playlists").to_string();
+    let import = media_row(
+        MediaRow {
+            key: "playlists-import-btn".to_owned(),
+            title: l.t("common.import_playlist").to_string(),
+            subtitle: None,
+            trailing: None,
+            thumb: None,
+        },
+        p,
+    )
+    .role("button")
+    .on_press(AppState::start_import_playlist);
+    let out = list("playlists-view", title, p).child(import);
     if state.library.playlists.is_empty() {
-        return list("playlists-view", title, p)
-            .child(placeholder_text(l.t("desktop.empty.playlists"), p));
+        return out.child(placeholder_text(l.t("desktop.empty.playlists"), p));
     }
-    state
-        .library
-        .playlists
-        .iter()
-        .fold(list("playlists-view", title, p), |acc, pl| {
-            let pl_id = pl.id;
-            acc.child(
-                media_row(
-                    MediaRow {
-                        key: format!("playlists-item-{pl_id}"),
-                        title: pl.name.clone(),
-                        subtitle: None,
-                        trailing: Some(pl.track_count.map_or_else(
-                            || l.t("common.smart").to_string(),
-                            |c| l.count("format.tracks", c).to_string(),
-                        )),
-                        thumb: None,
-                    },
-                    p,
-                )
-                .role("button")
-                .on_press(move |s: &mut AppState| s.navigate(Route::PlaylistDetail(pl_id))),
+    state.library.playlists.iter().fold(out, |acc, pl| {
+        let pl_id = pl.id;
+        acc.child(
+            media_row(
+                MediaRow {
+                    key: format!("playlists-item-{pl_id}"),
+                    title: pl.name.clone(),
+                    subtitle: None,
+                    trailing: Some(pl.track_count.map_or_else(
+                        || l.t("common.smart").to_string(),
+                        |c| l.count("format.tracks", c).to_string(),
+                    )),
+                    thumb: None,
+                },
+                p,
             )
-        })
+            .role("button")
+            .on_press(move |s: &mut AppState| s.navigate(Route::PlaylistDetail(pl_id))),
+        )
+    })
 }
 
 pub(crate) fn history(state: &AppState) -> El {

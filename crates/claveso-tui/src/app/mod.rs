@@ -183,6 +183,8 @@ impl TuiApp {
                 | Modal::RenamePlaylist(_)
                 | Modal::Filters
                 | Modal::SmartPrompt
+                | Modal::ImportPlaylist
+                | Modal::ExportPlaylist(_)
                 | Modal::Invite,
             )) => FocusTarget::Prompt,
             Some(_) => FocusTarget::OverlayList,

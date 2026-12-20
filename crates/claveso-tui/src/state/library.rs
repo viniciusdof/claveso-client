@@ -338,6 +338,11 @@ impl AppState {
                 }
             }
             Event::AutoplayCompleted { tracks, .. } => self.show_autoplay_outcome(&tracks),
+            Event::PlaylistExported {
+                request_id,
+                id,
+                content,
+            } => self.finish_playlist_export(request_id, id, &content),
             Event::Error { request_id, error } => self.handle_error(request_id, &error),
             Event::CoverReady { .. }
             | Event::AlbumsLoaded { .. }
@@ -349,6 +354,29 @@ impl AppState {
             | Event::HistoryLoaded { .. }
             | Event::TracksLoaded { .. }
             | Event::FavoritesLoaded { .. } => {}
+        }
+    }
+
+    fn finish_playlist_export(&mut self, request_id: RequestId, id: Id, content: &str) {
+        let Some((_, _, path)) = self
+            .export_target
+            .take_if(|(target_request, target_id, _)| {
+                *target_request == request_id && *target_id == id
+            })
+        else {
+            return;
+        };
+        let l = self.locale();
+        let display = path.display().to_string();
+        match std::fs::write(&path, content) {
+            Ok(()) => self.set_banner(Banner::Info(
+                l.t("common.playlist_exported").arg("path", display).into(),
+            )),
+            Err(_) => self.set_banner(Banner::Error(
+                l.t("common.playlist_export_failed")
+                    .arg("path", display)
+                    .into(),
+            )),
         }
     }
 
@@ -373,6 +401,13 @@ impl AppState {
     fn handle_error(&mut self, request_id: Option<RequestId>, error: &CoreError) {
         self.tracks_loading = false;
         if let Some(request) = request_id {
+            if self
+                .export_target
+                .as_ref()
+                .is_some_and(|(target, _, _)| *target == request)
+            {
+                self.export_target = None;
+            }
             if let Some(index) = self
                 .pending
                 .discarded_related
@@ -620,6 +655,7 @@ impl AppState {
             ..Pending::default()
         };
         self.reset_smart();
+        self.export_target = None;
         self.history_stack.clear();
         self.route = Route::Home;
         self.selected = 0;

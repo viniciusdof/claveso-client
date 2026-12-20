@@ -111,13 +111,23 @@ fn header(state: &AppState, detail: &PlaylistDetail) -> El {
             meta = format!("{meta} · {path}");
         }
     }
-    let mut buttons = row().gap(space::MD).center_y().child(primary_button(
-        "playlist-play-btn",
-        l.t("common.play"),
-        Some(&icons::PLAY),
-        p,
-        play(pl_id, 0),
-    ));
+    let mut buttons = row()
+        .gap(space::MD)
+        .center_y()
+        .child(primary_button(
+            "playlist-play-btn",
+            l.t("common.play"),
+            Some(&icons::PLAY),
+            p,
+            play(pl_id, 0),
+        ))
+        .child(secondary_button(
+            "playlist-export-btn",
+            l.t("common.export"),
+            None,
+            p,
+            move |s: &mut AppState| s.start_export_playlist(pl_id),
+        ));
     if !read_only {
         if smart {
             buttons = buttons.child(secondary_button(

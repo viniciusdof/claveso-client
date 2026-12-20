@@ -85,10 +85,14 @@ impl CoreActor {
             Command::Autoplay { seed, limit } => {
                 self.handle_autoplay(request_id, gateway, seed, limit);
             }
+            Command::ExportPlaylist { id } => {
+                self.handle_export_playlist(request_id, gateway, id);
+            }
             Command::LoadPlaylists { .. }
             | Command::LoadPlaylist { .. }
             | Command::CreatePlaylist { .. }
             | Command::CreateSmartPlaylist { .. }
+            | Command::ImportPlaylist { .. }
             | Command::SetPlaylistRules { .. }
             | Command::RenamePlaylist { .. }
             | Command::DeletePlaylist { .. }
@@ -101,6 +105,25 @@ impl CoreActor {
             }
             other => self.handle_catalog_command(request_id, gateway, other),
         }
+    }
+
+    fn handle_export_playlist(
+        &self,
+        request_id: RequestId,
+        gateway: Arc<dyn ServerGateway>,
+        id: Id,
+    ) {
+        self.spawn_query(
+            request_id,
+            async move { gateway.export_playlist(id).await },
+            move |actor, content| {
+                actor.shared.emit(&Event::PlaylistExported {
+                    request_id,
+                    id,
+                    content,
+                });
+            },
+        );
     }
 
     fn handle_autoplay(

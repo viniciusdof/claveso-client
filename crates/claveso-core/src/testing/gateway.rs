@@ -581,6 +581,42 @@ impl ServerGateway for FakeGateway {
             .edit_playlist(id, revision, |d| name.clone_into(&mut d.playlist.name))
     }
 
+    async fn import_playlist(
+        &self,
+        name: Option<&str>,
+        content: &str,
+    ) -> Result<PlaylistDetail, CoreError> {
+        if let Ok(mut guard) = self.0.playlist_imports.lock() {
+            guard.push((name.map(ToOwned::to_owned), content.to_owned()));
+        }
+        if let Some(error) = self.0.playlist_import_error() {
+            return Err(error);
+        }
+        let id = self.0.next_playlist_id.fetch_add(1, Ordering::SeqCst);
+        let name = name.unwrap_or("Imported playlist");
+        let detail = playlist(id, name, &[]);
+        self.0.playlists()?.push(detail.clone());
+        Ok(detail)
+    }
+
+    async fn export_playlist(&self, id: Id) -> Result<String, CoreError> {
+        if let Ok(mut guard) = self.0.playlist_exports.lock() {
+            guard.push(id);
+        }
+        if let Some(error) = self.0.playlist_export_error() {
+            return Err(error);
+        }
+        if !self
+            .0
+            .playlists()?
+            .iter()
+            .any(|detail| detail.playlist.id == id)
+        {
+            return Err(CoreError::NotFound("playlist".to_owned()));
+        }
+        Ok(self.0.playlist_export_text())
+    }
+
     async fn delete_playlist(&self, id: Id) -> Result<(), CoreError> {
         let mut guard = self.0.playlists()?;
         if guard
