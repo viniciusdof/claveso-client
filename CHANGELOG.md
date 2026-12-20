@@ -2,6 +2,41 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.1.0] - 2026-12-20
+
+### Added
+
+- Persist user settings and show client/server versions (35a8bfa)
+- Paginate library lists and follow pages automatically (d0d6cf1)
+- Complete config.toml settings, explicit secrets backend, output device picker, and cache controls (92d8308)
+- Decode audio on a dedicated thread and move the metadata cache to cache_dir (68a6077)
+- Move to claveso-server 0.0.3 and adopt its new catalog data (69d6382)
+- Add favorites, filters, genres, and track browsing (92a240b)
+- **i18n:** Translate the TUI and desktop clients with rust-i18n (cebf47a)
+- Add waveform seek bar with an opt-out setting (e608664)
+- **desktop:** Add smart playlist editor (390b00d)
+- Add TUI smart playlists, harden playback and sync (d164297)
+- Add Jam sessions to core, desktop, and TUI (fd04d53)
+- Adopt claveso-server 0.1.0 compatibility (1d998f5)
+- Add related catalog sections (e5eab69)
+- Add autoplay queue action (8dafcf3)
+- Add M3U playlist import and export (faa8a9e)
+- Add artist images (7cfe70b)
+- Add automatic audio quality and artist image coverage (abc0f07)
+- Add account links and refresh missing details (c819bc6)
+
+### Fixed
+
+- **audio:** Support seeking streams larger than 64 MB (3590bc3)
+- **deps:** Bump ab_glyph to 0.2.33 for owned_ttf_parser 0.25.3 (8d2a848)
+- **core:** Keep unsent history and drop only rejected entries (15edd9b)
+
+### Changed
+
+- Rename claveso-app to claveso-desktop (44d173e)
+- **core:** Split actor and ports by domain (cc484b2)
+- **ci:** Run packaging beside check and build both artifacts per runner (7a62998)
+- Split core and audio modules and shrink the public API (64bfdf3)
 ## [0.0.2] - 2026-12-10
 
 ### Added
