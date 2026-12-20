@@ -276,3 +276,23 @@ fn save_leaves_no_temporary_files() -> Result<(), CoreError> {
     assert_eq!(names, vec!["config.toml".to_owned()]);
     Ok(())
 }
+
+#[test]
+fn auto_quality_roundtrips_through_config() -> Result<(), CoreError> {
+    let path = temp_root("settings-auto").join("config.toml");
+    write_file(&path, "[audio]\nquality = \"auto\"\n")?;
+    let mut store = SettingsStore::load(Some(path.clone()), UserSettings::default())?;
+    assert_eq!(store.current().audio_quality()?, AudioQuality::Auto);
+    store.update(|settings| {
+        settings.set_quality(&AudioQuality::Transcode {
+            profile: "opus-128".to_owned(),
+        });
+    })?;
+    store.update(|settings| settings.set_quality(&AudioQuality::Auto))?;
+    let disk = UserSettings::load(&path)?
+        .ok_or_else(|| CoreError::Storage("settings file missing".to_owned()))?;
+    assert_eq!(disk.audio_quality()?, AudioQuality::Auto);
+    let body = fs::read_to_string(&path).map_err(|err| CoreError::Storage(err.to_string()))?;
+    assert!(body.contains("quality = \"auto\""), "{body}");
+    Ok(())
+}

@@ -15,6 +15,9 @@ pub(crate) fn view(state: &AppState) -> ScreenView {
     let mut out = ScreenView::new(l.t("settings.title"), l.t("settings.subtitle"));
     let mut qualities = vec![(l.t("settings.original").to_string(), AudioQuality::Original)];
     if let AuthState::SignedIn { server_info, .. } = &snap.auth {
+        if server_info.features.transcoding {
+            qualities.push((l.t("format.auto").to_string(), AudioQuality::Auto));
+        }
         qualities.extend(server_info.transcode_profiles.iter().map(|profile| {
             (
                 fmt::transcode_profile(profile),

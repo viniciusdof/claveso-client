@@ -76,7 +76,7 @@ pub(crate) fn view(state: &AppState) -> El {
                 .w_full()
                 .flex_wrap()
                 .gap(space::XL),
-            |acc, artist| acc.child(artist_card("search-artist", artist, p)),
+            |acc, artist| acc.child(artist_card(state, "search-artist", artist)),
         );
         out = out
             .child(section_title(l.t("common.artists"), p))

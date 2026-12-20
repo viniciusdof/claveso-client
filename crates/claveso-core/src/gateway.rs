@@ -11,9 +11,9 @@ use claveso_sdk::protocol::{
     Playlist, PlaylistDetail, Related, RelatedQuery, SearchQuery, SearchResults, ServerInfo,
     SessionCommand, SignInResponse, SmartRules, Track, TrackListQuery, UserListenRule, Waveform,
 };
-use claveso_sdk::{Client, Connect, ConnectState, SdkError, TrackStream};
+use claveso_sdk::{Client, Connect, ConnectState, PlaybackOptions, SdkError, TrackStream};
 use tokio::sync::{mpsc, watch};
-use tracing::instrument;
+use tracing::{debug, instrument};
 
 use crate::CoreError;
 use crate::ports::{
@@ -119,6 +119,7 @@ fn spawn_stream_reader(track_id: Id, start_ms: u64, mut stream: TrackStream) -> 
         content_type,
         content_length,
         start_ms,
+        transcoded: false,
         gain_linear: 1.0,
         reader: Box::new(ChannelAudioReader {
             rx,
@@ -554,7 +555,30 @@ impl ServerGateway for SdkGateway {
             .transcode(track_id, profile, start_ms)
             .await
             .map_err(|err| map_transcode_error(err, profile))?;
-        Ok(spawn_stream_reader(track_id, start_ms, stream))
+        let mut source = spawn_stream_reader(track_id, start_ms, stream);
+        source.transcoded = true;
+        Ok(source)
+    }
+
+    #[instrument(skip(self, options), fields(track_id = %track_id, max_bitrate = ?options.max_bitrate_kbps, start_ms = ?options.start_ms))]
+    async fn play_stream(
+        &self,
+        track_id: Id,
+        options: &PlaybackOptions,
+    ) -> Result<AudioSource, CoreError> {
+        let stream = self
+            .client
+            .play_stream(track_id, options)
+            .await
+            .map_err(map_sdk_error)?;
+        let mode = stream.playback_mode().map(str::to_owned);
+        let profile = stream.profile().map(str::to_owned);
+        debug!(?mode, ?profile, "opened negotiated stream");
+        let transcoded = mode.as_deref() == Some("transcode");
+        let start_ms = options.start_ms.unwrap_or(0);
+        let mut source = spawn_stream_reader(track_id, start_ms, stream);
+        source.transcoded = transcoded;
+        Ok(source)
     }
 }
 

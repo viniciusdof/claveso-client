@@ -64,6 +64,9 @@ fn audio_card(state: &AppState) -> El {
     let playback = &state.snapshot.playback;
     let mut qualities = vec![(l.t("settings.original").to_string(), AudioQuality::Original)];
     if let AuthState::SignedIn { server_info, .. } = &state.snapshot.auth {
+        if server_info.features.transcoding {
+            qualities.push((l.t("format.auto").to_string(), AudioQuality::Auto));
+        }
         qualities.extend(server_info.transcode_profiles.iter().map(|profile| {
             (
                 fmt::transcode_profile(profile),
@@ -114,7 +117,7 @@ fn audio_card(state: &AppState) -> El {
     card("settings-audio-card", l.t("settings.audio").to_string(), p)
         .child(setting_group(
             l.t("settings.stream_quality").to_string(),
-            Some(l.t("settings.stream_quality_hint").to_string()),
+            None,
             quality_row,
             p,
         ))

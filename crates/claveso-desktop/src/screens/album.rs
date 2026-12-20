@@ -285,7 +285,6 @@ fn tracks(state: &AppState, detail: &AlbumDetail, footer: Option<El>) -> El {
 }
 
 fn contributors_strip(state: &AppState, detail: &AlbumDetail) -> El {
-    let p = state.palette();
     contributors(detail).into_iter().fold(
         row()
             .key("album-artists")
@@ -295,15 +294,19 @@ fn contributors_strip(state: &AppState, detail: &AlbumDetail) -> El {
         |acc, artist| {
             let artist_id = artist.id;
             acc.child(
-                person_row(format!("album-artist-{artist_id}"), &artist.name, p)
-                    .on_press(move |s: &mut AppState| s.navigate(Route::ArtistDetail(artist_id))),
+                person_row(
+                    state,
+                    format!("album-artist-{artist_id}"),
+                    artist_id,
+                    &artist.name,
+                )
+                .on_press(move |s: &mut AppState| s.navigate(Route::ArtistDetail(artist_id))),
             )
         },
     )
 }
 
 fn side_column(state: &AppState, detail: &AlbumDetail) -> El {
-    let p = state.palette();
     let artists = contributors(detail).into_iter().fold(
         col()
             .key("album-artists")
@@ -316,8 +319,13 @@ fn side_column(state: &AppState, detail: &AlbumDetail) -> El {
         |acc, artist| {
             let artist_id = artist.id;
             acc.child(
-                person_row(format!("album-artist-{artist_id}"), &artist.name, p)
-                    .on_press(move |s: &mut AppState| s.navigate(Route::ArtistDetail(artist_id))),
+                person_row(
+                    state,
+                    format!("album-artist-{artist_id}"),
+                    artist_id,
+                    &artist.name,
+                )
+                .on_press(move |s: &mut AppState| s.navigate(Route::ArtistDetail(artist_id))),
             )
         },
     );

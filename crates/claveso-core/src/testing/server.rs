@@ -3,13 +3,13 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use bytes::Bytes;
-use claveso_sdk::ConnectState;
 use claveso_sdk::protocol::{
     Album, AlbumDetail, Artist, ArtistDetail, AutoplaySeed, ConnectDevice, EnabledConnector,
     Favorite, FavoriteKind, HistoryEntry, Id, Invitations, ListenRule, Lyrics, NewHistoryEntry,
     Page, PlaylistDetail, PlaylistEntry, Related, SearchResults, SessionCommand, SessionState,
     Track, TranscodeProfile, UserListenRule, Waveform,
 };
+use claveso_sdk::{ConnectState, PlaybackOptions};
 
 use super::gateway::FakeGatewayFactory;
 use super::{ManualClock, TINY_PNG, renumber};
@@ -134,6 +134,11 @@ pub struct FakeServer {
     pub(super) similar_tracks: Mutex<HashMap<Id, Vec<Option<Related<Track>>>>>,
     /// `(seed, limit)` of every autoplay request.
     pub autoplay_calls: Mutex<Vec<(AutoplaySeed, Option<u32>)>>,
+    /// `(track_id, options)` of every negotiated stream request.
+    pub play_stream_calls: Mutex<Vec<(Id, PlaybackOptions)>>,
+    /// `(track_id, chosen_profile, start_ms)` of every negotiated stream result.
+    pub play_stream_results: Mutex<Vec<(Id, Option<String>, u64)>>,
+    pub(super) fail_play_stream: Mutex<Option<CoreError>>,
     /// `(name, content)` of every playlist import.
     pub playlist_imports: Mutex<Vec<(Option<String>, String)>>,
     /// Playlist ids exported through the fake server.
@@ -162,6 +167,8 @@ pub struct FakeServer {
     pub waveform_fetches: AtomicUsize,
     /// Whether the server advertises background analysis.
     pub analysis: AtomicBool,
+    /// Whether the server advertises transcoding support.
+    pub transcoding: AtomicBool,
     /// Set once `sign_out` is called.
     pub signed_out: AtomicBool,
     /// Makes `record_history` fail as if offline.
@@ -225,6 +232,9 @@ impl FakeServer {
             top_tracks: Mutex::new(HashMap::new()),
             similar_tracks: Mutex::new(HashMap::new()),
             autoplay_calls: Mutex::new(Vec::new()),
+            play_stream_calls: Mutex::new(Vec::new()),
+            play_stream_results: Mutex::new(Vec::new()),
+            fail_play_stream: Mutex::new(None),
             autoplay_tracks: Mutex::new(Vec::new()),
             autoplay_error: Mutex::new(None),
             playlist_imports: Mutex::new(Vec::new()),
@@ -242,6 +252,7 @@ impl FakeServer {
             track_batch_fetches: AtomicUsize::new(0),
             waveform_fetches: AtomicUsize::new(0),
             analysis: AtomicBool::new(true),
+            transcoding: AtomicBool::new(true),
             signed_out: AtomicBool::new(false),
             fail_history: AtomicBool::new(false),
             fail_invitations: AtomicBool::new(false),
@@ -348,6 +359,20 @@ impl FakeServer {
             .lock()
             .ok()
             .and_then(|guard| guard.get(&artist_id).cloned())
+    }
+
+    /// Makes negotiated streaming fail with `error`, or succeed again with `None`.
+    pub fn fail_play_stream(&self, error: Option<CoreError>) {
+        if let Ok(mut guard) = self.fail_play_stream.lock() {
+            *guard = error;
+        }
+    }
+
+    pub(super) fn play_stream_error(&self) -> Option<CoreError> {
+        self.fail_play_stream
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
     }
 
     /// Sets the M3U8 text returned by playlist export.

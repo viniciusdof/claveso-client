@@ -3,6 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use bytes::Bytes;
 use claveso_sdk::ConnectState;
+use claveso_sdk::PlaybackOptions;
 use claveso_sdk::protocol::{
     Album, AlbumDetail, Artist, ArtistDetail, ArtistListQuery, AutoplayResult, AutoplaySeed,
     CurrentUser, Favorite, FavoriteKind, HistoryEntry, HistoryReceipt, Id, Invitation, Invitations,
@@ -270,6 +271,13 @@ pub trait ServerGateway: Send + Sync {
         track_id: Id,
         profile: &str,
         start_ms: u64,
+    ) -> Result<AudioSource, CoreError>;
+
+    /// Opens a negotiated direct or transcoded stream using `options`.
+    async fn play_stream(
+        &self,
+        track_id: Id,
+        options: &PlaybackOptions,
     ) -> Result<AudioSource, CoreError>;
 }
 

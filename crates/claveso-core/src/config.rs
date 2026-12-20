@@ -156,6 +156,8 @@ pub enum AudioQuality {
         /// Profile identifier matching `ServerInfo.transcode_profiles`.
         profile: String,
     },
+    /// Let the server negotiate direct playback or the best profile within its highest advertised bitrate.
+    Auto,
 }
 
 /// `ReplayGain` 2.0 normalization mode.

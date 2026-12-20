@@ -32,7 +32,7 @@ impl Covers {
         }
     }
 
-    pub(super) fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.images.clear();
         self.loaded_order.clear();
         self.requested.clear();

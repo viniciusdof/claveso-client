@@ -3,8 +3,8 @@ use std::sync::Arc;
 use claveso_sdk::ConnectState;
 use claveso_sdk::protocol::{HistoryKind, Id, Playback, SessionCommand, SessionState};
 
-use super::CoreActor;
-use crate::config::{MAX_PREAMP_DB, MIN_PREAMP_DB};
+use super::{CoreActor, StreamKind};
+use crate::config::{AudioQuality, MAX_PREAMP_DB, MIN_PREAMP_DB};
 use crate::history::counts_as_listen;
 use crate::playback::{
     ActivePlayback, PlaybackAction, REPORT_DRIFT_THRESHOLD_MS, StreamPlan, next_prefetch_track,
@@ -102,11 +102,7 @@ impl CoreActor {
             }
             PlaybackAction::Seek { position_ms } => {
                 if let Some(active) = &mut self.active_playback {
-                    let is_transcode = matches!(
-                        self.shared.snapshot_arc().playback.audio_quality,
-                        crate::AudioQuality::Transcode { .. }
-                    );
-                    if is_transcode {
+                    if self.active_stream.transcoded() {
                         let queue_index = active.queue_index;
                         let track_id = active.track_id;
                         let paused = active.paused;
@@ -161,6 +157,7 @@ impl CoreActor {
         let _ = self.audio.set_volume(state.session.volume);
         let adopted = !is_seek_reload && self.audio.adopt(track_id);
         if adopted {
+            self.active_stream = self.prefetched_stream;
             let _ = self
                 .audio
                 .set_gain_linear(track_id, track_gain(&snapshot, track_id));
@@ -172,17 +169,14 @@ impl CoreActor {
                     return;
                 }
             };
+            let transcoded = source.transcoded;
             source.gain_linear = track_gain(&snapshot, track_id);
             if let Err(err) = self.audio.load(source) {
                 self.record_audio_error(err);
                 return;
             }
-            if position_ms > 0
-                && matches!(
-                    self.shared.snapshot_arc().playback.audio_quality,
-                    crate::AudioQuality::Original
-                )
-            {
+            self.active_stream = StreamKind::new(transcoded);
+            if position_ms > 0 && !transcoded {
                 let _ = self.audio.seek(track_id, position_ms);
             }
         }
@@ -211,6 +205,7 @@ impl CoreActor {
             volume: state.session.volume,
         });
         self.prefetched_track = None;
+        self.prefetched_stream = StreamKind::Direct;
         self.last_reported_ms = position_ms;
         self.shared.update_snapshot(|snap| {
             snap.playback.last_error = None;
@@ -230,11 +225,23 @@ impl CoreActor {
         track_id: Id,
         start_ms: u64,
     ) -> Result<AudioSource, CoreError> {
+        let auto = matches!(
+            self.shared.snapshot_arc().playback.audio_quality,
+            AudioQuality::Auto
+        );
         match self.open_stream_planned(gateway, track_id, start_ms).await {
             Err(CoreError::ProfileUnavailable { profile }) => {
                 let _ = self.refresh_server_info().await;
-                self.reset_quality_to_original(profile);
+                self.reset_quality_to_original(CoreError::ProfileUnavailable { profile });
                 self.open_stream_planned(gateway, track_id, start_ms).await
+            }
+            Err(CoreError::NoCompatibleFormat) if auto => {
+                let old_cap = self.auto_max_bitrate();
+                if self.refresh_server_info().await.is_ok() && self.auto_max_bitrate() != old_cap {
+                    self.open_stream_planned(gateway, track_id, start_ms).await
+                } else {
+                    Err(CoreError::NoCompatibleFormat)
+                }
             }
             other => other,
         }
@@ -258,6 +265,22 @@ impl CoreActor {
             StreamPlan::Transcode { profile, start_ms } => {
                 gateway.transcode(track_id, &profile, start_ms).await
             }
+            StreamPlan::Negotiated {
+                max_bitrate_kbps,
+                accept,
+                start_ms,
+            } => {
+                gateway
+                    .play_stream(
+                        track_id,
+                        &claveso_sdk::PlaybackOptions {
+                            max_bitrate_kbps: Some(max_bitrate_kbps),
+                            accept,
+                            start_ms: Some(start_ms),
+                        },
+                    )
+                    .await
+            }
         }
     }
 
@@ -275,9 +298,11 @@ impl CoreActor {
         let Ok(mut source) = self.open_stream(&gateway, next_track_id, 0).await else {
             return;
         };
+        let transcoded = source.transcoded;
         source.gain_linear = track_gain(&snapshot, next_track_id);
         if self.audio.prefetch(source).is_ok() {
             self.prefetched_track = Some(next_track_id);
+            self.prefetched_stream = StreamKind::new(transcoded);
         }
     }
 
@@ -412,7 +437,9 @@ impl CoreActor {
         // Stop output before releasing the device so Connect never sees stale progress.
         let _ = self.audio.stop();
         let track_id = self.active_playback.take().map(|active| active.track_id);
+        self.active_stream = StreamKind::Direct;
         self.prefetched_track = None;
+        self.prefetched_stream = StreamKind::Direct;
         if let Some(mut entry) = self.listen_tracker.finish(kind, self.clock.now_ms())
             && let Some(profile) = &self.active_profile
         {
@@ -470,6 +497,9 @@ impl CoreActor {
     fn record_audio_error(&mut self, err: CoreError) {
         let _ = self.audio.stop();
         self.active_playback = None;
+        self.active_stream = StreamKind::Direct;
+        self.prefetched_track = None;
+        self.prefetched_stream = StreamKind::Direct;
         self.shared.update_snapshot(|snapshot| {
             snapshot.playback.buffering = false;
             snapshot.playback.last_error = Some(err.to_string());

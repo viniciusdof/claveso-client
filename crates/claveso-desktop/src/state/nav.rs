@@ -141,7 +141,10 @@ impl AppState {
             }
             Route::AlbumDetail(id) => self.request(Command::LoadAlbum { id }),
             Route::Tracks => self.request_tracks(),
-            Route::Artists => self.request_artists(),
+            Route::Artists => {
+                self.ensure_list_covers();
+                self.request_artists()
+            }
             Route::ArtistDetail(id) => {
                 self.pending.top_tracks =
                     self.request(Command::LoadArtistTopTracks { artist_id: id });

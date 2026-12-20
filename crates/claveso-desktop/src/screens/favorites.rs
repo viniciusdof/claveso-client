@@ -5,10 +5,10 @@ use claveso_core::protocol::{Favorite, FavoriteKind, Id};
 use rune::{El, col, row, text};
 
 use crate::state::{AppState, Route};
-use crate::theme::{MONO_SM, space};
+use crate::theme::{MONO_SM, size, space};
 use crate::widgets::{
-    CoverSize, MediaRow, TrackRow, cover, favorite_button, media_row, page_title, placeholder_text,
-    track_row,
+    CoverSize, MediaRow, TrackRow, artist_avatar, cover, favorite_button, media_row, page_title,
+    placeholder_text, track_row,
 };
 
 pub(crate) fn view(state: &AppState) -> El {
@@ -92,7 +92,12 @@ fn favorite_row(state: &AppState, favorite: &Favorite) -> El {
                 artist_id,
                 artist.name.clone(),
                 None,
-                None,
+                Some(artist_avatar(
+                    state,
+                    artist_id,
+                    &artist.name,
+                    size::AVATAR_SM,
+                )),
                 None,
                 artist.favorite,
                 move |s: &mut AppState| s.navigate(Route::ArtistDetail(artist_id)),

@@ -68,6 +68,10 @@ pub enum CoreError {
     #[error("no compatible audio format is available for this track")]
     NoCompatibleFormat,
 
+    /// Automatic streaming quality requires server transcoding support.
+    #[error("automatic audio quality is not offered by the server")]
+    AutoUnavailable,
+
     /// Autoplay requires this device to join Connect first.
     #[error("join Connect before requesting autoplay")]
     NotConnected,
@@ -127,6 +131,7 @@ impl CoreError {
             Self::PlaylistReadOnly => ("error.playlist_read_only", None),
             Self::ProfileUnavailable { profile } => ("error.profile_unavailable", Some(profile)),
             Self::NoCompatibleFormat => ("error.no_compatible_format", None),
+            Self::AutoUnavailable => ("error.auto_unavailable", None),
             Self::NotConnected => ("error.not_connected", None),
             Self::QueueFull => ("error.queue_full", None),
             Self::QueueForbidden => ("error.queue_forbidden", None),
@@ -172,6 +177,7 @@ mod tests {
             CoreError::PlaylistReadOnly,
             CoreError::ProfileUnavailable { profile: detail() },
             CoreError::NoCompatibleFormat,
+            CoreError::AutoUnavailable,
             CoreError::NotConnected,
             CoreError::QueueFull,
             CoreError::QueueForbidden,

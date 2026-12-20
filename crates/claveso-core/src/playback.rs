@@ -55,6 +55,23 @@ pub(crate) enum PlaybackAction {
     },
 }
 
+/// Cap used when the server advertises no transcode profiles.
+pub(crate) const AUTO_FALLBACK_MAX_BITRATE_KBPS: u32 = 256;
+
+/// Containers the client can decode, offered to server-side negotiation.
+pub(crate) const AUTO_ACCEPT: [&str; 7] = ["flac", "ogg", "adts", "m4a", "mp3", "wav", "aiff"];
+
+/// Highest advertised profile bitrate, or the fallback cap when none is listed.
+#[must_use]
+pub(crate) fn auto_max_bitrate(server_info: &ServerInfo) -> u32 {
+    server_info
+        .transcode_profiles
+        .iter()
+        .map(|profile| profile.bitrate_kbps)
+        .max()
+        .unwrap_or(AUTO_FALLBACK_MAX_BITRATE_KBPS)
+}
+
 /// Selected streaming strategy for opening a track from the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StreamPlan {
@@ -67,6 +84,15 @@ pub(crate) enum StreamPlan {
         /// Starting timestamp offset in milliseconds.
         start_ms: u64,
     },
+    /// Let the server choose direct playback or a compatible transcode.
+    Negotiated {
+        /// Maximum accepted bitrate in kbps.
+        max_bitrate_kbps: u32,
+        /// Accepted container identifiers.
+        accept: Vec<String>,
+        /// Starting timestamp offset in milliseconds.
+        start_ms: u64,
+    },
 }
 
 /// Resolves the streaming plan against server-advertised transcode profiles.
@@ -76,34 +102,45 @@ pub(crate) fn resolve_stream_plan(
     server_info: &ServerInfo,
     start_ms: u64,
 ) -> StreamPlan {
-    if let AudioQuality::Transcode { profile } = quality
-        && server_info.features.transcoding
-        && server_info
-            .transcode_profiles
-            .iter()
-            .any(|candidate| candidate.id == *profile)
-    {
-        return StreamPlan::Transcode {
-            profile: profile.clone(),
+    match quality {
+        AudioQuality::Transcode { profile }
+            if server_info.features.transcoding
+                && server_info
+                    .transcode_profiles
+                    .iter()
+                    .any(|candidate| candidate.id == *profile) =>
+        {
+            StreamPlan::Transcode {
+                profile: profile.clone(),
+                start_ms,
+            }
+        }
+        AudioQuality::Auto if server_info.features.transcoding => StreamPlan::Negotiated {
+            max_bitrate_kbps: auto_max_bitrate(server_info),
+            accept: AUTO_ACCEPT
+                .iter()
+                .map(|token| (*token).to_owned())
+                .collect(),
             start_ms,
-        };
+        },
+        _ => StreamPlan::Original,
     }
-    StreamPlan::Original
 }
 
 /// Returns whether `quality` can be streamed from the advertised server capabilities.
 #[must_use]
 pub(crate) fn quality_offered(quality: &AudioQuality, server_info: Option<&ServerInfo>) -> bool {
-    let AudioQuality::Transcode { profile } = quality else {
-        return true;
-    };
-    server_info.is_none_or(|info| {
-        info.features.transcoding
-            && info
-                .transcode_profiles
-                .iter()
-                .any(|candidate| candidate.id == *profile)
-    })
+    match quality {
+        AudioQuality::Original => true,
+        AudioQuality::Auto => server_info.is_none_or(|info| info.features.transcoding),
+        AudioQuality::Transcode { profile } => server_info.is_none_or(|info| {
+            info.features.transcoding
+                && info
+                    .transcode_profiles
+                    .iter()
+                    .any(|candidate| candidate.id == *profile)
+        }),
+    }
 }
 
 /// Reconciles local playback state with the authoritative Connect `session`.
@@ -330,6 +367,51 @@ mod tests {
             ),
             StreamPlan::Original
         );
+    }
+
+    #[test]
+    fn auto_stream_plan_negotiates_with_cap_and_decode_accept_list() {
+        let info = sample_server_info(true);
+        assert_eq!(
+            resolve_stream_plan(&AudioQuality::Auto, &info, 4_000),
+            StreamPlan::Negotiated {
+                max_bitrate_kbps: 128,
+                accept: AUTO_ACCEPT
+                    .iter()
+                    .map(|token| (*token).to_owned())
+                    .collect(),
+                start_ms: 4_000,
+            }
+        );
+        let mut faster = info.clone();
+        faster
+            .transcode_profiles
+            .push(claveso_sdk::protocol::TranscodeProfile {
+                id: "opus-512".to_owned(),
+                codec: "opus".to_owned(),
+                container: "ogg".to_owned(),
+                bitrate_kbps: 512,
+            });
+        assert_eq!(
+            resolve_stream_plan(&AudioQuality::Auto, &faster, 0),
+            StreamPlan::Negotiated {
+                max_bitrate_kbps: 512,
+                accept: AUTO_ACCEPT
+                    .iter()
+                    .map(|token| (*token).to_owned())
+                    .collect(),
+                start_ms: 0,
+            }
+        );
+        assert_eq!(
+            resolve_stream_plan(&AudioQuality::Auto, &sample_server_info(false), 0),
+            StreamPlan::Original
+        );
+        assert!(quality_offered(&AudioQuality::Auto, Some(&info)));
+        assert!(!quality_offered(
+            &AudioQuality::Auto,
+            Some(&sample_server_info(false))
+        ));
     }
 
     #[test]

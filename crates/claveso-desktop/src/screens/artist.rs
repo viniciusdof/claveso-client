@@ -4,7 +4,7 @@ use rune::{El, col, row, text};
 use crate::state::{AppState, ArtistTab, Detail, RelatedSection, Route};
 use crate::theme::{MONO_SM, RADIUS, TYPE_BODY, TYPE_CAPTION, TYPE_HERO, size, space};
 use crate::widgets::{
-    CoverSize, MediaRow, TrackRow, artist_image, cover, favorite_button, media_row,
+    CoverSize, MediaRow, TrackRow, artist_avatar, artist_image, cover, favorite_button, media_row,
     placeholder_text, secondary_button, tab, tab_strip, track_row,
 };
 use claveso_core::format as fmt;
@@ -263,7 +263,7 @@ fn similar_artists(state: &AppState, section: &RelatedSection<Artist>) -> El {
                         title: artist.name.clone(),
                         subtitle: None,
                         trailing: None,
-                        thumb: None,
+                        thumb: Some(artist_avatar(state, id, &artist.name, size::AVATAR_SM)),
                     },
                     p,
                 )

@@ -738,6 +738,335 @@ fn artist_images_report_missing_and_drop_stale_replies() -> Result<(), CoreError
 }
 
 #[test]
+fn auto_quality_negotiates_direct_playback_for_compatible_sources() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-auto-direct-{}", Uuid::new_v4()));
+    let mut base = fixtures();
+    base.album_details[0].tracks[0].format = "mp3".to_owned();
+    base.album_details[0].tracks[0].bitrate_kbps = Some(128);
+    let server = FakeServer::new(base);
+    let h = start_signed_in_core_on(&root, Arc::clone(&server), None)?;
+    let _ = h.core.dispatch(Command::SetAudioQuality {
+        quality: AudioQuality::Auto,
+    });
+    assert!(wait_until(|| {
+        h.core.snapshot().playback.audio_quality == AudioQuality::Auto
+    }));
+
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 0,
+    });
+    assert!(wait_until(|| h.audio.loaded_tracks() == vec![Id::from(101)]));
+    assert!(
+        server
+            .play_stream_results
+            .lock()
+            .is_ok_and(|results| results.contains(&(Id::from(101), None, 0))),
+        "compatible source under the cap must stream directly"
+    );
+    let calls = server
+        .play_stream_calls
+        .lock()
+        .map_err(|_| CoreError::Storage("play_stream_calls poisoned".to_owned()))?;
+    let (_, options) = calls
+        .iter()
+        .find(|(track_id, _)| *track_id == Id::from(101))
+        .ok_or_else(|| CoreError::Storage("play_stream call missing".to_owned()))?;
+    assert_eq!(options.max_bitrate_kbps, Some(128));
+    assert_eq!(options.start_ms, Some(0));
+    assert!(options.accept.contains(&"mp3".to_owned()));
+    drop(calls);
+    h.listen_for(25);
+    let _ = h.core.dispatch(Command::Seek {
+        position_ms: 30_000,
+    });
+    assert!(wait_until(|| {
+        h.audio.seeks().contains(&(Id::from(101), 30_000))
+    }));
+    assert!(
+        !server.play_stream_calls.lock().is_ok_and(|calls| calls
+            .iter()
+            .any(|(_, options)| options.start_ms == Some(30_000))),
+        "seeking a direct negotiated stream must stay local instead of forcing a transcode"
+    );
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn auto_quality_caps_profiles_renegotiates_seeks_and_reports_errors() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-auto-{}", Uuid::new_v4()));
+    let server = FakeServer::new(fixtures());
+    server.set_transcode_profiles(vec![
+        TranscodeProfile {
+            id: "aac-256".to_owned(),
+            codec: "aac".to_owned(),
+            container: "adts".to_owned(),
+            bitrate_kbps: 256,
+        },
+        TranscodeProfile {
+            id: "opus-256".to_owned(),
+            codec: "opus".to_owned(),
+            container: "ogg".to_owned(),
+            bitrate_kbps: 256,
+        },
+    ]);
+    let h = start_signed_in_core_on(&root, Arc::clone(&server), None)?;
+    server.set_transcode_profiles(vec![
+        TranscodeProfile {
+            id: "aac-256".to_owned(),
+            codec: "aac".to_owned(),
+            container: "adts".to_owned(),
+            bitrate_kbps: 256,
+        },
+        TranscodeProfile {
+            id: "opus-320".to_owned(),
+            codec: "opus".to_owned(),
+            container: "ogg".to_owned(),
+            bitrate_kbps: 320,
+        },
+        TranscodeProfile {
+            id: "opus-256".to_owned(),
+            codec: "opus".to_owned(),
+            container: "ogg".to_owned(),
+            bitrate_kbps: 256,
+        },
+    ]);
+    let _ = h.core.dispatch(Command::SetAudioQuality {
+        quality: AudioQuality::Auto,
+    });
+    assert!(wait_until(|| {
+        h.core.snapshot().playback.audio_quality == AudioQuality::Auto
+    }));
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 0,
+    });
+    assert!(wait_until(|| h.audio.loaded_tracks() == vec![Id::from(101)]));
+    let results = server
+        .play_stream_results
+        .lock()
+        .map_err(|_| CoreError::Storage("play_stream_results poisoned".to_owned()))?;
+    assert!(
+        results.contains(&(Id::from(101), Some("opus-256".to_owned()), 0)),
+        "the cap must exclude 320 kbps and accept order must prefer ogg at equal bitrate: {results:?}"
+    );
+    drop(results);
+
+    h.listen_for(25);
+    let _ = h.core.dispatch(Command::Seek {
+        position_ms: 45_000,
+    });
+    assert!(wait_until(|| {
+        server.play_stream_results.lock().is_ok_and(|results| {
+            results.contains(&(Id::from(101), Some("opus-256".to_owned()), 45_000))
+        })
+    }));
+    assert!(
+        server
+            .play_stream_calls
+            .lock()
+            .is_ok_and(|calls| calls.iter().any(|(track_id, options)| {
+                *track_id == Id::from(101)
+                    && options.start_ms == Some(45_000)
+                    && options.max_bitrate_kbps == Some(256)
+                    && options.accept.contains(&"ogg".to_owned())
+                    && options.accept.contains(&"adts".to_owned())
+            }))
+    );
+
+    server.set_transcode_profiles(vec![TranscodeProfile {
+        id: "opus-128".to_owned(),
+        codec: "opus".to_owned(),
+        container: "ogg".to_owned(),
+        bitrate_kbps: 128,
+    }]);
+    let _ = h.core.dispatch(Command::Seek {
+        position_ms: 60_000,
+    });
+    assert!(wait_until(|| {
+        server.play_stream_results.lock().is_ok_and(|results| {
+            results.contains(&(Id::from(101), Some("opus-128".to_owned()), 60_000))
+        })
+    }));
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn auto_prefetched_transcode_keeps_transcode_seek_behavior() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-auto-prefetch-{}", Uuid::new_v4()));
+    let h = start_signed_in_core(&root)?;
+    let _ = h.core.dispatch(Command::SetAudioQuality {
+        quality: AudioQuality::Auto,
+    });
+    assert!(wait_until(|| {
+        h.core.snapshot().playback.audio_quality == AudioQuality::Auto
+    }));
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 0,
+    });
+    assert!(
+        wait_until(|| {
+            h.audio.loaded_tracks() == vec![Id::from(101)]
+                && h.audio.prefetched_tracks() == vec![Id::from(102)]
+        }),
+        "the album must load track 101 and prefetch track 102"
+    );
+    assert!(
+        h.server
+            .play_stream_results
+            .lock()
+            .is_ok_and(|results| results.iter().any(|(id, profile, start_ms)| {
+                *id == Id::from(102) && profile.as_deref() == Some("opus-128") && *start_ms == 0
+            })),
+        "the prefetched FLAC must be negotiated into a transcode"
+    );
+
+    h.audio.emit(AudioEvent::TrackEnded {
+        track_id: Id::from(101),
+    });
+    assert!(
+        wait_until(|| h.audio.adopted_tracks() == vec![Id::from(102)]),
+        "track 102 must be adopted from the prefetch"
+    );
+    h.listen_for(25);
+    let _ = h.core.dispatch(Command::Seek {
+        position_ms: 30_000,
+    });
+    assert!(
+        wait_until(|| {
+            h.server.play_stream_results.lock().is_ok_and(|results| {
+                results.contains(&(Id::from(102), Some("opus-128".to_owned()), 30_000))
+            })
+        }),
+        "seeking an adopted transcode must reopen it with start_ms"
+    );
+    assert!(
+        !h.audio
+            .seeks()
+            .iter()
+            .any(|(track_id, _)| *track_id == Id::from(102)),
+        "a prefetched transcode must not seek locally"
+    );
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn auto_quality_refreshes_profiles_and_reports_final_errors() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-auto-err-{}", Uuid::new_v4()));
+    let server = FakeServer::new(fixtures());
+    let h = start_signed_in_core_on(&root, Arc::clone(&server), None)?;
+    let events = h.core.subscribe();
+    let _ = h.core.dispatch(Command::SetAudioQuality {
+        quality: AudioQuality::Auto,
+    });
+    assert!(wait_until(|| {
+        h.core.snapshot().playback.audio_quality == AudioQuality::Auto
+    }));
+    server.set_transcode_profiles(vec![TranscodeProfile {
+        id: "opus-512".to_owned(),
+        codec: "opus".to_owned(),
+        container: "ogg".to_owned(),
+        bitrate_kbps: 512,
+    }]);
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 0,
+    });
+    assert!(
+        wait_until(|| {
+            server.play_stream_results.lock().is_ok_and(|results| {
+                results.contains(&(Id::from(101), Some("opus-512".to_owned()), 0))
+            })
+        }),
+        "a 406 after live profile changes must refresh info and retry with the new cap"
+    );
+    assert!(
+        matches!(
+            &h.core.snapshot().auth,
+            AuthState::SignedIn { server_info, .. }
+                if server_info.transcode_profiles.iter().any(|profile| profile.id == "opus-512")
+        ),
+        "the refreshed profiles must reach the snapshot"
+    );
+
+    server.fail_play_stream(Some(CoreError::NoCompatibleFormat));
+    h.listen_for(25);
+    let _ = h.core.dispatch(Command::Seek {
+        position_ms: 10_000,
+    });
+    assert!(
+        wait_event(&events, |event| matches!(
+            event,
+            Event::Error {
+                request_id: None,
+                error: CoreError::NoCompatibleFormat
+            }
+        ))
+        .is_some(),
+        "406 must surface when refreshing does not change the cap"
+    );
+    server.fail_play_stream(Some(CoreError::Validation(
+        "invalid playback options".to_owned(),
+    )));
+    let _ = h.core.dispatch(Command::PlayAlbum {
+        album_id: Id::from(55),
+        start_index: 0,
+    });
+    assert!(
+        wait_event(&events, |event| matches!(
+            event,
+            Event::Error {
+                request_id: None,
+                error: CoreError::Validation(_)
+            }
+        ))
+        .is_some(),
+        "a 422 negotiation validation error must surface"
+    );
+    server.fail_play_stream(None);
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn auto_quality_is_rejected_when_the_server_disables_transcoding() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-auto-off-{}", Uuid::new_v4()));
+    let server = FakeServer::new(fixtures());
+    server.transcoding.store(false, Ordering::SeqCst);
+    let h = start_signed_in_core_on(&root, Arc::clone(&server), None)?;
+    let events = h.core.subscribe();
+    let request = h.core.dispatch(Command::SetAudioQuality {
+        quality: AudioQuality::Auto,
+    });
+    assert!(
+        wait_event(&events, |event| matches!(
+            event,
+            Event::Error { request_id: Some(id), error: CoreError::AutoUnavailable }
+                if *id == request
+        ))
+        .is_some()
+    );
+    assert_eq!(
+        h.core.snapshot().playback.audio_quality,
+        AudioQuality::Original
+    );
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn auto_restore_and_media_commands_work_across_restart() -> Result<(), CoreError> {
     let root = std::env::temp_dir().join(format!("claveso-core-restore-{}", Uuid::new_v4()));
     let h = start_signed_in_core(&root)?;

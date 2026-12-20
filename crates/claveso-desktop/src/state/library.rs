@@ -14,6 +14,9 @@ use super::{
 };
 
 const HOME_ALBUM_COVERS: usize = 5;
+const HOME_ARTIST_IMAGES: usize = 6;
+const SEARCH_ARTIST_IMAGES: usize = 6;
+const LIST_ARTIST_IMAGES: usize = 64;
 
 impl AppState {
     pub(crate) fn poll_core(&mut self) -> bool {
@@ -108,12 +111,15 @@ impl AppState {
             }
             Event::ArtistsLoaded { page, .. } => {
                 let added = !page.items.is_empty();
+                let first = page.offset == 0;
+                let from = if first { 0 } else { self.library.artists.len() };
                 let accepted = absorb_page(
                     &mut self.library.artists,
                     &mut self.library.artists_total,
                     &mut self.library.artists_cursor,
                     page,
                 );
+                self.request_page_artist_images(from);
                 if accepted
                     && added
                     && let Some(offset) =
@@ -168,6 +174,9 @@ impl AppState {
                 if self.pending.similar_artists == Some(request_id)
                     && self.route == Route::ArtistDetail(artist_id)
                 {
+                    for artist in &related.items {
+                        self.ensure_artist_image(artist.id, artist.has_image);
+                    }
                     let pending = related.pending;
                     self.library.similar_artists = RelatedSection {
                         items: related.items,
@@ -264,6 +273,7 @@ impl AppState {
                 if self.pending.detail == Some(request_id)
                     && self.route == Route::AlbumDetail(detail.album.id)
                 {
+                    self.ensure_album_artist_images(&detail);
                     self.library.detail = Detail::Album(detail);
                 }
             }
@@ -502,7 +512,9 @@ impl AppState {
                     self.library.track_cache.insert(track.id, track.clone());
                 }
                 Favorite::Album { album } => self.ensure_album_cover(album, COVER_THUMB),
-                Favorite::Artist { .. } => {}
+                Favorite::Artist { artist } => {
+                    self.ensure_artist_image(artist.id, artist.has_image);
+                }
             }
         }
         absorb_page(
@@ -633,6 +645,11 @@ impl AppState {
         for track in &page.tracks {
             self.ensure_track_cover(track, COVER_THUMB);
         }
+        if self.library.search_offset == 0 {
+            for artist in page.artists.iter().take(SEARCH_ARTIST_IMAGES) {
+                self.ensure_artist_image(artist.id, artist.has_image);
+            }
+        }
         self.library.search_query = query;
         let next = next_search_offset(self.library.search_offset, SEARCH_LIMIT, &page);
         if self.library.search_offset == 0 {
@@ -682,7 +699,7 @@ impl AppState {
         let limit = match self.route {
             Route::Albums => usize::MAX,
             Route::Home => HOME_ALBUM_COVERS,
-            _ => return,
+            _ => 0,
         };
         let covers: Vec<(Id, bool)> = self
             .library
@@ -697,6 +714,109 @@ impl AppState {
                     .request(self.core.as_ref(), ImageOwner::Album, id, COVER_THUMB);
             }
         }
+        let artist_limit = match self.route {
+            Route::Artists => LIST_ARTIST_IMAGES,
+            Route::Home => HOME_ARTIST_IMAGES,
+            _ => 0,
+        };
+        let artists: Vec<(Id, bool)> = self
+            .library
+            .artists
+            .iter()
+            .take(artist_limit)
+            .map(|artist| (artist.id, artist.has_image))
+            .collect();
+        for (id, has_image) in artists {
+            self.ensure_artist_image(id, has_image);
+        }
+    }
+
+    fn request_page_artist_images(&mut self, from: usize) {
+        let artists: Vec<(Id, bool)> = match self.route {
+            Route::Artists => {
+                let end = self.library.artists.len().min(LIST_ARTIST_IMAGES);
+                let start = from.min(end);
+                self.library.artists[start..end]
+                    .iter()
+                    .map(|artist| (artist.id, artist.has_image))
+                    .collect()
+            }
+            Route::Home if from == 0 => self
+                .library
+                .artists
+                .iter()
+                .take(HOME_ARTIST_IMAGES)
+                .map(|artist| (artist.id, artist.has_image))
+                .collect(),
+            _ => Vec::new(),
+        };
+        for (id, has_image) in artists {
+            self.ensure_artist_image(id, has_image);
+        }
+    }
+
+    fn ensure_album_artist_images(&mut self, detail: &claveso_core::protocol::AlbumDetail) {
+        let mut ids: Vec<Id> = detail
+            .album
+            .artists
+            .iter()
+            .map(|artist| artist.id)
+            .collect();
+        for artist in detail.tracks.iter().flat_map(|track| &track.artists) {
+            if !ids.contains(&artist.id) {
+                ids.push(artist.id);
+            }
+        }
+        for id in ids {
+            if self.known_artist_has_image(id) != Some(false) {
+                self.ensure_artist_image(id, true);
+            }
+        }
+    }
+
+    fn ensure_artist_image(&mut self, id: Id, has_image: bool) {
+        if has_image {
+            self.covers
+                .request(self.core.as_ref(), ImageOwner::Artist, id, COVER_THUMB);
+        }
+    }
+
+    fn known_artist_has_image(&self, id: Id) -> Option<bool> {
+        self.library
+            .artists
+            .iter()
+            .find(|artist| artist.id == id)
+            .map(|artist| artist.has_image)
+            .or_else(|| {
+                self.library.search_results.as_ref().and_then(|results| {
+                    results
+                        .artists
+                        .iter()
+                        .find(|artist| artist.id == id)
+                        .map(|artist| artist.has_image)
+                })
+            })
+            .or_else(|| {
+                self.library
+                    .favorites
+                    .iter()
+                    .find_map(|favorite| match favorite {
+                        Favorite::Artist { artist } if artist.id == id => Some(artist.has_image),
+                        _ => None,
+                    })
+            })
+            .or_else(|| match &self.library.detail {
+                Detail::Artist(detail) if detail.artist.id == id => Some(detail.artist.has_image),
+                _ => None,
+            })
+            .or_else(|| {
+                self.library
+                    .similar_artists
+                    .items
+                    .iter()
+                    .find(|artist| artist.id == id)
+                    .map(|artist| artist.has_image)
+            })
     }
 
     /// Requests covers for the album rows added to a page the current route renders.

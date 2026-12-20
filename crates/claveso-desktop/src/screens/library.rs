@@ -6,7 +6,8 @@ use rune::{El, col, row, text};
 use crate::state::{AppState, Route};
 use crate::theme::{Palette, TYPE_CAPTION, space};
 use crate::widgets::{
-    CoverSize, MediaRow, chip, cover, favorite_button, media_row, page_title, placeholder_text,
+    CoverSize, MediaRow, artist_avatar, chip, cover, favorite_button, media_row, page_title,
+    placeholder_text,
 };
 use claveso_core::format as fmt;
 use claveso_core::i18n::Locale;
@@ -236,7 +237,12 @@ fn artist_row(state: &AppState, artist: &Artist) -> El {
                     title: artist.name.clone(),
                     subtitle: None,
                     trailing: None,
-                    thumb: None,
+                    thumb: Some(artist_avatar(
+                        state,
+                        artist_id,
+                        &artist.name,
+                        crate::theme::size::AVATAR_SM,
+                    )),
                 },
                 p,
             )

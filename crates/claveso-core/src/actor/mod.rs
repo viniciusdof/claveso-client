@@ -39,6 +39,27 @@ const INTERNAL_CHANNEL_CAPACITY: usize = 64;
 
 type Apply = Box<dyn FnOnce(&mut CoreActor) + Send>;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum StreamKind {
+    #[default]
+    Direct,
+    Transcode,
+}
+
+impl StreamKind {
+    const fn new(transcoded: bool) -> Self {
+        if transcoded {
+            Self::Transcode
+        } else {
+            Self::Direct
+        }
+    }
+
+    const fn transcoded(self) -> bool {
+        matches!(self, Self::Transcode)
+    }
+}
+
 enum Reply {
     Apply(Apply),
     Play {
@@ -73,7 +94,9 @@ pub(crate) struct CoreActor {
     tracks_tx: mpsc::Sender<TrackFetch>,
     server_info: Option<ServerInfo>,
     active_playback: Option<ActivePlayback>,
+    active_stream: StreamKind,
     prefetched_track: Option<Id>,
+    prefetched_stream: StreamKind,
     gateway_epoch: u64,
     query_tx: mpsc::UnboundedSender<QueryDone>,
     playlist_tx: Option<mpsc::UnboundedSender<(RequestId, Command)>>,
@@ -156,7 +179,9 @@ impl CoreActor {
             tracks_tx,
             server_info: None,
             active_playback: None,
+            active_stream: StreamKind::Direct,
             prefetched_track: None,
+            prefetched_stream: StreamKind::Direct,
             gateway_epoch: 0,
             query_tx,
             playlist_tx: None,
@@ -319,6 +344,13 @@ impl CoreActor {
         quality_offered(quality, self.server_info.as_ref())
     }
 
+    fn auto_max_bitrate(&self) -> u32 {
+        self.server_info.as_ref().map_or(
+            crate::playback::AUTO_FALLBACK_MAX_BITRATE_KBPS,
+            crate::playback::auto_max_bitrate,
+        )
+    }
+
     fn sync_quality_with_server(&mut self) {
         let Ok(quality) = self.settings.current().audio_quality() else {
             return;
@@ -326,13 +358,15 @@ impl CoreActor {
         if self.quality_is_offered(&quality) {
             return;
         }
-        let AudioQuality::Transcode { profile } = quality else {
-            return;
+        let error = match quality {
+            AudioQuality::Transcode { profile } => CoreError::ProfileUnavailable { profile },
+            AudioQuality::Auto => CoreError::AutoUnavailable,
+            AudioQuality::Original => return,
         };
-        self.reset_quality_to_original(profile);
+        self.reset_quality_to_original(error);
     }
 
-    fn reset_quality_to_original(&mut self, profile: String) {
+    fn reset_quality_to_original(&mut self, error: CoreError) {
         if let Err(err) = self
             .settings
             .update(|settings| settings.set_quality(&AudioQuality::Original))
@@ -343,7 +377,7 @@ impl CoreActor {
         self.shared.update_snapshot(|snapshot| {
             snapshot.playback.audio_quality = AudioQuality::Original;
         });
-        self.emit_error(None, CoreError::ProfileUnavailable { profile });
+        self.emit_error(None, error);
     }
 
     fn discard_related(&self) {
@@ -418,27 +452,7 @@ impl CoreActor {
             }
             Command::Connect => self.handle_connect(Some(request_id)).await,
             Command::Disconnect => self.disconnect_session(),
-            Command::SetAudioQuality { quality } => {
-                if !self.quality_is_offered(&quality) {
-                    self.emit_error(
-                        Some(request_id),
-                        CoreError::InvalidConfig(
-                            "transcode profile is not offered by the server".to_owned(),
-                        ),
-                    );
-                    return;
-                }
-                if let Err(err) = self
-                    .settings
-                    .update(|settings| settings.set_quality(&quality))
-                {
-                    self.emit_error(Some(request_id), err);
-                    return;
-                }
-                self.shared.update_snapshot(|snapshot| {
-                    snapshot.playback.audio_quality = quality;
-                });
-            }
+            Command::SetAudioQuality { quality } => self.set_audio_quality(request_id, quality),
             Command::SetReplayGain { mode, preamp_db } => {
                 self.handle_set_replay_gain(request_id, mode, preamp_db);
             }
@@ -487,6 +501,29 @@ impl CoreActor {
                 self.handle_authed_command(request_id, other).await;
             }
         }
+    }
+
+    fn set_audio_quality(&mut self, request_id: RequestId, quality: AudioQuality) {
+        if !self.quality_is_offered(&quality) {
+            let error = match quality {
+                AudioQuality::Auto => CoreError::AutoUnavailable,
+                _ => CoreError::InvalidConfig(
+                    "transcode profile is not offered by the server".to_owned(),
+                ),
+            };
+            self.emit_error(Some(request_id), error);
+            return;
+        }
+        if let Err(err) = self
+            .settings
+            .update(|settings| settings.set_quality(&quality))
+        {
+            self.emit_error(Some(request_id), err);
+            return;
+        }
+        self.shared.update_snapshot(|snapshot| {
+            snapshot.playback.audio_quality = quality;
+        });
     }
 
     fn set_waveform(&mut self, request_id: RequestId, enabled: bool) {

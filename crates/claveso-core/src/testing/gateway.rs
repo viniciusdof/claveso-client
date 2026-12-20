@@ -9,9 +9,10 @@ use claveso_sdk::protocol::{
     CurrentUser, Favorite, FavoriteKind, HistoryEntry, HistoryReceipt, Id, Invitation, Invitations,
     ListQuery, Lyrics, MemberRole, NewHistoryEntry, Page, PageQuery, Playback, Playlist,
     PlaylistDetail, Related, RelatedQuery, SearchQuery, SearchResults, ServerFeatures, ServerInfo,
-    SessionMember, SignInResponse, SmartRules, Track, TrackListQuery, UserListenRule, Waveform,
+    SessionMember, SignInResponse, SmartRules, Track, TrackListQuery, TranscodeProfile,
+    UserListenRule, Waveform,
 };
-use claveso_sdk::{ConnectState, ConnectStatus as SdkConnectStatus};
+use claveso_sdk::{ConnectState, ConnectStatus as SdkConnectStatus, PlaybackOptions};
 use tokio::sync::watch;
 
 use super::audio::FakeConnect;
@@ -60,7 +61,7 @@ impl ServerGateway for FakeGateway {
             connectors: self.0.fixtures.connectors.clone(),
             features: ServerFeatures {
                 connect: true,
-                transcoding: true,
+                transcoding: self.0.transcoding.load(Ordering::SeqCst),
                 openapi: true,
                 analysis: self.0.analysis.load(Ordering::SeqCst),
                 shared_devices: true,
@@ -740,6 +741,7 @@ impl ServerGateway for FakeGateway {
             content_type: Some("audio/flac".to_owned()),
             content_length: Some(0),
             start_ms: 0,
+            transcoded: false,
             gain_linear: 1.0,
             reader: Box::new(EmptyReader),
         })
@@ -769,9 +771,119 @@ impl ServerGateway for FakeGateway {
             content_type: Some("audio/ogg; codecs=opus".to_owned()),
             content_length: None,
             start_ms,
+            transcoded: true,
             gain_linear: 1.0,
             reader: Box::new(EmptyReader),
         })
+    }
+
+    async fn play_stream(
+        &self,
+        track_id: Id,
+        options: &PlaybackOptions,
+    ) -> Result<AudioSource, CoreError> {
+        if let Ok(mut guard) = self.0.play_stream_calls.lock() {
+            guard.push((track_id, options.clone()));
+        }
+        if let Some(error) = self.0.play_stream_error() {
+            return Err(error);
+        }
+        if options
+            .max_bitrate_kbps
+            .is_some_and(|max| !(1..=1000).contains(&max))
+        {
+            return Err(CoreError::Validation(
+                "max_bitrate_kbps must be 1 to 1000".to_owned(),
+            ));
+        }
+        let track = self
+            .0
+            .find_track(track_id)
+            .ok_or_else(|| CoreError::NotFound(format!("track {track_id}")))?;
+        let source_container = match track.format.as_str() {
+            "opus" | "vorbis" | "speex" => "ogg",
+            "mp4" => "m4a",
+            "aac" => "adts",
+            other => other,
+        };
+        let accepted = |container: &str| -> Option<usize> {
+            if options.accept.is_empty()
+                || options
+                    .accept
+                    .iter()
+                    .any(|token| normalize_accept(token) == "*")
+            {
+                return Some(0);
+            }
+            options
+                .accept
+                .iter()
+                .position(|token| normalize_accept(token) == container)
+        };
+        let fits = |bitrate: Option<u32>| {
+            options
+                .max_bitrate_kbps
+                .is_none_or(|max| bitrate.is_some_and(|bitrate| bitrate <= max))
+        };
+        let start_ms = options.start_ms.unwrap_or(0);
+        let direct = accepted(source_container).is_some()
+            && fits(
+                track
+                    .bitrate_kbps
+                    .and_then(|bitrate| u32::try_from(bitrate).ok()),
+            );
+        let selected = if start_ms == 0 && direct {
+            None
+        } else {
+            let mut choices: Vec<(u32, usize, TranscodeProfile)> = self
+                .0
+                .transcode_profiles()
+                .into_iter()
+                .filter_map(|profile| {
+                    let order = accepted(&profile.container)?;
+                    if options
+                        .max_bitrate_kbps
+                        .is_some_and(|max| profile.bitrate_kbps > max)
+                    {
+                        return None;
+                    }
+                    Some((profile.bitrate_kbps, order, profile))
+                })
+                .collect();
+            choices.sort_by(|left, right| {
+                right
+                    .0
+                    .cmp(&left.0)
+                    .then_with(|| left.1.cmp(&right.1))
+                    .then_with(|| left.2.id.cmp(&right.2.id))
+            });
+            choices.first().map(|(_, _, profile)| profile.id.clone())
+        };
+        if selected.is_none() && !(start_ms == 0 && direct) {
+            return Err(CoreError::NoCompatibleFormat);
+        }
+        if let Ok(mut guard) = self.0.play_stream_results.lock() {
+            guard.push((track_id, selected.clone(), start_ms));
+        }
+        Ok(AudioSource {
+            track_id,
+            content_type: Some("audio/ogg".to_owned()),
+            content_length: None,
+            start_ms,
+            transcoded: selected.is_some(),
+            gain_linear: 1.0,
+            reader: Box::new(EmptyReader),
+        })
+    }
+}
+
+fn normalize_accept(token: &str) -> String {
+    let lower = token.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "mp4" => "m4a".to_owned(),
+        "oga" => "ogg".to_owned(),
+        "aac" => "adts".to_owned(),
+        _ => lower,
     }
 }
 

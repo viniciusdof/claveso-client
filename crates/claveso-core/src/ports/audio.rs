@@ -36,6 +36,8 @@ pub struct AudioSource {
     pub content_length: Option<u64>,
     /// Starting timestamp offset in milliseconds (non-zero for live transcode seeks).
     pub start_ms: u64,
+    /// Whether this stream is a server transcode (explicit or negotiated).
+    pub transcoded: bool,
     /// Peak-limited `ReplayGain` multiplier applied to this track only.
     pub gain_linear: f32,
     /// Progressive byte-chunk reader.
@@ -49,6 +51,7 @@ impl std::fmt::Debug for AudioSource {
             .field("content_type", &self.content_type)
             .field("content_length", &self.content_length)
             .field("start_ms", &self.start_ms)
+            .field("transcoded", &self.transcoded)
             .field("gain_linear", &self.gain_linear)
             .finish_non_exhaustive()
     }

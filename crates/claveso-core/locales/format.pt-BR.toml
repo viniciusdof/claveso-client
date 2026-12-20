@@ -1,6 +1,7 @@
 [format]
 unknown_artist = "Artista desconhecido"
 original = "Original"
+auto = "Automático"
 disc_of = "Disco %{number}/%{total}"
 track_of = "Faixa %{number}/%{total}"
 played = "Tocada"

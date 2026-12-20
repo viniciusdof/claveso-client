@@ -258,6 +258,7 @@ pub fn transcode_profile(profile: &TranscodeProfile) -> String {
 pub fn audio_quality(locale: Locale, quality: &AudioQuality) -> String {
     match quality {
         AudioQuality::Original => locale.t("format.original").into(),
+        AudioQuality::Auto => locale.t("format.auto").into(),
         AudioQuality::Transcode { profile } => profile.to_ascii_uppercase(),
     }
 }

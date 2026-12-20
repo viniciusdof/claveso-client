@@ -220,6 +220,7 @@ fn make_source(
         content_type: Some(content_type.to_owned()),
         content_length: seekable.then_some(bytes.len() as u64),
         start_ms,
+        transcoded: false,
         gain_linear: 1.0,
         reader: ChunkedReader::from_bytes(bytes, 1_024),
     }

@@ -8,8 +8,10 @@
  │  Albums  2             │ │                                                                                         │
  │  Artists  1            │ │  ▶ ● Quality: Original                                                                  │
  │  Tracks  3             │ │                                                                                       █ │
- │  Favorites  3          │ │    ○ Quality: OPUS 128 kbps                                                             │
+ │  Favorites  3          │ │    ○ Quality: Auto                                                                      │
  │  History               │ │                                                                                         │
+ │                        │ │    ○ Quality: OPUS 128 kbps                                                             │
+ │                        │ │                                                                                         │
  │                        │ │    ○ ReplayGain: Off                                                                    │
  │                        │ │                                                                                         │
  │                        │ │    ● ReplayGain: Track                                                                  │
@@ -23,8 +25,6 @@
  │                        │ │    ● Theme: terminal-dark                                                               │
  │                        │ │                                                                                         │
  │                        │ │    ○ Theme: terminal-light                                                              │
- │                        │ │                                                                                         │
- │                        │ │    ● Language: System (English)                                                         │
  │                        │ │                                                                                         │
  │                        │ │                                                                                         │
  │ ● Original             │ │                                                                                         │

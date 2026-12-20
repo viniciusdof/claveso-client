@@ -105,6 +105,7 @@ impl Default for CacheSettings {
 enum QualitySetting {
     #[default]
     Original,
+    Auto,
     Transcode,
 }
 
@@ -112,6 +113,7 @@ impl AudioSettings {
     fn quality(&self) -> Result<AudioQuality, CoreError> {
         match self.quality {
             QualitySetting::Original => Ok(AudioQuality::Original),
+            QualitySetting::Auto => Ok(AudioQuality::Auto),
             QualitySetting::Transcode => {
                 let profile = self
                     .transcode_profile
@@ -261,6 +263,7 @@ impl UserSettings {
     pub(crate) fn from_config(config: &CoreConfig) -> Self {
         let (quality, transcode_profile) = match &config.audio_quality {
             AudioQuality::Original => (QualitySetting::Original, None),
+            AudioQuality::Auto => (QualitySetting::Auto, None),
             AudioQuality::Transcode { profile } => {
                 (QualitySetting::Transcode, Some(profile.clone()))
             }
@@ -280,6 +283,10 @@ impl UserSettings {
     pub(crate) fn set_quality(&mut self, quality: &AudioQuality) {
         match quality {
             AudioQuality::Original => self.audio.quality = QualitySetting::Original,
+            AudioQuality::Auto => {
+                self.audio.quality = QualitySetting::Auto;
+                self.audio.transcode_profile = None;
+            }
             AudioQuality::Transcode { profile } => {
                 self.audio.quality = QualitySetting::Transcode;
                 self.audio.transcode_profile = Some(profile.clone());

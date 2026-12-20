@@ -81,7 +81,20 @@ pub(crate) fn artist_image(state: &AppState, artist: &Artist, label: &str) -> El
         .child(text(fmt::initials(label)).font(TYPE_CAPTION).color(p.faint))
 }
 
-pub(crate) fn avatar(name: &str, diameter: f32, p: Palette) -> El {
+pub(crate) fn artist_avatar(state: &AppState, id: Id, name: &str, side: f32) -> El {
+    let p = state.palette();
+    if let Some(img) = state.covers.image(ImageOwner::Artist, id, COVER_THUMB) {
+        return el()
+            .key(format!("artist-avatar-{id}"))
+            .size(side, side)
+            .radius(RADIUS)
+            .border(size::HAIRLINE, p.line)
+            .pixels_fit(img.pixels(), SurfaceFit::Fill);
+    }
+    avatar(name, side, p)
+}
+
+fn avatar(name: &str, diameter: f32, p: Palette) -> El {
     let font = if diameter >= size::AVATAR_LG {
         crate::theme::TYPE_SECTION
     } else {
@@ -125,7 +138,8 @@ pub(crate) fn album_card(state: &AppState, key_prefix: &str, album: &Album) -> E
         ))
 }
 
-pub(crate) fn artist_card(key_prefix: &str, artist: &Artist, p: Palette) -> El {
+pub(crate) fn artist_card(state: &AppState, key_prefix: &str, artist: &Artist) -> El {
+    let p = state.palette();
     let artist_id = artist.id;
     col()
         .key(format!("{key_prefix}-{artist_id}"))
@@ -135,7 +149,12 @@ pub(crate) fn artist_card(key_prefix: &str, artist: &Artist, p: Palette) -> El {
         .center()
         .gap(space::MD)
         .on_press(move |s: &mut AppState| s.navigate(Route::ArtistDetail(artist_id)))
-        .child(avatar(&artist.name, size::AVATAR_LG, p))
+        .child(artist_avatar(
+            state,
+            artist_id,
+            &artist.name,
+            size::AVATAR_LG,
+        ))
         .child(truncated_text(artist.name.clone(), TYPE_CAPTION, p.fg))
 }
 
@@ -192,13 +211,14 @@ pub(crate) fn genre_tags(key: &'static str, genres: &[String], p: Palette) -> El
         })
 }
 
-pub(crate) fn person_row(key: String, name: &str, p: Palette) -> El {
+pub(crate) fn person_row(state: &AppState, key: String, id: Id, name: &str) -> El {
+    let p = state.palette();
     row()
         .key(key)
         .role("button")
         .label(name.to_owned())
         .gap(space::MD)
         .center_y()
-        .child(avatar(name, size::AVATAR_SM, p))
+        .child(artist_avatar(state, id, name, size::AVATAR_SM))
         .child(truncated_text(name.to_owned(), TYPE_BODY, p.fg))
 }
