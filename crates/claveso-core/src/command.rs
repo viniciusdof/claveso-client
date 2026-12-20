@@ -288,6 +288,16 @@ pub enum Command {
         /// Artist identifier.
         id: Id,
     },
+    /// Loads artists similar to an artist.
+    LoadSimilarArtists {
+        /// Seed artist identifier.
+        artist_id: Id,
+    },
+    /// Loads an artist's top tracks.
+    LoadArtistTopTracks {
+        /// Artist identifier.
+        artist_id: Id,
+    },
     /// Loads a page of albums.
     LoadAlbums {
         /// Paging and library filter query.
@@ -315,6 +325,13 @@ pub enum Command {
         /// Track identifier.
         id: Id,
     },
+    /// Loads tracks similar to a track.
+    LoadSimilarTracks {
+        /// Seed track identifier.
+        track_id: Id,
+    },
+    /// Cancels pending related-catalog requests after leaving their route.
+    DiscardRelated,
     /// Searches artists, albums, and tracks.
     Search {
         /// Full-text search query.

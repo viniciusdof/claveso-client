@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use claveso_sdk::protocol::{
     Album, AlbumDetail, Artist, ArtistDetail, Favorite, FavoriteKind, HistoryEntry, Id, Lyrics,
-    Page, Playlist, PlaylistDetail, SearchResults, Track,
+    Page, Playlist, PlaylistDetail, Related, SearchResults, Track,
 };
 
 use crate::{CoreError, RequestId};
@@ -38,6 +38,33 @@ pub enum Event {
         request_id: RequestId,
         /// Page of albums.
         page: Page<Album>,
+    },
+    /// Similar artists returned for [`crate::Command::LoadSimilarArtists`].
+    SimilarArtistsLoaded {
+        /// Correlated command request id.
+        request_id: RequestId,
+        /// Seed artist identifier.
+        artist_id: Id,
+        /// Related artists, sources, and pending flag.
+        related: Related<Artist>,
+    },
+    /// An artist's top tracks returned for [`crate::Command::LoadArtistTopTracks`].
+    ArtistTopTracksLoaded {
+        /// Correlated command request id.
+        request_id: RequestId,
+        /// Seed artist identifier.
+        artist_id: Id,
+        /// Related tracks, sources, and pending flag.
+        related: Related<Track>,
+    },
+    /// Similar tracks returned for [`crate::Command::LoadSimilarTracks`].
+    SimilarTracksLoaded {
+        /// Correlated command request id.
+        request_id: RequestId,
+        /// Seed track identifier.
+        track_id: Id,
+        /// Related tracks, sources, and pending flag.
+        related: Related<Track>,
     },
     /// Album detail returned for [`crate::Command::LoadAlbum`].
     AlbumLoaded {

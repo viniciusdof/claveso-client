@@ -6,9 +6,9 @@ use claveso_sdk::ConnectState;
 use claveso_sdk::protocol::{
     Album, AlbumDetail, Artist, ArtistDetail, ArtistListQuery, CurrentUser, Favorite, FavoriteKind,
     HistoryEntry, HistoryReceipt, Id, Invitation, Invitations, ListQuery, Lyrics, MemberRole,
-    NewHistoryEntry, Page, PageQuery, Playlist, PlaylistDetail, SearchQuery, SearchResults,
-    ServerInfo, SessionCommand, SignInResponse, SmartRules, Track, TrackListQuery, UserListenRule,
-    Waveform,
+    NewHistoryEntry, Page, PageQuery, Playlist, PlaylistDetail, Related, RelatedQuery, SearchQuery,
+    SearchResults, ServerInfo, SessionCommand, SignInResponse, SmartRules, Track, TrackListQuery,
+    UserListenRule, Waveform,
 };
 use tokio::sync::watch;
 
@@ -95,6 +95,27 @@ pub trait ServerGateway: Send + Sync {
 
     /// Fetches an artist and their albums.
     async fn artist(&self, id: Id) -> Result<ArtistDetail, CoreError>;
+
+    /// Fetches artists similar to `artist_id`.
+    async fn similar_artists(
+        &self,
+        artist_id: Id,
+        query: &RelatedQuery,
+    ) -> Result<Related<Artist>, CoreError>;
+
+    /// Fetches `artist_id`'s top tracks.
+    async fn top_tracks(
+        &self,
+        artist_id: Id,
+        query: &RelatedQuery,
+    ) -> Result<Related<Track>, CoreError>;
+
+    /// Fetches tracks similar to `track_id`.
+    async fn similar_tracks(
+        &self,
+        track_id: Id,
+        query: &RelatedQuery,
+    ) -> Result<Related<Track>, CoreError>;
 
     /// Fetches a page of albums.
     async fn albums(&self, query: &ListQuery) -> Result<Page<Album>, CoreError>;

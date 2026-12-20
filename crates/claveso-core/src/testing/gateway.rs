@@ -7,15 +7,15 @@ use bytes::Bytes;
 use claveso_sdk::protocol::{
     Album, AlbumDetail, Artist, ArtistDetail, ArtistListQuery, CurrentUser, Favorite, FavoriteKind,
     HistoryEntry, HistoryReceipt, Id, Invitation, Invitations, ListQuery, Lyrics, MemberRole,
-    NewHistoryEntry, Page, PageQuery, Playback, Playlist, PlaylistDetail, SearchQuery,
-    SearchResults, ServerFeatures, ServerInfo, SessionMember, SignInResponse, SmartRules, Track,
-    TrackListQuery, UserListenRule, Waveform,
+    NewHistoryEntry, Page, PageQuery, Playback, Playlist, PlaylistDetail, Related, RelatedQuery,
+    SearchQuery, SearchResults, ServerFeatures, ServerInfo, SessionMember, SignInResponse,
+    SmartRules, Track, TrackListQuery, UserListenRule, Waveform,
 };
 use claveso_sdk::{ConnectState, ConnectStatus as SdkConnectStatus};
 use tokio::sync::watch;
 
 use super::audio::FakeConnect;
-use super::server::{FakeServer, page};
+use super::server::{FakeServer, RelatedResponse, page};
 use super::{FAKE_COVER_ETAG, FAKE_TOKEN, playlist, renumber};
 use crate::ports::{
     AudioStreamReader, CoverPayload, GatewayConnect, GatewayFactory, ServerGateway,
@@ -36,6 +36,14 @@ impl GatewayFactory for FakeGatewayFactory {
 
 struct FakeGateway(Arc<FakeServer>);
 
+fn empty_related<T>() -> Related<T> {
+    Related {
+        items: Vec::new(),
+        sources: Vec::new(),
+        pending: false,
+    }
+}
+
 #[async_trait]
 impl ServerGateway for FakeGateway {
     async fn info(&self) -> Result<ServerInfo, CoreError> {
@@ -49,7 +57,7 @@ impl ServerGateway for FakeGateway {
             connect_protocol_version: 1,
             transcode_profiles: self.0.transcode_profiles(),
             cover_sizes: vec![256, 512],
-            connectors: Vec::new(),
+            connectors: self.0.fixtures.connectors.clone(),
             features: ServerFeatures {
                 connect: true,
                 transcoding: true,
@@ -287,6 +295,42 @@ impl ServerGateway for FakeGateway {
             .find(|d| d.artist.id == id)
             .cloned()
             .ok_or_else(|| CoreError::NotFound(format!("artist {id}")))
+    }
+
+    async fn similar_artists(
+        &self,
+        artist_id: Id,
+        _query: &RelatedQuery,
+    ) -> Result<Related<Artist>, CoreError> {
+        match FakeServer::next_related(&self.0.similar_artists, artist_id) {
+            RelatedResponse::Ready(related) => Ok(related),
+            RelatedResponse::NotFound => Err(CoreError::NotFound(format!("artist {artist_id}"))),
+            RelatedResponse::Missing => Ok(empty_related()),
+        }
+    }
+
+    async fn top_tracks(
+        &self,
+        artist_id: Id,
+        _query: &RelatedQuery,
+    ) -> Result<Related<Track>, CoreError> {
+        match FakeServer::next_related(&self.0.top_tracks, artist_id) {
+            RelatedResponse::Ready(related) => Ok(related),
+            RelatedResponse::NotFound => Err(CoreError::NotFound(format!("artist {artist_id}"))),
+            RelatedResponse::Missing => Ok(empty_related()),
+        }
+    }
+
+    async fn similar_tracks(
+        &self,
+        track_id: Id,
+        _query: &RelatedQuery,
+    ) -> Result<Related<Track>, CoreError> {
+        match FakeServer::next_related(&self.0.similar_tracks, track_id) {
+            RelatedResponse::Ready(related) => Ok(related),
+            RelatedResponse::NotFound => Err(CoreError::NotFound(format!("track {track_id}"))),
+            RelatedResponse::Missing => Ok(empty_related()),
+        }
     }
 
     async fn albums(&self, query: &ListQuery) -> Result<Page<Album>, CoreError> {

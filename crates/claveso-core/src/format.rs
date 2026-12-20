@@ -1,8 +1,8 @@
 //! Display text helpers shared by every frontend so labels never drift between clients.
 
 use claveso_sdk::protocol::{
-    ArtistRef, Credit, HistoryEntry, HistoryKind, MemberRole, Role, SyncedLine, Track,
-    TranscodeProfile,
+    ArtistRef, Credit, EnabledConnector, HistoryEntry, HistoryKind, MemberRole, Role, SyncedLine,
+    Track, TranscodeProfile,
 };
 
 use crate::config::{AudioQuality, ReplayGainMode};
@@ -10,6 +10,36 @@ use crate::i18n::Locale;
 use crate::ports::{OutputDevice, OutputKind};
 
 use crate::snapshot::ConnectStatus;
+
+/// Names the known connectors behind a related section, or the generic attribution.
+#[must_use]
+pub fn related_sources(
+    locale: Locale,
+    sources: &[String],
+    connectors: &[EnabledConnector],
+) -> Option<String> {
+    if sources.is_empty() {
+        return None;
+    }
+    let mut names: Vec<&str> = Vec::new();
+    for source in sources {
+        if let Some(connector) = connectors.iter().find(|connector| connector.id == *source)
+            && !names.contains(&connector.name.as_str())
+        {
+            names.push(&connector.name);
+        }
+    }
+    if names.is_empty() {
+        Some(locale.t("common.related_generic_source").into())
+    } else {
+        Some(
+            locale
+                .t("common.related_sources")
+                .arg("sources", names.join(", "))
+                .into(),
+        )
+    }
+}
 
 /// Formats milliseconds as `mm:ss`.
 #[must_use]
@@ -358,6 +388,28 @@ mod tests {
             track_position(Locale::PtBr, &track).as_deref(),
             Some("Disco 1/2 · Live · Faixa 1/12")
         );
+    }
+
+    #[test]
+    fn related_sources_names_known_connectors_and_generic_otherwise() {
+        let connectors = [EnabledConnector {
+            id: "lastfm".to_owned(),
+            name: "Last.fm".to_owned(),
+            capabilities: Vec::new(),
+        }];
+        assert_eq!(
+            related_sources(Locale::En, &["lastfm".to_owned()], &connectors).as_deref(),
+            Some("Suggested by Last.fm")
+        );
+        assert_eq!(
+            related_sources(Locale::En, &["unknown".to_owned()], &connectors).as_deref(),
+            Some("Suggested by connected services")
+        );
+        assert_eq!(
+            related_sources(Locale::PtBr, &["unknown".to_owned()], &connectors).as_deref(),
+            Some("Sugerido por serviços conectados")
+        );
+        assert_eq!(related_sources(Locale::En, &[], &connectors), None);
     }
 
     #[test]

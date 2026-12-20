@@ -1,18 +1,20 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use claveso_sdk::protocol::limits::MAX_TRACK_BATCH;
 use claveso_sdk::protocol::{
-    FavoriteKind, Id, Lyrics, PageQuery, PlaylistDetail, SessionState, Track, TrackListQuery,
-    Waveform,
+    FavoriteKind, Id, Lyrics, PageQuery, PlaylistDetail, Related, RelatedQuery, SessionState,
+    Track, TrackListQuery, Waveform,
 };
 use tracing::warn;
 
 use super::playlist::playable_queue;
-use super::{CoreActor, Reply};
+use super::{Apply, CoreActor, QueryDone, Reply};
 use crate::playback::next_prefetch_track;
 use crate::ports::ServerGateway;
 use crate::snapshot::AuthState;
@@ -21,6 +23,7 @@ use crate::{Command, CoreError, Event, RequestId};
 const MAX_CACHED_TRACKS: u32 = 20_000;
 const COVER_REVALIDATE_AFTER_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 const QUEUE_FETCH_RETRY: Duration = Duration::from_secs(1);
+const RELATED_RETRY_DELAYS_MS: [u64; 3] = [100, 250, 500];
 
 pub(super) enum TrackFetch {
     Tracks(Vec<Track>),
@@ -74,6 +77,11 @@ impl CoreActor {
             | Command::RemoveMember { .. }
             | Command::EndJam
             | Command::LeaveJam) => self.handle_jam_command(request_id, gateway, command),
+            command @ (Command::LoadSimilarArtists { .. }
+            | Command::LoadArtistTopTracks { .. }
+            | Command::LoadSimilarTracks { .. }) => {
+                self.handle_related_command(request_id, gateway, &command);
+            }
             Command::LoadPlaylists { .. }
             | Command::LoadPlaylist { .. }
             | Command::CreatePlaylist { .. }
@@ -90,6 +98,144 @@ impl CoreActor {
             }
             other => self.handle_catalog_command(request_id, gateway, other),
         }
+    }
+
+    fn handle_related_command(
+        &self,
+        request_id: RequestId,
+        gateway: Arc<dyn ServerGateway>,
+        command: &Command,
+    ) {
+        let query = RelatedQuery::default();
+        match command {
+            Command::LoadSimilarArtists { artist_id } => {
+                let artist_id = *artist_id;
+                self.spawn_related(
+                    request_id,
+                    gateway,
+                    Arc::clone(&self.related_generations[0]),
+                    move |gateway| {
+                        let query = query.clone();
+                        async move { gateway.similar_artists(artist_id, &query).await }
+                    },
+                    move |request_id, related| Event::SimilarArtistsLoaded {
+                        request_id,
+                        artist_id,
+                        related,
+                    },
+                );
+            }
+            Command::LoadArtistTopTracks { artist_id } => {
+                let artist_id = *artist_id;
+                self.spawn_related(
+                    request_id,
+                    gateway,
+                    Arc::clone(&self.related_generations[1]),
+                    move |gateway| {
+                        let query = query.clone();
+                        async move { gateway.top_tracks(artist_id, &query).await }
+                    },
+                    move |request_id, related| Event::ArtistTopTracksLoaded {
+                        request_id,
+                        artist_id,
+                        related,
+                    },
+                );
+            }
+            Command::LoadSimilarTracks { track_id } => {
+                let track_id = *track_id;
+                self.spawn_related(
+                    request_id,
+                    gateway,
+                    Arc::clone(&self.related_generations[2]),
+                    move |gateway| {
+                        let query = query.clone();
+                        async move { gateway.similar_tracks(track_id, &query).await }
+                    },
+                    move |request_id, related| Event::SimilarTracksLoaded {
+                        request_id,
+                        track_id,
+                        related,
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn spawn_related<T, F, Fut, E>(
+        &self,
+        request_id: RequestId,
+        gateway: Arc<dyn ServerGateway>,
+        generation: Arc<AtomicU64>,
+        fetch: F,
+        make_event: E,
+    ) where
+        T: Send + 'static,
+        F: Fn(Arc<dyn ServerGateway>) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<Related<T>, CoreError>> + Send,
+        E: Fn(RequestId, Related<T>) -> Event + Send + 'static,
+    {
+        let tx = self.query_tx.clone();
+        let epoch = self.gateway_epoch;
+        let mine = generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let in_flight = self.shared.track_reply();
+        tokio::spawn(async move {
+            let mut attempt = 0;
+            loop {
+                if generation.load(Ordering::SeqCst) != mine {
+                    return;
+                }
+                let result = fetch(Arc::clone(&gateway)).await;
+                if generation.load(Ordering::SeqCst) != mine {
+                    return;
+                }
+                match result {
+                    Ok(related) => {
+                        let pending = related.pending;
+                        let event = make_event(request_id, related);
+                        let guard = Arc::clone(&generation);
+                        let apply: Apply = Box::new(move |actor| {
+                            if guard.load(Ordering::SeqCst) == mine {
+                                actor.shared.emit(&event);
+                            }
+                        });
+                        if tx
+                            .send(QueryDone {
+                                epoch,
+                                reply: Reply::Apply(apply),
+                                in_flight: Some(Arc::clone(&in_flight)),
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                        if !pending {
+                            return;
+                        }
+                        let Some(delay) = RELATED_RETRY_DELAYS_MS.get(attempt).copied() else {
+                            return;
+                        };
+                        attempt += 1;
+                        tokio::time::sleep(Duration::from_millis(delay)).await;
+                    }
+                    Err(err) => {
+                        let guard = Arc::clone(&generation);
+                        let apply: Apply = Box::new(move |actor| {
+                            if guard.load(Ordering::SeqCst) == mine {
+                                actor.emit_error(Some(request_id), err);
+                            }
+                        });
+                        let _ = tx.send(QueryDone {
+                            epoch,
+                            reply: Reply::Apply(apply),
+                            in_flight: Some(Arc::clone(&in_flight)),
+                        });
+                        return;
+                    }
+                }
+            }
+        });
     }
 
     fn handle_catalog_command(

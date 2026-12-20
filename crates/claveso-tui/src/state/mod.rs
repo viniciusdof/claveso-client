@@ -13,7 +13,8 @@ use claveso_core::protocol::{
     Playback, Playlist, PlaylistDetail, SearchResults, Track,
 };
 use claveso_core::{
-    AppSnapshot, Command, CoreHandle, EventSubscription, LibraryFilter, ProfileId, RequestId,
+    AppSnapshot, AuthState, Command, CoreHandle, EventSubscription, LibraryFilter, ProfileId,
+    RequestId,
 };
 
 pub(crate) use self::forms::SignInForm;
@@ -52,6 +53,25 @@ pub(crate) enum Modal {
 pub(crate) enum Overlay {
     Modal(Modal),
     Popover(Popover),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RelatedSection<T> {
+    pub(crate) items: Vec<T>,
+    pub(crate) sources: Vec<String>,
+    pub(crate) pending: bool,
+    pub(crate) loaded: bool,
+}
+
+impl<T> Default for RelatedSection<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            sources: Vec::new(),
+            pending: false,
+            loaded: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,6 +123,9 @@ pub(crate) struct Library {
     pub(crate) favorites_cursor: i64,
     pub(crate) search_results: Option<SearchResults>,
     pub(crate) detail: Detail,
+    pub(crate) similar_artists: RelatedSection<Artist>,
+    pub(crate) top_tracks: RelatedSection<Track>,
+    pub(crate) similar_tracks: RelatedSection<Track>,
     pub(crate) track_cache: HashMap<Id, Track>,
     pub(crate) track_lyrics: HashMap<Id, Option<Lyrics>>,
 }
@@ -114,6 +137,10 @@ pub(crate) struct Pending {
     pub(crate) search: Option<RequestId>,
     pub(crate) sign_in: Option<RequestId>,
     pub(crate) smart: Option<RequestId>,
+    pub(crate) similar_artists: Option<RequestId>,
+    pub(crate) top_tracks: Option<RequestId>,
+    pub(crate) similar_tracks: Option<RequestId>,
+    pub(crate) discarded_related: Vec<RequestId>,
 }
 
 pub(crate) struct AppState {
@@ -319,6 +346,13 @@ impl AppState {
 
     pub(crate) fn locale(&self) -> Locale {
         self.snapshot.ui.locale()
+    }
+
+    pub(crate) fn server_connectors(&self) -> &[claveso_core::protocol::EnabledConnector] {
+        match &self.snapshot.auth {
+            AuthState::SignedIn { server_info, .. } => &server_info.connectors,
+            _ => &[],
+        }
     }
 
     pub(crate) fn set_banner(&mut self, banner: Banner) {

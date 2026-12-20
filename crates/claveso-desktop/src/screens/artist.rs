@@ -1,12 +1,14 @@
-use claveso_core::protocol::{Album, ArtistDetail, FavoriteKind, Id};
+use claveso_core::protocol::{Album, Artist, ArtistDetail, FavoriteKind, Id, Track};
 use rune::{El, col, row, text};
 
-use crate::state::{AppState, ArtistTab, Detail, Route};
-use crate::theme::{MONO_SM, RADIUS, TYPE_BODY, TYPE_HERO, size, space};
+use crate::state::{AppState, ArtistTab, Detail, RelatedSection, Route};
+use crate::theme::{MONO_SM, RADIUS, TYPE_BODY, TYPE_CAPTION, TYPE_HERO, size, space};
 use crate::widgets::{
-    CoverSize, MediaRow, cover, favorite_button, media_row, placeholder_text, tab, tab_strip,
+    CoverSize, MediaRow, TrackRow, cover, favorite_button, media_row, placeholder_text, tab,
+    tab_strip, track_row,
 };
 use claveso_core::format as fmt;
+use claveso_core::{Command, protocol::EnabledConnector};
 
 pub(crate) fn view(state: &AppState, id: Id) -> El {
     let p = state.palette();
@@ -55,6 +57,8 @@ pub(crate) fn view(state: &AppState, id: Id) -> El {
                     .color(p.soft)
                     .wrap(),
             )
+            .child(top_tracks(state, &state.library.top_tracks))
+            .child(similar_artists(state, &state.library.similar_artists))
             .child(albums(state, &detail.albums)),
         ArtistTab::Albums => albums(state, &detail.albums),
         ArtistTab::About => {
@@ -143,4 +147,117 @@ fn albums(state: &AppState, albums: &[Album]) -> El {
             )
         },
     )
+}
+
+fn related_status_key<T>(section: &RelatedSection<T>) -> Option<&'static str> {
+    if section.items.is_empty() {
+        if !section.loaded {
+            Some("common.related_loading")
+        } else if section.pending {
+            Some("common.related_pending")
+        } else {
+            Some("common.related_empty")
+        }
+    } else {
+        None
+    }
+}
+
+fn source_line(
+    state: &AppState,
+    sources: &[String],
+    connectors: &[EnabledConnector],
+) -> Option<El> {
+    let p = state.palette();
+    fmt::related_sources(state.locale(), sources, connectors)
+        .map(|attribution| text(attribution).font(TYPE_CAPTION).color(p.faint))
+}
+
+fn top_tracks(state: &AppState, section: &RelatedSection<Track>) -> El {
+    let p = state.palette();
+    let l = state.locale();
+    let mut out = col().key("artist-top-tracks").gap(space::MD).child(
+        text(l.t("common.related_top_tracks").to_string())
+            .font(TYPE_CAPTION)
+            .color(p.soft),
+    );
+    if let Some(key) = related_status_key(section) {
+        out = out.child(placeholder_text(l.t(key), p).key("artist-top-tracks-status"));
+    } else {
+        for (idx, track) in section.items.iter().enumerate() {
+            let id = track.id;
+            out = out.child(track_row(
+                state,
+                TrackRow {
+                    key: format!("artist-top-track-{id}"),
+                    track,
+                    number: Some(idx),
+                    show_cover: true,
+                    show_spec: false,
+                    entry: None,
+                },
+                move |s: &mut AppState| {
+                    s.dispatch(Command::PlayQueue {
+                        tracks: vec![id],
+                        start_index: 0,
+                    });
+                },
+            ));
+        }
+        if section.pending {
+            out = out.child(
+                text(l.t("common.related_pending").to_string())
+                    .font(TYPE_CAPTION)
+                    .color(p.faint)
+                    .key("artist-top-tracks-pending"),
+            );
+        }
+    }
+    if let Some(line) = source_line(state, &section.sources, state.server_connectors()) {
+        out = out.child(line);
+    }
+    out
+}
+
+fn similar_artists(state: &AppState, section: &RelatedSection<Artist>) -> El {
+    let p = state.palette();
+    let l = state.locale();
+    let mut out = col().key("artist-similar-artists").gap(space::MD).child(
+        text(l.t("common.related_similar_artists").to_string())
+            .font(TYPE_CAPTION)
+            .color(p.soft),
+    );
+    if let Some(key) = related_status_key(section) {
+        out = out.child(placeholder_text(l.t(key), p).key("artist-similar-artists-status"));
+    } else {
+        for artist in &section.items {
+            let id = artist.id;
+            out = out.child(
+                media_row(
+                    MediaRow {
+                        key: format!("artist-similar-{id}"),
+                        title: artist.name.clone(),
+                        subtitle: None,
+                        trailing: None,
+                        thumb: None,
+                    },
+                    p,
+                )
+                .role("button")
+                .on_press(move |s: &mut AppState| s.navigate(Route::ArtistDetail(id))),
+            );
+        }
+        if section.pending {
+            out = out.child(
+                text(l.t("common.related_pending").to_string())
+                    .font(TYPE_CAPTION)
+                    .color(p.faint)
+                    .key("artist-similar-artists-pending"),
+            );
+        }
+    }
+    if let Some(line) = source_line(state, &section.sources, state.server_connectors()) {
+        out = out.child(line);
+    }
+    out
 }

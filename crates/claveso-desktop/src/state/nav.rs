@@ -107,7 +107,25 @@ impl AppState {
         self.artist_tab = ArtistTab::Overview;
         self.page_filter = TextEdit::default();
         self.library.detail = super::Detail::None;
+        self.library.similar_artists = super::RelatedSection::default();
+        self.library.top_tracks = super::RelatedSection::default();
+        self.library.similar_tracks = super::RelatedSection::default();
         self.pending.detail = None;
+        for id in [
+            self.pending.similar_artists.take(),
+            self.pending.top_tracks.take(),
+            self.pending.similar_tracks.take(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            self.pending.discarded_related.push(id);
+        }
+        if self.pending.discarded_related.len() > 32 {
+            let overflow = self.pending.discarded_related.len() - 32;
+            self.pending.discarded_related.drain(..overflow);
+        }
+        self.dispatch(Command::DiscardRelated);
     }
 
     pub(super) fn load_route(&mut self) {
@@ -124,7 +142,13 @@ impl AppState {
             Route::AlbumDetail(id) => self.request(Command::LoadAlbum { id }),
             Route::Tracks => self.request_tracks(),
             Route::Artists => self.request_artists(),
-            Route::ArtistDetail(id) => self.request(Command::LoadArtist { id }),
+            Route::ArtistDetail(id) => {
+                self.pending.top_tracks =
+                    self.request(Command::LoadArtistTopTracks { artist_id: id });
+                self.pending.similar_artists =
+                    self.request(Command::LoadSimilarArtists { artist_id: id });
+                self.request(Command::LoadArtist { id })
+            }
             Route::Playlists => self.request(Command::LoadPlaylists {
                 query: page_query(None),
             }),
@@ -132,6 +156,8 @@ impl AppState {
             Route::Favorites => self.request_favorites(),
             Route::SongDetail(id) => {
                 self.dispatch(Command::LoadLyrics { track_id: id });
+                self.pending.similar_tracks =
+                    self.request(Command::LoadSimilarTracks { track_id: id });
                 self.request(Command::LoadTrack { id })
             }
             Route::History => self.request(Command::LoadHistory {

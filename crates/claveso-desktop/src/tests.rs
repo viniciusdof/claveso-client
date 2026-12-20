@@ -8,6 +8,7 @@ mod favorites_page;
 mod filters;
 mod genres;
 mod jam;
+mod related;
 mod smart;
 mod tracks;
 

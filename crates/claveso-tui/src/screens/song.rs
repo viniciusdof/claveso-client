@@ -1,10 +1,10 @@
 use claveso_core::Command;
 use claveso_core::format as fmt;
 use claveso_core::i18n::Locale;
-use claveso_core::protocol::{FavoriteKind, Id, Lyrics, LyricsText, Track};
+use claveso_core::protocol::{EnabledConnector, FavoriteKind, Id, Lyrics, LyricsText, Track};
 
-use super::{Action, Row, ScreenView, Tabs, play_track};
-use crate::state::{AppState, Route, SongTab};
+use super::{Action, Row, ScreenView, Tabs, play_track, related_status_key};
+use crate::state::{AppState, RelatedSection, Route, SongTab};
 
 const CREDIT_PREVIEW_LIMIT: usize = 3;
 
@@ -81,6 +81,11 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
         }
         SongTab::AudioSpec => out.intro = Some(audio_spec(l, track)),
     }
+    out.rows.extend(similar_tracks_rows(
+        l,
+        &state.library.similar_tracks,
+        state.server_connectors(),
+    ));
     out
 }
 
@@ -152,4 +157,40 @@ pub(crate) fn lyrics_rows(
             None,
         ),
     }
+}
+
+fn similar_tracks_rows(
+    l: Locale,
+    section: &RelatedSection<Track>,
+    connectors: &[EnabledConnector],
+) -> Vec<Row> {
+    let mut rows = vec![Row::new(
+        l.t("common.related_similar_tracks").to_string(),
+        "",
+        Action::None,
+    )];
+    if let Some(key) = related_status_key(section) {
+        rows.push(Row::new(l.t(key).to_string(), "", Action::None));
+    } else {
+        rows.extend(section.items.iter().map(|track| {
+            Row::new(
+                track.title.clone(),
+                fmt::artists(l, &track.artists),
+                play_track(track.id),
+            )
+            .track(track.id)
+            .favorite(FavoriteKind::Track, track.id, track.favorite)
+        }));
+        if section.pending {
+            rows.push(Row::new(
+                l.t("common.related_pending").to_string(),
+                "",
+                Action::None,
+            ));
+        }
+    }
+    if let Some(attribution) = fmt::related_sources(l, &section.sources, connectors) {
+        rows.push(Row::new(attribution, "", Action::None));
+    }
+    rows
 }

@@ -14,7 +14,7 @@ use claveso_core::i18n::Locale;
 use claveso_core::protocol::{FavoriteKind, Id};
 use opentui::prelude::SelectOption;
 
-use crate::state::{AppState, Modal, Route};
+use crate::state::{AppState, Modal, RelatedSection, Route};
 
 /// What activating a row does; screens stay pure and `app::activate` performs it.
 #[derive(Debug, Clone, PartialEq)]
@@ -184,4 +184,18 @@ pub(crate) fn play_track(id: Id) -> Action {
 
 pub(crate) fn marker(active: bool) -> &'static str {
     if active { "●" } else { "○" }
+}
+
+pub(crate) fn related_status_key<T>(section: &RelatedSection<T>) -> Option<&'static str> {
+    if section.items.is_empty() {
+        if !section.loaded {
+            Some("common.related_loading")
+        } else if section.pending {
+            Some("common.related_pending")
+        } else {
+            Some("common.related_empty")
+        }
+    } else {
+        None
+    }
 }

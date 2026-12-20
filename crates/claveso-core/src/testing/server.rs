@@ -5,9 +5,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use bytes::Bytes;
 use claveso_sdk::ConnectState;
 use claveso_sdk::protocol::{
-    Album, AlbumDetail, Artist, ArtistDetail, ConnectDevice, Favorite, FavoriteKind, HistoryEntry,
-    Id, Invitations, ListenRule, Lyrics, NewHistoryEntry, Page, PlaylistDetail, PlaylistEntry,
-    SearchResults, SessionCommand, SessionState, Track, TranscodeProfile, UserListenRule, Waveform,
+    Album, AlbumDetail, Artist, ArtistDetail, ConnectDevice, EnabledConnector, Favorite,
+    FavoriteKind, HistoryEntry, Id, Invitations, ListenRule, Lyrics, NewHistoryEntry, Page,
+    PlaylistDetail, PlaylistEntry, Related, SearchResults, SessionCommand, SessionState, Track,
+    TranscodeProfile, UserListenRule, Waveform,
 };
 
 use super::gateway::FakeGatewayFactory;
@@ -55,6 +56,8 @@ pub struct Fixtures {
     pub listen_rule: UserListenRule,
     /// Pending Jam invitations on Connect join.
     pub invitations: Invitations,
+    /// Enabled connectors advertised by `info()`.
+    pub connectors: Vec<EnabledConnector>,
 }
 
 impl Default for Fixtures {
@@ -90,8 +93,15 @@ impl Default for Fixtures {
                 custom: false,
             },
             invitations: Invitations::default(),
+            connectors: Vec::new(),
         }
     }
+}
+
+pub(super) enum RelatedResponse<T> {
+    Missing,
+    NotFound,
+    Ready(Related<T>),
 }
 
 /// In-memory `claveso-server` with failure knobs and call recording.
@@ -112,6 +122,9 @@ pub struct FakeServer {
     /// `(track_id, profile, start_ms)` of every transcode request.
     pub transcode_calls: Mutex<Vec<(Id, String, u64)>>,
     pub(super) transcode_profiles: Mutex<Vec<TranscodeProfile>>,
+    pub(super) similar_artists: Mutex<HashMap<Id, Vec<Option<Related<Artist>>>>>,
+    pub(super) top_tracks: Mutex<HashMap<Id, Vec<Option<Related<Track>>>>>,
+    pub(super) similar_tracks: Mutex<HashMap<Id, Vec<Option<Related<Track>>>>>,
     /// Number of cover downloads served.
     pub cover_fetches: AtomicUsize,
     /// Favorite marks that were set or removed, in order.
@@ -183,6 +196,9 @@ impl FakeServer {
                 container: "ogg".to_owned(),
                 bitrate_kbps: 128,
             }]),
+            similar_artists: Mutex::new(HashMap::new()),
+            top_tracks: Mutex::new(HashMap::new()),
+            similar_tracks: Mutex::new(HashMap::new()),
             cover_fetches: AtomicUsize::new(0),
             favorite_writes: Mutex::new(Vec::new()),
             track_fetches: AtomicUsize::new(0),
@@ -242,6 +258,27 @@ impl FakeServer {
         }
     }
 
+    /// Sets the similar-artist responses for `artist_id`; `None` answers not found.
+    pub fn set_similar_artists(&self, artist_id: Id, responses: Vec<Option<Related<Artist>>>) {
+        if let Ok(mut guard) = self.similar_artists.lock() {
+            guard.insert(artist_id, responses);
+        }
+    }
+
+    /// Sets the top-track responses for `artist_id`; `None` answers not found.
+    pub fn set_artist_top_tracks(&self, artist_id: Id, responses: Vec<Option<Related<Track>>>) {
+        if let Ok(mut guard) = self.top_tracks.lock() {
+            guard.insert(artist_id, responses);
+        }
+    }
+
+    /// Sets the similar-track responses for `track_id`; `None` answers not found.
+    pub fn set_similar_tracks(&self, track_id: Id, responses: Vec<Option<Related<Track>>>) {
+        if let Ok(mut guard) = self.similar_tracks.lock() {
+            guard.insert(track_id, responses);
+        }
+    }
+
     /// Replaces the transcode profiles advertised and accepted by the fake server.
     pub fn set_transcode_profiles(&self, profiles: Vec<TranscodeProfile>) {
         if let Ok(mut guard) = self.transcode_profiles.lock() {
@@ -274,6 +311,24 @@ impl FakeServer {
         if let Ok(mut guard) = self.playlists() {
             guard.retain(|p| p.playlist.id != id);
         }
+    }
+
+    pub(super) fn next_related<T: Clone>(
+        map: &Mutex<HashMap<Id, Vec<Option<Related<T>>>>>,
+        id: Id,
+    ) -> RelatedResponse<T> {
+        let Ok(mut guard) = map.lock() else {
+            return RelatedResponse::Missing;
+        };
+        let Some(queue) = guard.get_mut(&id) else {
+            return RelatedResponse::Missing;
+        };
+        let next = if queue.len() > 1 {
+            queue.remove(0)
+        } else {
+            queue.first().cloned().flatten()
+        };
+        next.map_or(RelatedResponse::NotFound, RelatedResponse::Ready)
     }
 
     pub(super) fn find_track(&self, id: Id) -> Option<Track> {

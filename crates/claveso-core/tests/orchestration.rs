@@ -8,12 +8,12 @@ use std::time::{Duration, Instant};
 
 use claveso_core::i18n::Locale;
 use claveso_core::protocol::{
-    Favorite, FavoriteKind, Id, Invitation, Invitations, MemberRole, Playback, Repeat, ReplayGain,
-    SessionCommand, SessionMember, SessionState, TranscodeProfile, Waveform,
+    Favorite, FavoriteKind, Id, Invitation, Invitations, MemberRole, Playback, Related, Repeat,
+    ReplayGain, SessionCommand, SessionMember, SessionState, TranscodeProfile, Waveform,
 };
 use claveso_core::testing::{
     FakeAudioBackend, FakeMediaControls, FakeServer, Fixtures, ManualClock, album, album_detail,
-    artist_ref, playlist, synced_lyrics, track,
+    artist, artist_ref, playlist, synced_lyrics, track,
 };
 use claveso_core::theme::ThemeVariant;
 use claveso_core::{
@@ -2244,6 +2244,241 @@ fn jam_fixtures() -> claveso_core::testing::Fixtures {
         sent: Vec::new(),
     };
     fixtures
+}
+
+#[test]
+fn related_catalog_retries_pending_and_passes_sources() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-related-{}", Uuid::new_v4()));
+    let server = FakeServer::new(fixtures());
+    let h = start_signed_in_core_on(&root, Arc::clone(&server), None)?;
+    let events = h.core.subscribe();
+
+    let first = artist(901, "First Related");
+    let second = artist(902, "Second Related");
+    server.set_similar_artists(
+        Id::from(9),
+        vec![
+            Some(Related {
+                items: vec![first.clone()],
+                sources: vec!["lastfm".to_owned()],
+                pending: true,
+            }),
+            Some(Related {
+                items: vec![first, second],
+                sources: vec!["lastfm".to_owned(), "deezer".to_owned()],
+                pending: false,
+            }),
+        ],
+    );
+    let request = h.core.dispatch(Command::LoadSimilarArtists {
+        artist_id: Id::from(9),
+    });
+    assert!(
+        wait_event(&events, |event| matches!(
+            event,
+            Event::SimilarArtistsLoaded { request_id, artist_id, related }
+                if *request_id == request
+                    && *artist_id == Id::from(9)
+                    && related.pending
+                    && related.items.len() == 1
+                    && related.sources == ["lastfm"]
+        ))
+        .is_some(),
+        "partial pending results must be emitted immediately"
+    );
+    assert!(
+        wait_event(&events, |event| matches!(
+            event,
+            Event::SimilarArtistsLoaded { request_id, related, .. }
+                if *request_id == request
+                    && !related.pending
+                    && related.items.len() == 2
+                    && related.sources == ["lastfm", "deezer"]
+        ))
+        .is_some(),
+        "pending results must retry until the final answer and pass sources through"
+    );
+
+    server.set_artist_top_tracks(
+        Id::from(12),
+        vec![Some(Related {
+            items: Vec::new(),
+            sources: Vec::new(),
+            pending: false,
+        })],
+    );
+    let empty = h.core.dispatch(Command::LoadArtistTopTracks {
+        artist_id: Id::from(12),
+    });
+    assert!(
+        wait_event(&events, |event| matches!(
+            event,
+            Event::ArtistTopTracksLoaded { request_id, related, .. }
+                if *request_id == empty && !related.pending && related.items.is_empty()
+        ))
+        .is_some(),
+        "an empty related result is still a successful reply"
+    );
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn related_catalog_drops_stale_replies_and_reports_missing_seeds() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-related-{}", Uuid::new_v4()));
+    let server = FakeServer::new(fixtures());
+    let h = start_signed_in_core_on(&root, Arc::clone(&server), None)?;
+    let events = h.core.subscribe();
+
+    let stale_item = artist(903, "Stale");
+    let fresh_item = artist(904, "Fresh");
+    server.set_similar_artists(
+        Id::from(10),
+        vec![Some(Related {
+            items: vec![stale_item],
+            sources: Vec::new(),
+            pending: true,
+        })],
+    );
+    server.set_similar_artists(
+        Id::from(11),
+        vec![Some(Related {
+            items: vec![fresh_item],
+            sources: Vec::new(),
+            pending: false,
+        })],
+    );
+    let stale = h.core.dispatch(Command::LoadSimilarArtists {
+        artist_id: Id::from(10),
+    });
+    assert!(
+        wait_event(&events, |event| matches!(
+            event,
+            Event::SimilarArtistsLoaded { request_id, related, .. }
+                if *request_id == stale && related.pending
+        ))
+        .is_some()
+    );
+    let fresh = h.core.dispatch(Command::LoadSimilarArtists {
+        artist_id: Id::from(11),
+    });
+    assert!(
+        wait_event(&events, |event| matches!(
+            event,
+            Event::SimilarArtistsLoaded { request_id, related, .. }
+                if *request_id == fresh && !related.pending
+        ))
+        .is_some()
+    );
+    let deadline = Instant::now() + Duration::from_millis(450);
+    while Instant::now() < deadline {
+        if let Some(event) = events.recv_timeout(Duration::from_millis(50)) {
+            assert!(
+                !matches!(event, Event::SimilarArtistsLoaded { request_id, .. } if request_id == stale),
+                "a newer related request must cancel the old pending retries"
+            );
+        }
+    }
+
+    server.set_similar_tracks(Id::from(101), vec![None]);
+    let missing = h.core.dispatch(Command::LoadSimilarTracks {
+        track_id: Id::from(101),
+    });
+    assert!(
+        wait_event(&events, |event| matches!(
+            event,
+            Event::Error { request_id: Some(id), error: CoreError::NotFound(_) }
+                if *id == missing
+        ))
+        .is_some(),
+        "a missing seed must report NotFound"
+    );
+
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn related_replies_are_cancelled_on_discard() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-related-drop-{}", Uuid::new_v4()));
+    let server = FakeServer::new(fixtures());
+    let h = start_signed_in_core_on(&root, Arc::clone(&server), None)?;
+    let events = h.core.subscribe();
+    server.set_artist_top_tracks(
+        Id::from(10),
+        vec![Some(Related {
+            items: Vec::new(),
+            sources: Vec::new(),
+            pending: true,
+        })],
+    );
+    let request = h.core.dispatch(Command::LoadArtistTopTracks {
+        artist_id: Id::from(10),
+    });
+    assert!(
+        wait_event(&events, |event| matches!(
+            event,
+            Event::ArtistTopTracksLoaded { request_id, related, .. }
+                if *request_id == request && related.pending
+        ))
+        .is_some()
+    );
+    let _ = h.core.dispatch(Command::DiscardRelated);
+    let deadline = Instant::now() + Duration::from_millis(450);
+    while Instant::now() < deadline {
+        if let Some(event) = events.recv_timeout(Duration::from_millis(50)) {
+            assert!(
+                !matches!(event, Event::ArtistTopTracksLoaded { request_id, .. } if request_id == request),
+                "discarding a related route must cancel its retries"
+            );
+        }
+    }
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn related_replies_are_cancelled_on_sign_out() -> Result<(), CoreError> {
+    let root = std::env::temp_dir().join(format!("claveso-core-related-out-{}", Uuid::new_v4()));
+    let server = FakeServer::new(fixtures());
+    let h = start_signed_in_core_on(&root, Arc::clone(&server), None)?;
+    let events = h.core.subscribe();
+    server.set_similar_tracks(
+        Id::from(101),
+        vec![Some(Related {
+            items: Vec::new(),
+            sources: Vec::new(),
+            pending: true,
+        })],
+    );
+    let request = h.core.dispatch(Command::LoadSimilarTracks {
+        track_id: Id::from(101),
+    });
+    assert!(
+        wait_event(&events, |event| matches!(
+            event,
+            Event::SimilarTracksLoaded { request_id, related, .. }
+                if *request_id == request && related.pending
+        ))
+        .is_some()
+    );
+    let _ = h.core.dispatch(Command::SignOut);
+    let deadline = Instant::now() + Duration::from_millis(450);
+    while Instant::now() < deadline {
+        if let Some(event) = events.recv_timeout(Duration::from_millis(50)) {
+            assert!(
+                !matches!(event, Event::SimilarTracksLoaded { request_id, .. } if request_id == request),
+                "signing out must cancel related retries"
+            );
+        }
+    }
+    h.core.shutdown();
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
 }
 
 #[test]

@@ -1,9 +1,9 @@
 use claveso_core::format as fmt;
 use claveso_core::i18n::Locale;
-use claveso_core::protocol::{Album, Artist, FavoriteKind, Id};
+use claveso_core::protocol::{Album, Artist, EnabledConnector, FavoriteKind, Id, Track};
 
-use super::{Action, Row, ScreenView, Tabs};
-use crate::state::{AppState, ArtistTab, Detail, Route};
+use super::{Action, Row, ScreenView, Tabs, play_track, related_status_key};
+use crate::state::{AppState, ArtistTab, Detail, RelatedSection, Route};
 
 pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
     let l = state.snapshot.ui.locale();
@@ -29,6 +29,16 @@ pub(crate) fn view(state: &AppState, id: Id) -> ScreenView {
         ArtistTab::Overview => {
             out.intro = Some(fmt::bio_preview(l, detail.bio.as_deref()));
             out.rows = vec![favorite_row(l, &detail.artist)];
+            out.rows.extend(top_tracks_rows(
+                l,
+                &state.library.top_tracks,
+                state.server_connectors(),
+            ));
+            out.rows.extend(similar_artists_rows(
+                l,
+                &state.library.similar_artists,
+                state.server_connectors(),
+            ));
             out.rows.extend(albums(l, &detail.albums));
         }
         ArtistTab::Albums => {
@@ -71,4 +81,80 @@ fn albums(l: Locale, albums: &[Album]) -> Vec<Row> {
             .favorite(FavoriteKind::Album, album.id, album.favorite)
         })
         .collect()
+}
+
+fn source_row(l: Locale, sources: &[String], connectors: &[EnabledConnector]) -> Option<Row> {
+    fmt::related_sources(l, sources, connectors)
+        .map(|attribution| Row::new(attribution, "", Action::None))
+}
+
+fn top_tracks_rows(
+    l: Locale,
+    section: &RelatedSection<Track>,
+    connectors: &[EnabledConnector],
+) -> Vec<Row> {
+    let mut rows = vec![Row::new(
+        l.t("common.related_top_tracks").to_string(),
+        "",
+        Action::None,
+    )];
+    if let Some(key) = related_status_key(section) {
+        rows.push(Row::new(l.t(key).to_string(), "", Action::None));
+    } else {
+        rows.extend(section.items.iter().map(|track| {
+            Row::new(
+                track.title.clone(),
+                fmt::artists(l, &track.artists),
+                play_track(track.id),
+            )
+            .track(track.id)
+            .favorite(FavoriteKind::Track, track.id, track.favorite)
+        }));
+        if section.pending {
+            rows.push(Row::new(
+                l.t("common.related_pending").to_string(),
+                "",
+                Action::None,
+            ));
+        }
+    }
+    if let Some(row) = source_row(l, &section.sources, connectors) {
+        rows.push(row);
+    }
+    rows
+}
+
+fn similar_artists_rows(
+    l: Locale,
+    section: &RelatedSection<Artist>,
+    connectors: &[EnabledConnector],
+) -> Vec<Row> {
+    let mut rows = vec![Row::new(
+        l.t("common.related_similar_artists").to_string(),
+        "",
+        Action::None,
+    )];
+    if let Some(key) = related_status_key(section) {
+        rows.push(Row::new(l.t(key).to_string(), "", Action::None));
+    } else {
+        rows.extend(section.items.iter().map(|artist| {
+            Row::new(
+                artist.name.clone(),
+                "",
+                Action::Go(Route::ArtistDetail(artist.id)),
+            )
+            .favorite(FavoriteKind::Artist, artist.id, artist.favorite)
+        }));
+        if section.pending {
+            rows.push(Row::new(
+                l.t("common.related_pending").to_string(),
+                "",
+                Action::None,
+            ));
+        }
+    }
+    if let Some(row) = source_row(l, &section.sources, connectors) {
+        rows.push(row);
+    }
+    rows
 }

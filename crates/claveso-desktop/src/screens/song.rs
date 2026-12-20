@@ -3,10 +3,11 @@ use claveso_core::protocol::{Id, Track};
 use rune::{El, col, row, text};
 
 use crate::icons;
-use crate::state::{AppState, Route, SongTab};
+use crate::state::{AppState, RelatedSection, Route, SongTab};
 use crate::theme::{MONO_MD, RADIUS, TYPE_BODY_BOLD, TYPE_CAPTION, TYPE_HERO, space};
 use crate::widgets::{
-    CoverSize, PAGE_LYRICS, cover, lyrics_lines, placeholder_text, primary_button, tab, tab_strip,
+    CoverSize, PAGE_LYRICS, TrackRow, cover, lyrics_lines, placeholder_text, primary_button, tab,
+    tab_strip, track_row,
 };
 use claveso_core::format as fmt;
 
@@ -64,6 +65,7 @@ pub(crate) fn view(state: &AppState, id: Id) -> El {
         .child(hero(state, track))
         .child(tabs)
         .child(body)
+        .child(similar_tracks(state, &state.library.similar_tracks))
 }
 
 fn hero(state: &AppState, track: &Track) -> El {
@@ -215,4 +217,62 @@ fn audio_spec(state: &AppState, track: &Track) -> El {
             .font(TYPE_CAPTION)
             .color(p.soft),
         )
+}
+
+fn similar_tracks(state: &AppState, section: &RelatedSection<Track>) -> El {
+    let p = state.palette();
+    let l = state.locale();
+    let mut out = col().key("song-similar-tracks").gap(space::MD).child(
+        text(l.t("common.related_similar_tracks").to_string())
+            .font(TYPE_CAPTION)
+            .color(p.soft),
+    );
+    let status = if section.items.is_empty() {
+        if !section.loaded {
+            Some("common.related_loading")
+        } else if section.pending {
+            Some("common.related_pending")
+        } else {
+            Some("common.related_empty")
+        }
+    } else {
+        None
+    };
+    if let Some(key) = status {
+        out = out.child(placeholder_text(l.t(key), p).key("song-similar-status"));
+    } else {
+        for (idx, track) in section.items.iter().enumerate() {
+            let id = track.id;
+            out = out.child(track_row(
+                state,
+                TrackRow {
+                    key: format!("song-similar-track-{id}"),
+                    track,
+                    number: Some(idx),
+                    show_cover: true,
+                    show_spec: false,
+                    entry: None,
+                },
+                move |s: &mut AppState| {
+                    s.dispatch(Command::PlayQueue {
+                        tracks: vec![id],
+                        start_index: 0,
+                    });
+                },
+            ));
+        }
+        if section.pending {
+            out = out.child(
+                text(l.t("common.related_pending").to_string())
+                    .font(TYPE_CAPTION)
+                    .color(p.faint)
+                    .key("song-similar-pending"),
+            );
+        }
+    }
+    if let Some(attribution) = fmt::related_sources(l, &section.sources, state.server_connectors())
+    {
+        out = out.child(text(attribution).font(TYPE_CAPTION).color(p.faint));
+    }
+    out
 }

@@ -7,9 +7,9 @@ use bytes::Bytes;
 use claveso_sdk::protocol::{
     Album, AlbumDetail, Artist, ArtistDetail, ArtistListQuery, CurrentUser, Favorite, FavoriteKind,
     HistoryEntry, HistoryReceipt, Id, Invitation, Invitations, ListQuery, Lyrics, MemberRole,
-    NewHistoryEntry, Page, PageQuery, Playlist, PlaylistDetail, SearchQuery, SearchResults,
-    ServerInfo, SessionCommand, SignInResponse, SmartRules, Track, TrackListQuery, UserListenRule,
-    Waveform,
+    NewHistoryEntry, Page, PageQuery, Playlist, PlaylistDetail, Related, RelatedQuery, SearchQuery,
+    SearchResults, ServerInfo, SessionCommand, SignInResponse, SmartRules, Track, TrackListQuery,
+    UserListenRule, Waveform,
 };
 use claveso_sdk::{Client, Connect, ConnectState, SdkError, TrackStream};
 use tokio::sync::{mpsc, watch};
@@ -227,6 +227,42 @@ impl ServerGateway for SdkGateway {
     #[instrument(skip(self), fields(artist_id = %id))]
     async fn artist(&self, id: Id) -> Result<ArtistDetail, CoreError> {
         self.client.artist(id).await.map_err(map_sdk_error)
+    }
+
+    #[instrument(skip(self), fields(artist_id = %artist_id))]
+    async fn similar_artists(
+        &self,
+        artist_id: Id,
+        query: &RelatedQuery,
+    ) -> Result<Related<Artist>, CoreError> {
+        self.client
+            .similar_artists(artist_id, query)
+            .await
+            .map_err(map_sdk_error)
+    }
+
+    #[instrument(skip(self), fields(artist_id = %artist_id))]
+    async fn top_tracks(
+        &self,
+        artist_id: Id,
+        query: &RelatedQuery,
+    ) -> Result<Related<Track>, CoreError> {
+        self.client
+            .top_tracks(artist_id, query)
+            .await
+            .map_err(map_sdk_error)
+    }
+
+    #[instrument(skip(self), fields(track_id = %track_id))]
+    async fn similar_tracks(
+        &self,
+        track_id: Id,
+        query: &RelatedQuery,
+    ) -> Result<Related<Track>, CoreError> {
+        self.client
+            .similar_tracks(track_id, query)
+            .await
+            .map_err(map_sdk_error)
     }
 
     #[instrument(skip(self))]

@@ -9,7 +9,8 @@ use claveso_core::{
 };
 
 use super::{
-    AppState, Banner, COVER_LARGE, COVER_THUMB, Detail, Library, Modal, Route, SEARCH_LIMIT,
+    AppState, Banner, COVER_LARGE, COVER_THUMB, Detail, Library, Modal, RelatedSection, Route,
+    SEARCH_LIMIT,
 };
 
 const HOME_ALBUM_COVERS: usize = 5;
@@ -157,7 +158,87 @@ impl AppState {
         ));
     }
 
+    fn apply_related_event(&mut self, event: Event) -> Option<Event> {
+        match event {
+            Event::SimilarArtistsLoaded {
+                request_id,
+                artist_id,
+                related,
+            } => {
+                if self.pending.similar_artists == Some(request_id)
+                    && self.route == Route::ArtistDetail(artist_id)
+                {
+                    let pending = related.pending;
+                    self.library.similar_artists = RelatedSection {
+                        items: related.items,
+                        sources: related.sources,
+                        pending,
+                        loaded: true,
+                    };
+                    if !pending {
+                        self.pending.similar_artists = None;
+                    }
+                }
+                None
+            }
+            Event::ArtistTopTracksLoaded {
+                request_id,
+                artist_id,
+                related,
+            } => {
+                if self.pending.top_tracks == Some(request_id)
+                    && self.route == Route::ArtistDetail(artist_id)
+                {
+                    let pending = related.pending;
+                    for track in &related.items {
+                        self.ensure_track_cover(track, COVER_THUMB);
+                    }
+                    self.remember_tracks(&related.items);
+                    self.library.top_tracks = RelatedSection {
+                        items: related.items,
+                        sources: related.sources,
+                        pending,
+                        loaded: true,
+                    };
+                    if !pending {
+                        self.pending.top_tracks = None;
+                    }
+                }
+                None
+            }
+            Event::SimilarTracksLoaded {
+                request_id,
+                track_id,
+                related,
+            } => {
+                if self.pending.similar_tracks == Some(request_id)
+                    && self.route == Route::SongDetail(track_id)
+                {
+                    let pending = related.pending;
+                    for track in &related.items {
+                        self.ensure_track_cover(track, COVER_THUMB);
+                    }
+                    self.remember_tracks(&related.items);
+                    self.library.similar_tracks = RelatedSection {
+                        items: related.items,
+                        sources: related.sources,
+                        pending,
+                        loaded: true,
+                    };
+                    if !pending {
+                        self.pending.similar_tracks = None;
+                    }
+                }
+                None
+            }
+            other => Some(other),
+        }
+    }
+
     fn apply_ui_event(&mut self, event: Event) {
+        let Some(event) = self.apply_related_event(event) else {
+            return;
+        };
         match event {
             Event::AlbumLoaded { request_id, detail } => {
                 self.remember_tracks(&detail.tracks);
@@ -240,6 +321,9 @@ impl AppState {
             Event::Error { request_id, error } => self.handle_error(request_id, &error),
             Event::AlbumsLoaded { .. }
             | Event::ArtistsLoaded { .. }
+            | Event::SimilarArtistsLoaded { .. }
+            | Event::ArtistTopTracksLoaded { .. }
+            | Event::SimilarTracksLoaded { .. }
             | Event::PlaylistsLoaded { .. }
             | Event::TracksLoaded { .. }
             | Event::FavoritesLoaded { .. }
@@ -249,6 +333,32 @@ impl AppState {
 
     fn handle_error(&mut self, request_id: Option<RequestId>, error: &CoreError) {
         self.tracks_loading = false;
+        if let Some(request) = request_id {
+            if let Some(index) = self
+                .pending
+                .discarded_related
+                .iter()
+                .position(|id| *id == request)
+            {
+                self.pending.discarded_related.remove(index);
+                return;
+            }
+            if self.pending.similar_artists == Some(request) {
+                self.pending.similar_artists = None;
+                self.library.similar_artists.pending = false;
+                self.library.similar_artists.loaded = true;
+            }
+            if self.pending.top_tracks == Some(request) {
+                self.pending.top_tracks = None;
+                self.library.top_tracks.pending = false;
+                self.library.top_tracks.loaded = true;
+            }
+            if self.pending.similar_tracks == Some(request) {
+                self.pending.similar_tracks = None;
+                self.library.similar_tracks.pending = false;
+                self.library.similar_tracks.loaded = true;
+            }
+        }
         if request_id.is_some_and(|id| self.covers.take_failed(id)) {
             return;
         }

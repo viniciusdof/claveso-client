@@ -6,6 +6,7 @@ mod favorites;
 mod filters;
 mod flow;
 mod jam;
+mod related;
 mod requests;
 mod settings;
 mod smart;

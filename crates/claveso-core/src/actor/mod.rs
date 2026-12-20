@@ -10,6 +10,7 @@ mod session;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use claveso_sdk::ConnectState;
@@ -77,6 +78,7 @@ pub(crate) struct CoreActor {
     query_tx: mpsc::UnboundedSender<QueryDone>,
     playlist_tx: Option<mpsc::UnboundedSender<(RequestId, Command)>>,
     latest_play: Option<RequestId>,
+    related_generations: [Arc<AtomicU64>; 3],
     history_flushing: bool,
     history_force_pending: bool,
     last_reported_ms: u64,
@@ -159,6 +161,7 @@ impl CoreActor {
             query_tx,
             playlist_tx: None,
             latest_play: None,
+            related_generations: std::array::from_fn(|_| Arc::new(AtomicU64::new(0))),
             last_queue_fetch: None,
             history_flushing: false,
             history_force_pending: false,
@@ -289,6 +292,9 @@ impl CoreActor {
         gateway: Option<Arc<dyn ServerGateway>>,
     ) -> Option<Arc<dyn ServerGateway>> {
         self.gateway_epoch += 1;
+        for generation in &self.related_generations {
+            generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         self.history_flushing = false;
         self.history_force_pending = false;
         self.playlist_tx = gateway.as_ref().map(|gateway| {
@@ -338,6 +344,12 @@ impl CoreActor {
             snapshot.playback.audio_quality = AudioQuality::Original;
         });
         self.emit_error(None, CoreError::ProfileUnavailable { profile });
+    }
+
+    fn discard_related(&self) {
+        for generation in &self.related_generations {
+            generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     async fn refresh_server_info(&mut self) -> Result<(), CoreError> {
@@ -470,6 +482,7 @@ impl CoreActor {
                 self.set_cache_limit(request_id, max_size_mb);
             }
             Command::ClearCache => self.clear_cache(request_id),
+            Command::DiscardRelated => self.discard_related(),
             other => {
                 self.handle_authed_command(request_id, other).await;
             }
